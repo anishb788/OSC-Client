@@ -69,25 +69,33 @@ std::string installErrorText(InstallError e, Device device, uint64_t needed, uin
 		                          : "This app wants to add a folder the shop didn't list (" + shown(name) + "), so it can't be installed yet.";
 	case InstallError::RecordsUnreadable: return "Couldn't read the list of installed apps on " + dev + ".";
 	case InstallError::TooManyFiles: return "This app has too many files to update.";
-	case InstallError::CommitFailed: return "The app couldn't be installed on " + dev + ". Nothing was changed.";
+	case InstallError::CommitFailed: return "The app couldn't be installed on " + dev + ".";
 	case InstallError::Interrupted: return "The install was interrupted. OpenShop finishes or undoes it the next time it starts.";
 	}
 	return "Something went wrong.";
 }
 
-std::string refusalText(InstallRefusal r) {
+std::string refusalText(InstallRefusal r, uint64_t archiveSize) {
 	switch (r) {
 	case InstallRefusal::None: return "";
 	case InstallRefusal::NoArchiveUrl: return "This app has no download.";
 	case InstallRefusal::BadMd5: return "This app's download information is incomplete.";
 	case InstallRefusal::UnknownPackage: return "This kind of app can't be installed.";
-	case InstallRefusal::BadArchiveSize: return "This app's download is too large for an SD card or USB drive.";
+	case InstallRefusal::BadArchiveSize:
+		return archiveSize == 0 ? "This app's download information is incomplete." : "This app's download is too large.";
 	case InstallRefusal::ArchiveTooLarge: return "This app's download is too large.";
 	case InstallRefusal::BadInstallSize: return "This app's download information is incomplete.";
 	case InstallRefusal::InstallTooLarge: return "This app is too large to install.";
 	case InstallRefusal::NoAppDir: return "This app's download information is incomplete.";
 	}
 	return "This app can't be installed.";
+}
+
+std::string flagRefusalText(const AppEntry& app) {
+	if (app.hasFlag("WRITES_TO_NAND"))
+		return "This app can change your console's system memory, so it can't be installed from OpenShop yet.";
+	if (app.hasFlag("DEPRECATED")) return "This app is marked as deprecated, so it can't be installed from OpenShop yet.";
+	return {};
 }
 
 std::string downloadErrorText(HttpError e, int status) {

@@ -224,8 +224,11 @@ static void testFeaturedAndIndex() {
 	CHECK(!mock.apps[0].nameL.empty() && !mock.apps[0].iconUrl.empty());
 	for (auto& a : mock.apps) {
 		CHECK(isValidSlug(a.slug));
-		CHECK(a.installable());
-		if (!a.installable()) std::fprintf(stderr, "  mock entry not installable: %s\n", a.slug.c_str());
+		// Every mock app installs except the one hand-added to show Detail's "Can't be installed" capsule (a 5 GiB archive).
+		const bool expected = a.slug != "MockTooLarge";
+		CHECK(a.installable() == expected);
+		if (a.installable() != expected) std::fprintf(stderr, "  mock entry installable=%d: %s\n", (int)a.installable(), a.slug.c_str());
+		if (!expected) CHECK(a.installRefusal() == InstallRefusal::BadArchiveSize);
 	}
 }
 

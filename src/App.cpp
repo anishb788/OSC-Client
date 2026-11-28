@@ -122,7 +122,8 @@ bool App::init(int argc, char** argv) {
 				const uint32_t ms = opts.devJobMs >= 0 ? (uint32_t)opts.devJobMs : 3000u;
 				LOG("Dev jobs: queueing %d Sleep job(s) of %u ms%s%s", opts.devJobs, ms, opts.devJobFail ? ", the last one fails" : "",
 				    opts.devJobCommit ? ", second half counts as the commit phase" : "");
-				jobs_.queueDevSleeps(opts.devJobs, ms, opts.devJobFail, opts.devJobCommit, appsRoot());
+				if (!opts.devJobSlug.empty()) LOG("Dev jobs: the last one belongs to app '%s' and acts out an install", opts.devJobSlug.c_str());
+				jobs_.queueDevSleeps(opts.devJobs, ms, opts.devJobFail, opts.devJobCommit, appsRoot(), opts.devJobSlug, {}, opts.devJobFailKind);
 			}
 		}
 	}
@@ -181,8 +182,16 @@ void App::openDevStartScreen() {
 	if (which == "search") stack.push_back(makeSearchScreen());
 	else if (which == "list") stack.push_back(makeListScreen("Games", catalog.inCategory("games"), kAllSorts, SortMode::Popular));
 	else if (which == "detail" && catalog.featured()) stack.push_back(makeDetailScreen(*catalog.featured()));
+	else if (which.compare(0, 7, "detail:") == 0) {
+		// detail:<slug> opens that app (Increment 9); an unknown slug falls back to the featured app, with a log line.
+		const std::string slug = which.substr(7);
+		const AppEntry* a = catalog.find(slug);
+		if (!a) LOG("Dev start screen: no app '%s' in the catalog, opening the featured app instead", slug.c_str());
+		if (!a) a = catalog.featured();
+		if (a) stack.push_back(makeDetailScreen(*a));
+	}
 	else if (which == "dialog") quitPrompt();
-	else LOG("Unknown start screen '%s' (home, search, list, detail, dialog)", which.c_str());
+	else LOG("Unknown start screen '%s' (home, search, list, detail, detail:<slug>, dialog)", which.c_str());
 }
 
 void App::shutdown() {
@@ -275,17 +284,28 @@ void App::devInstallTick() {
 	if (!queueInstall(*app, &why, opts.testBadMd5)) LOG("Dev install: %s was refused: %s", slug.c_str(), why.c_str());
 }
 
-bool App::queueInstall(const AppEntry& app, std::string* why, bool devBadMd5) {
+bool App::queueInstall(const AppEntry& app, std::string* why, bool devBadMd5) { return queueInstallImpl(app, 0, why, devBadMd5); }
+
+bool App::retryInstall(install::JobId failedId, const AppEntry& app, std::string* why, bool devBadMd5) {
+	return queueInstallImpl(app, failedId, why, devBadMd5);
+}
+
+bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::string* why, bool devBadMd5) {
 	auto refuse = [&](const std::string& msg) {
 		LOG("install: %s not queued: %s", app.slug.c_str(), msg.c_str());
 		if (why) *why = msg;
 		return false;
 	};
+	// Until Increment 10 the flagged apps (WRITES_TO_NAND, DEPRECATED) are not installable, on EVERY path that queues an install
+	// (Download, Try again, the dev install= hook). Increment 10 deletes this check, and Detail's flagRefusal input with it.
+	if (std::string why2 = install::flagRefusalText(app); !why2.empty()) return refuse(why2);
 	if (!jobs_.running()) return refuse(install::installErrorText(install::InstallError::Unavailable));
 	const install::JobSpec spec = install::makeInstallSpec(app, appsRoot(), install::deviceId(appsDevice()), devBadMd5);
 	const install::PreflightResult pf = install::queueTimeCheck(spec, appsDevice(), SDL_GetTicks());
 	if (!pf.ok()) return refuse(pf.message);
-	if (!jobs_.add(install::JobKind::Install, spec)) return refuse(install::installErrorText(install::InstallError::Unavailable));
+	install::JobId id = retryOf ? jobs_.retry(retryOf, spec) : 0;
+	if (!id) id = jobs_.add(install::JobKind::Install, spec);
+	if (!id) return refuse(install::installErrorText(install::InstallError::Unavailable)); // add() returns 0 when the job system is not running
 	return true;
 }
 
@@ -515,20 +535,6 @@ void App::drawDialog() {
 
 	ui.pushLayer();
 	gfx.fillRect({0, 0, W, H}, Color{30, 50, 70, (Uint8)(110 * a)});
-
-	if (d.kind == Dialog::Kind::Progress) {
-		d.progress = std::min(1.0f, d.progress + ui.dt * 0.4f);
-		if (d.progress >= 1) {
-			d.kind = Dialog::Kind::Message;
-			d.title = d.doneTitle;
-			d.message = d.doneMessage;
-			d.buttons = {"OK"};
-			d.primaryIndex = 0;
-			d.cancelIndex = 0;
-			d.onCancel = nullptr; // the work finished; only onChoose(0) is left to report
-			audio::play(audio::Sfx::Select);
-		}
-	}
 
 	float pw = std::min(W - 80, 480.0f);
 	auto lines = text.wrap(Font::Medium, 17, d.message, (int)pw - 64, 6);

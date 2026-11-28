@@ -9,6 +9,7 @@
 
 #include "core/Log.h"
 #include "install/Journal.h"
+#include "install/Messages.h"
 #include "install/Recovery.h"
 
 namespace install {
@@ -28,13 +29,9 @@ bool writesJournal(JobKind k) { return k == JobKind::Install || k == JobKind::Up
 } // namespace
 
 std::string journalBlocker(const std::string& root, const std::string& device, const FileOps& ops) {
-	// A readable journal that this start's recovery has not dealt with: restarting helps.
-	static const char* const kRestart =
-	    "An earlier install was interrupted and has not been finished yet. Restart OpenShop to recover it.";
-	// Restarting does not help here: recovery leaves a journal it cannot read (or that belongs to the other device) alone.
-	static const char* const kUnreadable =
-	    "The apps folder on this device has an unfinished install that OpenShop can't read. "
-	    "Remove apps/OpenShop/installed/.journal, or use the other device.";
+	// The two texts live in Messages.h (the UI tells them from other failures).
+	static const char* const kRestart = kJournalRestartText;
+	static const char* const kUnreadable = kJournalUnreadableText;
 	const JournalLoad jl = loadJournal(root, device, ops);
 	if (jl.status == LoadStatus::Corrupt) return kUnreadable; // corrupt, unreadable or for another device: never overwritten
 	if (jl.status != LoadStatus::Missing) return kRestart;    // present and readable
@@ -49,6 +46,7 @@ struct Jobs::Shared {
 		JobId id = 0;
 		JobState state = JobState::Done;
 		std::string error;
+		bool cardMaybeChanged = false;
 	};
 	struct Claim {
 		JobId owner = 0;
@@ -106,7 +104,7 @@ bool Jobs::start(const Config& cfg) {
 	};
 	// The dev Sleep job: chunked, cancellable, optionally "in commit" for its second half, optionally failing.
 	runners_[JobKind::Sleep] = [](const JobSpec& s, RunCtx& ctx) {
-		ctx.cell.setStage(Stage::Sleeping);
+		ctx.cell.setStage(s.sleepStages ? Stage::Downloading : Stage::Sleeping);
 		const uint32_t total = s.sleepMs ? s.sleepMs : 1;
 		bool committing = false;
 		for (uint32_t t = 0; t < total;) {
@@ -114,14 +112,40 @@ bool Jobs::start(const Config& cfg) {
 			if (s.sleepCommit && !committing && t >= total / 2) {
 				if (!ctx.cell.enterCommit()) return TaskOutcome{JobState::Cancelled, {}};
 				committing = true;
-				ctx.cell.setStage(Stage::Committing);
+				if (!s.sleepStages) ctx.cell.setStage(Stage::Committing);
 			}
 			const uint32_t step = std::min(kSleepChunkMs, total - t);
 			SDL_Delay(step); // yields the CPU between chunks
 			t += step;
-			ctx.cell.setProgress(t, total);
+			if (s.sleepStages) {
+				// 0-40 % downloading (an 11 MB archive), 40-55 % checking, 55-85 % unpacking (34 MB), then finishing.
+				const uint64_t pct = (uint64_t)t * 100 / total;
+				constexpr uint64_t kMB = 1024 * 1024;
+				if (pct < 40) {
+					ctx.cell.setStage(Stage::Downloading);
+					ctx.cell.setProgress(11 * kMB * pct / 40, 11 * kMB);
+				} else if (pct < 55) {
+					ctx.cell.setStage(Stage::Verifying);
+				} else if (pct < 85) {
+					ctx.cell.setStage(Stage::Extracting);
+					ctx.cell.setProgress(34 * kMB * (pct - 55) / 30, 34 * kMB);
+				} else {
+					ctx.cell.setStage(Stage::Finalizing);
+				}
+			} else {
+				ctx.cell.setProgress(t, total);
+			}
 		}
-		if (s.sleepFail) return TaskOutcome{JobState::Failed, "Dev job failed on purpose."};
+		if (s.sleepFail) {
+			switch (s.sleepFailKind) {
+			case 1: return TaskOutcome{JobState::Failed, kJournalRestartText, true};
+			case 2: return TaskOutcome{JobState::Failed, kJournalUnreadableText, true};
+			case 3: return TaskOutcome{JobState::Failed, installErrorText(InstallError::Interrupted), true};
+			case 4: return TaskOutcome{JobState::Failed, installErrorText(InstallError::CommitFailed, Device::Sd)};
+			default: break;
+			}
+			return TaskOutcome{JobState::Failed, "Dev job failed on purpose."};
+		}
 		return TaskOutcome{};
 	};
 
@@ -166,13 +190,20 @@ JobId Jobs::queueCleanup(const std::string& root, const std::string& device) {
 	return add(JobKind::Cleanup, std::move(s));
 }
 
-void Jobs::queueDevSleeps(int n, uint32_t ms, bool failLast, bool commit, const std::string& root) {
+void Jobs::queueDevSleeps(int n, uint32_t ms, bool failLast, bool commit, const std::string& root, const std::string& appSlug,
+                          const std::string& appName, const std::string& failKind) {
 	for (int i = 1; i <= n; i++) {
 		JobSpec s;
 		s.slug = "devjob" + std::to_string(i);
 		s.name = "Dev sleep job " + std::to_string(i);
+		if (i == n && !appSlug.empty()) {
+			s.slug = appSlug;
+			s.name = appName.empty() ? appSlug : appName;
+			s.sleepStages = true;
+		}
 		s.sleepMs = ms;
 		s.sleepFail = failLast && i == n;
+		s.sleepFailKind = failKind == "restart" ? 1 : failKind == "unreadable" ? 2 : failKind == "interrupted" ? 3 : failKind == "commit" ? 4 : 0;
 		s.sleepCommit = commit;
 		s.targetRoot = root;
 		add(JobKind::Sleep, std::move(s));
@@ -218,7 +249,7 @@ void Jobs::startHead() {
 			cell->setStage(Stage::Checking);
 			const std::string why = journalBlocker(spec.targetRoot, spec.device, ops);
 			if (!why.empty()) {
-				out = TaskOutcome{JobState::Failed, why};
+				out = TaskOutcome{JobState::Failed, why, true}; // an earlier install's journal is still waiting for recovery
 				run = false;
 			}
 		}
@@ -230,9 +261,9 @@ void Jobs::startHead() {
 					out = runner(spec, ctx);
 				} catch (const std::exception& e) {
 					LOG("job %u: the runner threw: %s", id, e.what());
-					out = TaskOutcome{JobState::Failed, "Something went wrong."};
+					out = TaskOutcome{JobState::Failed, "Something went wrong.", true}; // unknown how far it got
 				} catch (...) {
-					out = TaskOutcome{JobState::Failed, "Something went wrong."};
+					out = TaskOutcome{JobState::Failed, "Something went wrong.", true};
 				}
 			}
 		}
@@ -241,7 +272,7 @@ void Jobs::startHead() {
 			Lock l(sh->mutex);
 			sh->claims.erase(std::remove_if(sh->claims.begin(), sh->claims.end(), [id](const Shared::Claim& c) { return c.owner == id; }),
 			                 sh->claims.end());
-			sh->results.push_back({id, out.state, out.error});
+			sh->results.push_back({id, out.state, out.error, out.cardMaybeChanged});
 		}
 	};
 	q_.markStarted(id);
@@ -259,7 +290,7 @@ void Jobs::applyResults() {
 		const JobKind kind = e ? e->kind : JobKind::Sleep;
 		const std::string name = e ? e->spec.name : std::string();
 		const bool wasCancelled = e && e->state == JobState::Cancelled;
-		q_.finish(r.id, r.state, r.error);
+		q_.finish(r.id, r.state, r.error, r.cardMaybeChanged);
 		const JobState final = wasCancelled ? JobState::Cancelled : r.state;
 		// Internal jobs that go well stay quiet (a Cleanup that found nothing is not news).
 		if (!(isInternal(kind) && final == JobState::Done))
@@ -278,10 +309,12 @@ JobView Jobs::view(const JobEntry& e) const {
 	v.name = e.spec.name;
 	v.version = e.spec.version;
 	v.error = e.error;
+	v.cardMaybeChanged = e.cardMaybeChanged;
 	v.position = q_.position(e.id); // user jobs only; -1 for internal jobs and history entries (not in the line)
 	v.internal = isInternal(e.kind);
 	if (e.running) {
-		v.stage = e.state == JobState::Cancelled ? "Cancelling" : stageLabel(e.cell->stage());
+		v.stageId = e.cell->stage();
+		v.stage = e.state == JobState::Cancelled ? "Cancelling" : stageLabel(v.stageId);
 		v.done = e.cell->done();
 		v.total = e.cell->total();
 		v.inCommit = e.cell->inCommit();

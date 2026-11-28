@@ -23,6 +23,7 @@
 #include "install/Commit.h"
 #include "install/InstallWorker.h"
 #include "install/Jobs.h"
+#include "install/Messages.h"
 #include "install/Journal.h"
 #include "install/Recovery.h"
 
@@ -177,10 +178,66 @@ static void testSequentialSleeps() {
 	CHECK(sn.history.size() == 6);
 	CHECK(sn.history[0].state == JobState::Failed && sn.history[0].error == "Dev job failed on purpose." && sn.history[1].state == JobState::Done &&
 	      sn.history[2].state == JobState::Done);
-	CHECK(sn.history[0].name == "Dev sleep job 3" && sn.history[0].position == -1);
+	CHECK(sn.history[0].name == "Dev sleep job 3" && sn.history[0].position == -1 && !sn.history[0].cardMaybeChanged);
 	j.clearFinished();
 	j.update();
 	CHECK(j.snapshot().history.empty());
+	j.shutdown();
+}
+
+// devjobfailkind: the failing dev job shows the long texts the UI must fit, with the field the UI reads (Increment 9 review).
+static void testDevFailKinds() {
+	Temp t;
+	Jobs j;
+	CHECK(j.start(cfgFor(t.path)));
+	const char* kinds[] = {"", "restart", "unreadable", "interrupted", "commit"};
+	for (const char* k : kinds) {
+		j.queueDevSleeps(1, 50, true, false, t.path, "WiiDonut", "Wii Donut", k);
+		CHECK(pump(j, [&] { return allIdle(j); }));
+		const JobView& v = j.snapshot().history[0];
+		const std::string kind = k;
+		CHECK(v.state == JobState::Failed && v.slug == "WiiDonut");
+		if (kind == "restart") CHECK(v.error == kJournalRestartText && v.cardMaybeChanged);
+		else if (kind == "unreadable") CHECK(v.error == kJournalUnreadableText && v.cardMaybeChanged);
+		else if (kind == "interrupted") CHECK(v.error == installErrorText(InstallError::Interrupted) && v.cardMaybeChanged);
+		else if (kind == "commit") CHECK(v.error == installErrorText(InstallError::CommitFailed, Device::Sd) && !v.cardMaybeChanged);
+		else CHECK(v.error == "Dev job failed on purpose." && !v.cardMaybeChanged);
+	}
+	j.shutdown();
+}
+
+// devjobslug: the last dev job belongs to an app and acts out an install's stages, so Detail shows them with no network (Increment 9).
+static void testDevStages() {
+	Temp t;
+	Jobs j;
+	CHECK(j.start(cfgFor(t.path)));
+	j.queueDevSleeps(2, 400, false, false, t.path, "WiiDonut", "Wii Donut");
+	bool sawQueued = false, sawDownloading = false, sawChecking = false, sawUnpacking = false, sawFinishing = false, progressOk = true;
+	CHECK(pump(j, [&] {
+		const JobSnapshot& sn = j.snapshot();
+		for (const JobView& v : sn.line) {
+			if (v.slug != "WiiDonut") continue;
+			if (v.state == JobState::Queued && v.position == 1) sawQueued = true;
+			if (v.state == JobState::Downloading) { sawDownloading = true; progressOk = progressOk && (v.total == 0 || v.total == 11u * 1024 * 1024) && v.done <= v.total; } // total 0 for a moment: the stage is set first
+			if (v.state == JobState::Verifying) sawChecking = true;
+			if (v.state == JobState::Installing && v.stageId == Stage::Extracting) { sawUnpacking = true; progressOk = progressOk && v.done <= v.total; }
+			if (v.state == JobState::Finalizing) sawFinishing = true;
+		}
+		return allIdle(j);
+	}, 10000));
+	CHECK(sawQueued && sawDownloading && sawChecking && sawUnpacking && sawFinishing && progressOk);
+	const JobSnapshot& sn = j.snapshot();
+	CHECK(sn.history.size() == 2 && sn.history[0].slug == "WiiDonut" && sn.history[0].name == "Wii Donut" && sn.history[0].state == JobState::Done);
+	CHECK(sn.history[1].slug == "devjob1" && sn.history[1].name == "Dev sleep job 1");
+	// without a slug nothing changes: one "Working" stage, the jobs belong to no app
+	j.clearFinished();
+	j.queueDevSleeps(1, 100, false, false, t.path);
+	bool sawWorking = false;
+	CHECK(pump(j, [&] {
+		if (!j.snapshot().line.empty() && j.snapshot().line[0].stageId == Stage::Sleeping) sawWorking = true;
+		return allIdle(j);
+	}));
+	CHECK(sawWorking && j.snapshot().history.size() == 1 && j.snapshot().history[0].slug == "devjob1");
 	j.shutdown();
 }
 
@@ -312,6 +369,7 @@ static void testNoRunnerAndThrow() {
 	CHECK(j.snapshot().history.size() == 3);
 	CHECK(j.snapshot().history[2].state == JobState::Failed && j.snapshot().history[2].error == "This is not available yet.");
 	CHECK(j.snapshot().history[0].state == JobState::Failed && j.snapshot().history[0].error == "Something went wrong.");
+	CHECK(j.snapshot().history[0].cardMaybeChanged && !j.snapshot().history[2].cardMaybeChanged); // a runner that threw: unknown how far it got
 	j.shutdown();
 }
 
@@ -343,6 +401,7 @@ static void testJournalRefusal() {
 	j.add(JobKind::Install, s);
 	CHECK(pump(j, [&] { return allIdle(j); }));
 	CHECK(ran == 1 && j.snapshot().history[0].state == JobState::Failed && !j.snapshot().history[0].error.empty());
+	CHECK(j.snapshot().history[0].error == restart && j.snapshot().history[0].cardMaybeChanged); // the blocker: the card is not settled
 	CHECK(there(jp));
 	// a corrupt one, a foreign one (written for usb) and only a backup are refused too
 	// (review M2: these are NOT the restart text, because restarting does not help; they say what to remove)
@@ -772,6 +831,8 @@ static void testBusyGuard() {
 int main() {
 	testWorkerBasics();
 	testSequentialSleeps();
+	testDevFailKinds();
+	testDevStages();
 	testCancel();
 	testShutdown();
 	testMainThreadNeverBlocks();

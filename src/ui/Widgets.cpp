@@ -1,5 +1,8 @@
 #include "ui/Widgets.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include "catalog/Catalog.h"
 #include "gfx/IconCache.h"
 #include "gfx/Text.h"
@@ -20,6 +23,7 @@ const theme::Gloss& glossFor(Pill style) {
 	case Pill::Primary: return theme::glossPrimary;
 	case Pill::Selected: return theme::glossSelected;
 	case Pill::Destructive: return theme::glossDestructive;
+	case Pill::Disabled: return theme::glossDisabled;
 	case Pill::Normal: break;
 	}
 	return theme::glossNormal;
@@ -29,7 +33,8 @@ const theme::Gloss& glossFor(Pill style) {
 // Every button in the UI is drawn here (pills, top-bar capsules, arrows, keyboard keys, dialog buttons), so the
 // glossy look lives in one place: Gfx::glossyRoundRect with a preset from Theme.h.
 bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& spec) {
-	bool clicked = ui.item(id, r);
+	if (spec.style == Pill::Disabled) ui.silenceNextActivation(); // no click sound for something that does nothing
+	bool clicked = ui.item(id, r) && spec.style != Pill::Disabled;
 	float hov = ui.hover(id);
 	Rect g = r.inset(-2.0f * hov);
 	float rad = spec.radius >= 0 ? std::min(spec.radius, std::min(g.w, g.h) / 2) : std::min(g.w, g.h) / 2;
@@ -68,6 +73,39 @@ bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& s
 		if (gloss.textShadow.a) ui.t.drawIn(Font::Bold, fontSize, label, tr.offset(0, 1), gloss.textShadow);
 		ui.t.drawIn(Font::Bold, fontSize, label, tr, fg);
 	}
+	return clicked;
+}
+
+bool progressCapsule(Ui& ui, Id id, Rect r, std::string_view label, float fraction, std::string_view chip, int fontSize) {
+	const bool clicked = ui.item(id, r);
+	const float hov = ui.hover(id);
+	const Rect g = r.inset(-2.0f * hov);
+	const float rad = g.h / 2;
+	ui.g.softShadow(g, rad, 0.8f + hov * 0.6f);
+	if (hov > 0.01f) ui.g.fillRoundRect(g.inset(-3), rad + 3, theme::accent.withAlpha(0.25f * hov));
+	ui.g.roundRectBorder(g, rad, 1.5f, Color{185, 199, 210}, Color{227, 237, 243}); // #B9C7D2 border, #E3EDF3 track
+	const Rect in = g.inset(2.5f);
+	if (fraction >= 0) {
+		const float f = std::clamp(fraction, 0.0f, 1.0f);
+		if (f > 0.0f) {
+			const float w = std::max(in.h, in.w * f); // never narrower than the capsule is tall, so the rounded end always shows
+			ui.g.glossyRoundRect({in.x, in.y, std::min(w, in.w), in.h}, in.h / 2, theme::glossProgress, 0.0f);
+		}
+	} else {
+		const float segW = in.w * 0.36f;
+		const float t = 0.5f + 0.5f * std::sin((float)ui.time * 2.6f); // 0..1..0 about every 2.4 s
+		ui.g.glossyRoundRect({in.x + (in.w - segW) * t, in.y, segW, in.h}, in.h / 2, theme::glossProgress, 0.0f);
+	}
+	float right = g.right() - 14;
+	if (!chip.empty()) {
+		const int cs = std::max(12, fontSize - 3);
+		const float cw = std::max(46.0f, (float)ui.t.width(Font::Bold, cs, chip) + 16);
+		const Rect c{right - cw, g.cy() - 14, cw, 28};
+		ui.g.roundRectBorder(c, 14, 1.5f, Color{185, 199, 210}, theme::white);
+		ui.t.drawIn(Font::Bold, cs, chip, c, theme::accentDark, Align::Center);
+		right -= cw + 8;
+	}
+	ui.t.drawIn(Font::Bold, fontSize, label, {g.x + 18, g.y, std::max(0.0f, right - g.x - 18), g.h}, theme::glossProgress.text);
 	return clicked;
 }
 

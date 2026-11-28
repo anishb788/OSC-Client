@@ -6,6 +6,8 @@
 #include "core/Log.h"
 #include "gfx/Theme.h"
 #include "gfx/Wrap.h"
+#include "install/Messages.h"
+#include "install/ProgressText.h"
 #include "ui/Widgets.h"
 
 namespace {
@@ -21,7 +23,7 @@ public:
 	void draw(App& app, Ui& ui) override {
 		float W = (float)ui.g.width(), H = (float)ui.g.height();
 		const float m = theme::margin;
-		const AppEntry& a = app_;
+		const AppEntry& a = resolve(app);
 		float top = theme::topBarH + 16, bottom = H - theme::bottomBarH - 14;
 
 		app.topBar(ui, a.name, app.catalog.categoryDisplay(a.category));
@@ -33,19 +35,31 @@ public:
 		float iw = std::min(lw - 28, 224.0f);
 		drawAppIcon(ui, a, {iconCard.cx() - iw / 2, iconCard.cy() - iw * 48 / 256, iw, iw * 48 / 128});
 
-		Id dlId = makeId("detail:download");
-		if (pillButton(ui, dlId, {m, iconCard.bottom() + 16, lw, 54}, "Download",
-		               {.style = Pill::Primary, .icon = Icon::Download, .fontSize = 20}))
-			startDownload(app);
+		// The primary action area. ONE item id for every state (Download, Can't be installed, Queued, the progress capsule, Try again,
+		// Installed), so D-pad focus stays on it however the job changes underneath. It reads only Jobs::snapshot() (plain values).
+		const install::PrimaryView pv = buildView(app, a);
+		const Rect pr{m, iconCard.bottom() + 16, lw, 54};
+		const Id dlId = makeId("detail:download");
+		const bool activated = drawPrimary(ui, dlId, pr, pv, app.jobs().snapshot().seq);
 		ui.setDefaultFocus(dlId);
-		ui.t.drawIn(Font::Medium, 14, formatSize(a.archiveSize) + " download",
-		            {m, iconCard.bottom() + 76, lw, 20}, theme::textMuted, Align::Center);
+		if (activated) onPrimary(app, a, pv.kind);
+		drawCaption(ui, pv, m, pr.bottom() + 6, lw);
 
-		// Flags.
-		float fy = iconCard.bottom() + 106;
-		if (a.hasFlag("WRITES_TO_NAND")) { drawChip(ui, m, fy, "Modifies system memory", theme::warn, Icon::Warning); fy += 30; }
-		if (a.hasFlag("DEPRECATED")) { drawChip(ui, m, fy, "Deprecated", theme::muted); fy += 30; }
-		if (a.hasFlag("AI_ASSISTED")) { drawChip(ui, m, fy, "AI-assisted", theme::accentDark); fy += 30; }
+		// Flags: chips that flow left to right and wrap inside the column, at a FIXED y below the tallest caption (kCaptionMaxLines), so
+		// they do not move between states and the worst case (three chips, two rows) ends above the bottom bar.
+		{
+			const float rowPitch = 26;
+			float fx = m, fy = pr.bottom() + 6 + captionLineH(ui) * install::kCaptionMaxLines + 2;
+			auto chip = [&](std::string_view label, Color c, std::optional<Icon> icon) {
+				const float cw = chipWidth(ui, label, icon.has_value());
+				if (fx > m && fx + cw > m + lw) { fx = m; fy += rowPitch; }
+				drawChip(ui, fx, fy, label, c, icon);
+				fx += cw + 6;
+			};
+			if (a.hasFlag("WRITES_TO_NAND")) chip("Modifies system memory", theme::warn, Icon::Warning);
+			if (a.hasFlag("DEPRECATED")) chip("Deprecated", theme::muted, std::nullopt);
+			if (a.hasFlag("AI_ASSISTED")) chip("AI-assisted", theme::accentDark, std::nullopt);
+		}
 
 		// Right: info and description.
 		float rx = m + lw + 22, rw = W - rx - m;
@@ -126,8 +140,15 @@ public:
 
 		drawBottomBar(ui);
 		if (backButton(ui)) app.pop();
-		ui.t.drawIn(Font::Medium, 14, canScroll ? "Press + / - to scroll" : "",
-		            {W - m - 260, H - theme::bottomBarH + 12, 260, 40}, theme::textMuted, Align::Right);
+		// The scroll hint wins over "Next in queue".
+		if (canScroll) {
+			ui.t.drawIn(Font::Medium, 14, "Press + / - to scroll", {W - m - 260, H - theme::bottomBarH + 12, 260, 40}, theme::textMuted,
+			            Align::Right);
+		} else if (const install::JobView* next = nextInLine(app)) {
+			const float x0 = m + 132 + 24, w = W - m - x0;
+			ui.t.drawIn(Font::Medium, 14, "Next in queue: " + next->name, {x0, H - theme::bottomBarH + 12, w, 40}, theme::textMuted,
+			            Align::Right);
+		}
 	}
 
 private:
@@ -155,17 +176,184 @@ private:
 		return s.empty() ? "None listed" : s;
 	}
 
-	void startDownload(App& app) {
+	// ---- the primary action area (Increment 9) ----
+
+	// The first queued user job: what the bottom bar names. Reads the snapshot only.
+	static const install::JobView* nextInLine(App& app) {
+		const install::JobSnapshot& snap = app.jobs().snapshot();
+		if (!snap.next) return nullptr;
+		for (const install::JobView& v : snap.line)
+			if (v.id == snap.next && !v.internal) return &v;
+		return nullptr;
+	}
+
+	// The entry to draw and act on: looked up by slug in the CURRENT catalog, with the one this screen was opened with (app_) as the
+	// fallback. Today the two are the same object and the fallback is never used: the catalog is replaced only while the LoadingScreen
+	// is the only screen, so a Refresh destroys this screen first, and "No longer in the catalog" (PrimaryInput::inCatalog) cannot
+	// be reached from the UI yet. When a refresh that keeps the user's place arrives (see the note at the top), this is where the
+	// screen starts following the new entry, and a slug that left the catalog disables Try again.
+	const AppEntry& resolve(App& app) const {
+		const AppEntry* e = app.catalog.find(app_.slug);
+		return e ? *e : app_;
+	}
+
+	// This app's job in the line, or its latest history entry, from the snapshot (install::pickFromSnapshot), then the view of both.
+	install::PrimaryView buildView(App& app, const AppEntry& a) {
+		const install::SnapshotPick pick = install::pickFromSnapshot(app.jobs().snapshot(), a.slug);
+		install::PrimaryInput in = pick.in;
+		in.refusal = a.installRefusal();
+		in.flagRefusal = install::flagRefusalText(a);
+		in.archiveSize = a.archiveSize;
+		in.uncompressedSize = a.uncompressedSize;
+		in.device = app.appsDevice();
+		in.inCatalog = app.catalog.find(a.slug) != nullptr;
+		failedId_ = pick.failedId;
+		if (pick.activeId) {
+			if (rateJob_ != pick.activeId) { rateJob_ = pick.activeId; rate_.reset(); }
+			if (in.active.state == install::JobState::Downloading) {
+				rate_.sample(in.active.done, SDL_GetTicks());
+				in.active.etaSeconds = rate_.etaSeconds(in.active.done, in.active.total);
+			}
+		} else {
+			rateJob_ = 0;
+		}
+		return install::primaryView(in);
+	}
+
+	// Draws the capsule for the state; true when it was activated (and the click was not swallowed by the same-frame guard).
+	bool drawPrimary(Ui& ui, Id id, Rect r, const install::PrimaryView& pv, uint32_t snapSeq) {
+		bool clicked = false;
+		switch (pv.kind) {
+		case install::PrimaryKind::Download:
+			clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Primary, .icon = Icon::Download, .fontSize = 20});
+			break;
+		case install::PrimaryKind::Failed:
+			clicked = pillButton(ui, id, r, pv.label,
+			                     {.style = pv.enabled ? Pill::Primary : Pill::Disabled, .icon = pv.enabled ? std::optional<Icon>(Icon::Refresh) : std::nullopt,
+			                      .fontSize = 20});
+			break;
+		case install::PrimaryKind::Queued: clicked = pillButton(ui, id, r, pv.label, {.fontSize = 18}); break;
+		case install::PrimaryKind::Working: clicked = progressCapsule(ui, id, r, pv.label, pv.fraction, pv.chip, 16); break;
+		case install::PrimaryKind::CantInstall:
+		case install::PrimaryKind::Installed: clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Disabled, .fontSize = 18}); break;
+		}
+		if (!clicked) return false;
+		// A click queues a job, and the snapshot only shows it from the next frame on; ignore a second activation until then.
+		return !(guarded_ && guardSeq_ == snapSeq);
+	}
+
+	void onPrimary(App& app, const AppEntry& a, install::PrimaryKind kind) {
+		switch (kind) {
+		case install::PrimaryKind::Download: queue(app, a, 0); break;
+		case install::PrimaryKind::Failed: queue(app, a, failedId_); break; // Try again replaces the Failed entry shown
+		case install::PrimaryKind::Queued:
+		case install::PrimaryKind::Working: app.openDownloads(); break; // the Downloads screen (Increment 13) shows the line
+		case install::PrimaryKind::CantInstall:
+		case install::PrimaryKind::Installed: break;
+		}
+	}
+
+	// The font's line height at 13 px is generous (about 20 px with the descender room); the caption sets lines 2 px tighter so five of
+	// them and two rows of chips fit above the bottom bar.
+	static float captionLineH(Ui& ui) { return (float)ui.t.lineHeight(Font::Medium, kCaptionFont) - 2; }
+
+	// One caption line broken into screen lines: at its "\n"s, then (when a part is too wide for the column) at its " · " ("11.0 MB
+	// download" over "34.0 MB on SD card"), then by word wrap, in at most `maxLines` lines.
+	static std::vector<std::string> breakCaption(Ui& ui, const std::string& text, int w, int maxLines) {
+		std::vector<std::string> parts, out;
+		for (size_t at = 0, nl = 0; at <= text.size(); at = nl + 1) {
+			nl = text.find('\n', at);
+			if (nl == std::string::npos) nl = text.size();
+			const std::string seg = text.substr(at, nl - at);
+			if (ui.t.width(Font::Medium, kCaptionFont, seg) > w) {
+				for (size_t b = 0, e = 0; b <= seg.size(); b = e + 4) {
+					e = seg.find(" · ", b);
+					if (e == std::string::npos) e = seg.size();
+					parts.push_back(seg.substr(b, e - b));
+					if (e == seg.size()) break;
+				}
+			} else {
+				parts.push_back(seg);
+			}
+			if (nl == text.size()) break;
+		}
+		for (const std::string& part : parts)
+			for (std::string& ln : ui.t.wrap(Font::Medium, kCaptionFont, part, w, std::max(1, maxLines - (int)out.size())))
+				if ((int)out.size() < maxLines) out.push_back(std::move(ln));
+		return out;
+	}
+
+	// The lines under the capsule, wrapped to the column in at most kCaptionMaxLines lines and kept until the PrimaryView's caption (or
+	// the width) changes; the caption is quantised, so that is a few times a second at most, and a frame that changes nothing only
+	// compares strings. An optional line (the "Nothing was changed" reassurance) is dropped, whole, when the reason leaves no room.
+	void drawCaption(Ui& ui, const install::PrimaryView& pv, float x, float y, float w) {
+		bool same = capW_ == (int)w && capView_.size() == pv.caption.size();
+		for (size_t i = 0; same && i < pv.caption.size(); i++)
+			same = capView_[i].warn == pv.caption[i].warn && capView_[i].optional == pv.caption[i].optional && capView_[i].text == pv.caption[i].text;
+		if (!same) {
+			capW_ = (int)w;
+			capView_ = pv.caption;
+			capLines_.clear();
+			// Required lines first (each keeps room for the required lines after it), then the optional ones that still fit whole.
+			std::vector<std::vector<std::string>> broken(pv.caption.size());
+			int budget = install::kCaptionMaxLines, required = 0;
+			for (const install::CaptionLine& l : pv.caption) required += l.optional ? 0 : 1;
+			for (size_t i = 0; i < pv.caption.size(); i++) {
+				if (pv.caption[i].optional) continue;
+				required--;
+				broken[i] = breakCaption(ui, pv.caption[i].text, (int)w, std::max(1, budget - required));
+				budget -= (int)broken[i].size();
+			}
+			for (size_t i = 0; i < pv.caption.size(); i++) {
+				if (!pv.caption[i].optional) continue;
+				std::vector<std::string> b = breakCaption(ui, pv.caption[i].text, (int)w, install::kCaptionMaxLines);
+				if ((int)b.size() <= budget) {
+					budget -= (int)b.size();
+					broken[i] = std::move(b);
+				}
+			}
+			for (size_t i = 0; i < pv.caption.size(); i++)
+				for (std::string& ln : broken[i]) capLines_.push_back({std::move(ln), pv.caption[i].warn});
+		}
+		const float lh = captionLineH(ui);
+		for (const auto& [text, warn] : capLines_) {
+			ui.t.draw(Font::Medium, kCaptionFont, text, x + w / 2, y, warn ? theme::orange : theme::textMuted, Align::Center);
+			y += lh;
+		}
+	}
+
+	void notice(App& app, std::string title, std::string message) {
 		Dialog d;
-		d.kind = Dialog::Kind::Progress;
-		d.title = "Downloading " + app_.name;
-		d.message = "UI preview: no files are downloaded or written yet.";
-		d.doneTitle = "Preview complete";
-		d.doneMessage = "Installing apps arrives in milestone 3. Nothing was written to your SD card.";
+		d.title = std::move(title);
+		d.message = std::move(message);
+		d.primaryIndex = 0;
 		app.showDialog(std::move(d));
 	}
 
+	// Download (retryOf 0) and Try again (the Failed entry's id). App::queueInstallImpl is the one gate (flags, pre-flight); a refusal
+	// opens a notice titled for the app.
+	void queue(App& app, const AppEntry& a, install::JobId retryOf) {
+		std::string why;
+		const bool ok = retryOf ? app.retryInstall(retryOf, a, &why, app.opts.testBadMd5) : app.queueInstall(a, &why, app.opts.testBadMd5);
+		if (!ok) {
+			notice(app, "Can't download " + a.name, why);
+			return;
+		}
+		guardSeq_ = app.jobs().snapshot().seq;
+		guarded_ = true;
+	}
+
 	const AppEntry& app_;
+	// The primary area's per-screen state: the Failed entry Try again replaces, the download rate (for the time left), the wrapped
+	// caption, and the snapshot a click queued a job at (a second click before the snapshot shows the job does nothing).
+	install::JobId failedId_ = 0, rateJob_ = 0;
+	install::RateEstimator rate_;
+	static constexpr int kCaptionFont = 13;
+	int capW_ = -1;
+	std::vector<install::CaptionLine> capView_;                // the caption capLines_ was wrapped from
+	std::vector<std::pair<std::string, bool>> capLines_;
+	uint32_t guardSeq_ = 0;
+	bool guarded_ = false;
 	static constexpr Uint32 kWrapSliceMs = 6;
 	std::unique_ptr<textwrap::Wrapper> wrap_;
 	const AppEntry* wrappedFor_ = nullptr; // the entry and width the lines belong to

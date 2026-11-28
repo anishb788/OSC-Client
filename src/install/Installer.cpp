@@ -53,7 +53,8 @@ struct Lock {
 };
 
 TaskOutcome failed(InstallError e, Device d = Device::None, const std::string& name = {}) {
-	return {JobState::Failed, installErrorText(e, d, 0, 0, name)};
+	// Interrupted: a step failed and could not be undone, so the card is settled only after recovery (the next start).
+	return {JobState::Failed, installErrorText(e, d, 0, 0, name), e == InstallError::Interrupted};
 }
 
 uint32_t nowOf(const Installer::Config& c) { return c.nowMs ? c.nowMs() : static_cast<uint32_t>(SDL_GetTicks()); }

@@ -79,6 +79,8 @@ struct JobSpec {
 	uint32_t sleepMs = 3000;
 	bool sleepCommit = false;
 	bool sleepFail = false;
+	uint8_t sleepFailKind = 0; // dev: 0 plain, 1 journal restart text, 2 journal unreadable text, 3 interrupted, 4 commit failed
+	bool sleepStages = false; // dev (devjobslug=): act out an install: Downloading, Verifying, Extracting, Finalizing (progress for the first and third)
 };
 
 // Shared between the main thread and the one worker task that runs the job. 32-bit atomics only (the Wii is 32-bit PowerPC).
@@ -131,6 +133,7 @@ struct JobEntry {
 	JobSpec spec;
 	JobState state = JobState::Queued;
 	std::string error; // Failed: UI-ready text
+	bool cardMaybeChanged = false; // Failed: the card may not be settled (TaskOutcome::cardMaybeChanged)
 	std::shared_ptr<ProgressCell> cell;
 	bool running = false; // handed to the worker and not finished yet (a cancelled running job stays here until the worker is done)
 };
@@ -150,7 +153,7 @@ public:
 	void syncRunning();
 	// The worker finished `id` with `outcome` (Done, Failed or Cancelled). A job that was cancelled meanwhile stays Cancelled whatever
 	// the worker says. User jobs that end Done or Failed go to the history; every finished job leaves the line. False for an unknown id.
-	bool finish(JobId id, JobState outcome, const std::string& error);
+	bool finish(JobId id, JobState outcome, const std::string& error, bool cardMaybeChanged = false);
 
 	// Queued: removed, no history entry, true. Running and not committing: flagged (the worker notices within a chunk), state
 	// Cancelled now, the entry stays until finish() (so the next job waits for it), true. Running in commit, already cancelled,

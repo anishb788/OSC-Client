@@ -29,6 +29,7 @@
 #include "install/Md5Sink.h"
 #include "install/Messages.h"
 #include "install/MetaXml.h"
+#include "install/ProgressText.h"
 #include "install/Preflight.h"
 #include "net/NetState.h"
 #include "install/RecordIo.h"
@@ -2402,6 +2403,370 @@ static void testMessages() {
 	}
 }
 
+// ---- Increment 9: ProgressText (what Detail's primary area says) ----
+static std::string captionOf(const PrimaryView& v) {
+	std::string s;
+	for (const CaptionLine& l : v.caption) s += (s.empty() ? "" : " | ") + l.text;
+	return s;
+}
+
+// A JobView as Detail's snapshot holds it.
+static JobView jv(JobId id, const char* slug, JobState st, JobKind kind = JobKind::Install) {
+	JobView v;
+	v.id = id;
+	v.slug = slug;
+	v.name = std::string("Name of ") + slug;
+	v.state = st;
+	v.kind = kind;
+	return v;
+}
+
+// pickFromSnapshot: what Detail derives from the snapshot (Increment 9 review: moved out of the screen so it can be tested).
+static void testPickFromSnapshot() {
+	{ // the app's own user job wins; another app's, an internal one and a Delete are not it
+		JobSnapshot s;
+		JobView other = jv(1, "Other", JobState::Downloading);
+		other.position = 0;
+		JobView clean = jv(2, "Mine", JobState::Installing, JobKind::Cleanup);
+		clean.internal = true;
+		JobView del = jv(3, "Mine", JobState::Installing, JobKind::Delete);
+		JobView mine = jv(4, "Mine", JobState::Queued);
+		mine.position = 1;
+		s.line = {other, clean, del, mine};
+		s.history = {jv(9, "Mine", JobState::Failed)};
+		const SnapshotPick p = pickFromSnapshot(s, "Mine");
+		CHECK(p.in.hasActive && p.activeId == 4 && p.failedId == 0 && p.in.active.state == JobState::Queued);
+		CHECK(p.in.active.position == 1 && p.in.active.aheadName == "Name of Other"); // "Starts after <the job ahead>"
+		CHECK(primaryView(p.in).kind == PrimaryKind::Queued && primaryView(p.in).label == "Queued · 2nd in line");
+		CHECK(!pickFromSnapshot(s, "Nobody").in.hasActive);
+	}
+	{ // a running job: the stage and the numbers come over
+		JobSnapshot s;
+		JobView v = jv(5, "Mine", JobState::Downloading);
+		v.stageId = Stage::Downloading;
+		v.done = 3;
+		v.total = 9;
+		v.position = 0;
+		s.line = {v};
+		const SnapshotPick p = pickFromSnapshot(s, "Mine");
+		CHECK(p.in.active.stage == Stage::Downloading && p.in.active.done == 3 && p.in.active.total == 9 && p.in.active.etaSeconds < 0);
+	}
+	{ // history is newest first: the app's NEWEST Install/Update entry decides; Try again replaces exactly that Failed entry
+		JobSnapshot s;
+		JobView f7 = jv(7, "A", JobState::Failed);
+		f7.error = "The download was damaged. Please try again.";
+		JobView f3 = jv(3, "A", JobState::Failed);
+		f3.error = "older";
+		s.history = {f7, jv(6, "B", JobState::Done), f3};
+		SnapshotPick p = pickFromSnapshot(s, "A");
+		CHECK(!p.in.hasActive && p.in.last == PrimaryInput::Last::Failed && p.failedId == 7 && p.in.lastError == f7.error && !p.in.lastCardMaybeChanged);
+		CHECK(pickFromSnapshot(s, "B").in.last == PrimaryInput::Last::Done && pickFromSnapshot(s, "B").failedId == 0);
+		// B has no failure: no failed id even though A has two
+		// a later success hides the older failure: no Try again for it
+		s.history = {jv(9, "A", JobState::Done), f7, f3};
+		p = pickFromSnapshot(s, "A");
+		CHECK(p.in.last == PrimaryInput::Last::Done && p.failedId == 0);
+		// a failure after a success: that one is the one retried (id 11, not 7)
+		JobView f11 = jv(11, "A", JobState::Failed);
+		f11.cardMaybeChanged = true;
+		f11.error = kJournalRestartText;
+		s.history = {f11, jv(9, "A", JobState::Done), f7};
+		p = pickFromSnapshot(s, "A");
+		CHECK(p.failedId == 11 && p.in.lastError == kJournalRestartText && p.in.lastCardMaybeChanged);
+		// a Delete entry ends the search: the app was deleted since, so nothing is said about the install before it
+		s.history = {jv(12, "A", JobState::Done, JobKind::Delete), f11};
+		p = pickFromSnapshot(s, "A");
+		CHECK(p.in.last == PrimaryInput::Last::None && p.failedId == 0);
+		// cancelled entries (never in history, but be safe) say nothing
+		s.history = {jv(13, "A", JobState::Cancelled), f11};
+		CHECK(pickFromSnapshot(s, "A").in.last == PrimaryInput::Last::None);
+	}
+}
+
+static void testProgressText() {
+	// fractions
+	CHECK(fraction(0, 0) == -1.0f && fraction(5, 0) == -1.0f);
+	CHECK(fraction(0, 100) == 0.0f && fraction(50, 100) == 0.5f && fraction(100, 100) == 1.0f && fraction(500, 100) == 1.0f);
+	CHECK(fraction(UINT64_C(1) << 40, UINT64_C(1) << 41) == 0.5f);
+	// the chip: 1% steps, never 100% before the end, nothing while unknown
+	CHECK(percentChip(-1) == "" && percentChip(0) == "0%" && percentChip(0.42f) == "42%" && percentChip(0.999f) == "99%");
+	CHECK(percentChip(0.9999999f) == "99%" && percentChip(1.0f) == "100%" && percentChip(2.0f) == "100%");
+	// MB formatting: floored to 0.1 MB, total rounded, done never above total
+	const uint64_t MB = 1024 * 1024;
+	CHECK(transferredText(0, 11 * MB) == "0.0 of 11.0 MB");
+	CHECK(transferredText(4 * MB + MB * 6 / 10 + 100, 11 * MB) == "4.6 of 11.0 MB");
+	CHECK(transferredText(4 * MB + MB * 6 / 10 - 100, 11 * MB) == "4.5 of 11.0 MB");
+	CHECK(transferredText(11 * MB, 11 * MB) == "11.0 of 11.0 MB");
+	CHECK(transferredText(11 * MB + MB * 95 / 100, 11 * MB + MB * 96 / 100) == "11.9 of 12.0 MB"); // the total rounds up, done floors
+	CHECK(transferredText(12 * MB, 11 * MB) == "11.0 of 11.0 MB");                       // over the total: capped
+	CHECK(transferredText(100 * MB, 1000 * MB) == "100.0 of 1000.0 MB");
+	CHECK(transferredText(340 * 1024, 800 * 1024) == "336 of 800 KB");                   // under 1 MB: KB in 16 KB steps
+	CHECK(transferredText(0, 22277) == "0 of 22 KB");
+	CHECK(transferredText(4 * MB + MB * 6 / 10 + 100, 0) == "4.6 MB so far");                  // unknown total
+	// quantisation: over a whole 11 MB download in 1 KB steps the text changes at most once per 0.1 MB, the chip once per 1%
+	{
+		std::set<std::string> texts, chips;
+		std::string prev;
+		int changes = 0;
+		for (uint64_t d = 0; d <= 11 * MB; d += 1024) {
+			const std::string t = transferredText(d, 11 * MB);
+			if (t != prev) { changes++; prev = t; }
+			texts.insert(t);
+			chips.insert(percentChip(fraction(d, 11 * MB)));
+		}
+		CHECK(texts.size() <= 111 && changes == (int)texts.size()); // 0.0 .. 11.0 MB, each string once, in order
+		CHECK(chips.size() == 101);
+	}
+	// ordinals
+	CHECK(ordinal(1) == "1st" && ordinal(2) == "2nd" && ordinal(3) == "3rd" && ordinal(4) == "4th" && ordinal(10) == "10th");
+	CHECK(ordinal(11) == "11th" && ordinal(12) == "12th" && ordinal(13) == "13th" && ordinal(14) == "14th");
+	CHECK(ordinal(21) == "21st" && ordinal(22) == "22nd" && ordinal(23) == "23rd" && ordinal(101) == "101st" && ordinal(111) == "111th" &&
+	      ordinal(112) == "112th" && ordinal(113) == "113th");
+	// time left
+	CHECK(etaText(-1) == "" && etaText(0) == "a few seconds left" && etaText(9.9) == "a few seconds left");
+	CHECK(etaText(10) == "about 10 s left" && etaText(37) == "about 40 s left" && etaText(40) == "about 40 s left" && etaText(54.9) == "about 55 s left");
+	CHECK(etaText(55) == "about 1 min left" && etaText(59.9) == "about 1 min left" && etaText(60) == "about 1 min left" && etaText(61) == "about 2 min left" && etaText(125) == "about 3 min left" && etaText(3599) == "about 60 min left");
+	CHECK(etaText(3600) == "over an hour left" && etaText(1e9) == "over an hour left");
+	// the rate estimator: nothing for the first three samples (1.5 s), then bytes / seconds, a retry from zero starts over
+	{
+		RateEstimator r;
+		CHECK(r.etaSeconds(0, 1000) == -1);
+		r.sample(0, 1000);            // the first call only anchors
+		r.sample(100000, 1200);       // < 500 ms later: ignored
+		CHECK(r.etaSeconds(100000, 1000000) == -1);
+		for (int i = 1; i <= 3; i++) {
+			r.sample((uint64_t)i * 500000, 1000 + 1000u * i); // 500 KB per second
+			if (i < 3) CHECK(r.etaSeconds(i * 500000, 5000000) == -1);
+		}
+		CHECK(std::abs(r.bytesPerSecond() - 500000) < 1);
+		CHECK(std::abs(r.etaSeconds(1500000, 5000000) - 7.0) < 0.01);
+		CHECK(r.etaSeconds(5000000, 5000000) == -1 && r.etaSeconds(100, 0) == -1);
+		r.sample(0, 9000); // bytes went backwards (a retry from zero): start over
+		CHECK(r.etaSeconds(0, 5000000) == -1 && r.bytesPerSecond() == 0);
+		RateEstimator stalled;
+		stalled.sample(0, 0);
+		for (int i = 1; i <= 5; i++) stalled.sample(0, 1000u * i); // nothing arrives: no estimate (rate under 1 byte/s)
+		CHECK(stalled.etaSeconds(0, 1000) == -1);
+	}
+
+	// ---- the primary view ----
+	PrimaryInput in;
+	in.archiveSize = 11 * MB;
+	in.uncompressedSize = 34 * MB;
+	in.device = Device::Sd;
+	{
+		PrimaryView v = primaryView(in);
+		CHECK(v.kind == PrimaryKind::Download && v.label == "Download" && v.enabled);
+		CHECK(captionOf(v) == "11.0 MB download · 34.0 MB on SD card");
+		in.device = Device::Usb;
+		CHECK(captionOf(primaryView(in)) == "11.0 MB download · 34.0 MB on USB drive");
+		in.device = Device::None;
+		CHECK(captionOf(primaryView(in)) == "11.0 MB download");
+		in.device = Device::Sd;
+	}
+	{ // can't be installed: the reason in the caption, disabled, for every refusal; BadArchiveSize splits on the size
+		PrimaryInput c = in;
+		c.refusal = InstallRefusal::BadMd5;
+		PrimaryView v = primaryView(c);
+		CHECK(v.kind == PrimaryKind::CantInstall && v.label == "Can't be installed" && !v.enabled && captionOf(v) == refusalText(InstallRefusal::BadMd5));
+		c.refusal = InstallRefusal::BadArchiveSize;
+		c.archiveSize = UINT64_C(4) << 30;
+		CHECK(captionOf(primaryView(c)) == "This app's download is too large.");
+		c.archiveSize = (UINT64_C(4) << 30) + 12345;
+		CHECK(captionOf(primaryView(c)) == "This app's download is too large.");
+		c.archiveSize = 0;
+		CHECK(captionOf(primaryView(c)) == "This app's download information is incomplete.");
+		CHECK(refusalText(InstallRefusal::BadArchiveSize, UINT64_C(5) << 30) == refusalText(InstallRefusal::ArchiveTooLarge));
+		// the refusal wins over a leftover Failed row, but a live job wins over the refusal (it can't have been queued, but the job is the truth)
+		c.last = PrimaryInput::Last::Failed;
+		CHECK(primaryView(c).kind == PrimaryKind::CantInstall);
+	}
+	{ // queued
+		PrimaryInput q = in;
+		q.hasActive = true;
+		q.active.state = JobState::Queued;
+		q.active.position = 1;
+		q.active.aheadName = "Eject DVD";
+		PrimaryView v = primaryView(q);
+		CHECK(v.kind == PrimaryKind::Queued && v.label == "Queued · 2nd in line" && v.enabled && captionOf(v) == "Starts after Eject DVD");
+		q.active.position = 2;
+		CHECK(primaryView(q).label == "Queued · 3rd in line");
+		q.active.position = 0;
+		q.active.aheadName.clear();
+		v = primaryView(q);
+		CHECK(v.label == "Queued · 1st in line" && captionOf(v) == "Starts soon");
+		q.active.position = 10;
+		CHECK(primaryView(q).label == "Queued · 11th in line");
+		q.active.position = -1;
+		CHECK(primaryView(q).label == "Queued");
+	}
+	{ // downloading
+		PrimaryInput d = in;
+		d.hasActive = true;
+		d.active.state = JobState::Downloading;
+		d.active.stage = Stage::Downloading;
+		d.active.done = 4 * MB + MB * 6 / 10 + 5;
+		d.active.total = 11 * MB;
+		PrimaryView v = primaryView(d);
+		CHECK(v.kind == PrimaryKind::Working && v.label == "Downloading…" && v.chip == "41%" && std::abs(v.fraction - 0.4182f) < 0.001f);
+		CHECK(captionOf(v) == "4.6 of 11.0 MB | Keep browsing, it carries on");
+		d.active.etaSeconds = 37;
+		CHECK(captionOf(primaryView(d)) == "4.6 of 11.0 MB · about 40 s left | Keep browsing, it carries on");
+		d.active.total = 0; // no Content-Length yet: indeterminate, no chip
+		v = primaryView(d);
+		CHECK(v.fraction < 0 && v.chip.empty() && v.label == "Downloading…");
+		d.active.cancelling = true;
+		CHECK(primaryView(d).label == "Cancelling…" && primaryView(d).fraction < 0 && captionOf(primaryView(d)) == "Stopping the download");
+		d.active.state = JobState::Verifying;
+		d.active.stage = Stage::Verifying;
+		CHECK(captionOf(primaryView(d)) == "Stopping the download");
+		d.active.state = JobState::Installing; // the unpacking cannot "stop a download": say what is true
+		d.active.stage = Stage::Extracting;
+		CHECK(primaryView(d).label == "Cancelling…" && captionOf(primaryView(d)) == "Stopping…");
+		d.active.state = JobState::Finalizing;
+		d.active.stage = Stage::Finalizing;
+		CHECK(captionOf(primaryView(d)) == "Stopping…");
+	}
+	{ // checking, installing, finishing
+		PrimaryInput w = in;
+		w.hasActive = true;
+		w.active.state = JobState::Verifying;
+		w.active.stage = Stage::Verifying;
+		w.active.done = 5; w.active.total = 10;
+		PrimaryView v = primaryView(w);
+		CHECK(v.kind == PrimaryKind::Working && v.label == "Checking…" && v.fraction < 0 && v.chip.empty());
+		w.active.state = JobState::Installing;
+		w.active.stage = Stage::Extracting;
+		w.active.done = 5 * MB; w.active.total = 20 * MB;
+		v = primaryView(w);
+		CHECK(v.label == "Installing…" && v.chip == "25%" && std::abs(v.fraction - 0.25f) < 1e-6f);
+		CHECK(captionOf(v) == "Please don't turn off your console or remove the SD card");
+		w.device = Device::Usb;
+		CHECK(captionOf(primaryView(w)) == "Please don't turn off your console or remove the USB drive");
+		w.device = Device::Sd;
+		w.active.stage = Stage::Committing;
+		v = primaryView(w);
+		CHECK(v.label == "Installing…" && v.fraction < 0 && v.chip.empty()); // the commit has no measure
+		w.active.state = JobState::Finalizing;
+		w.active.stage = Stage::Finalizing;
+		v = primaryView(w);
+		CHECK(v.label == "Finishing…" && v.fraction < 0 && captionOf(v) == "Please don't turn off your console or remove the SD card");
+		w.active.state = JobState::Installing;
+		w.active.stage = Stage::Checking; // the journal check at job start
+		CHECK(primaryView(w).label == "Starting…" && primaryView(w).fraction < 0);
+		w.active.state = JobState::AwaitingConfirmation;
+		CHECK(primaryView(w).kind == PrimaryKind::Working);
+	}
+	{ // failed: the reason, and "Nothing was changed" only when that is true (a field, never a comparison of texts)
+		PrimaryInput f = in;
+		f.last = PrimaryInput::Last::Failed;
+		f.lastError = installErrorText(InstallError::Damaged);
+		PrimaryView v = primaryView(f);
+		CHECK(v.kind == PrimaryKind::Failed && v.label == "Try again" && v.enabled && v.caption.size() == 2);
+		CHECK(v.caption[0].warn && v.caption[0].text == "The download was damaged. Please try again." && !v.caption[0].optional);
+		CHECK(!v.caption[1].warn && v.caption[1].optional);
+		// the reassurance breaks after "changed", so no line is left with a lone "card."
+		CHECK(v.caption[1].text == "Nothing was changed\non your SD card.");
+		f.device = Device::Usb;
+		CHECK(primaryView(f).caption[1].text == "Nothing was changed\non your USB drive.");
+		f.device = Device::Sd;
+		// the card may not be settled (an interrupted install, a journal blocker): the reason stays, the reassurance does not,
+		// whatever the words of the reason are
+		f.lastCardMaybeChanged = true;
+		for (const std::string& why : {installErrorText(InstallError::Interrupted), std::string(kJournalRestartText), std::string(kJournalUnreadableText),
+		                               std::string("Something else")}) {
+			f.lastError = why;
+			v = primaryView(f);
+			CHECK(v.caption.size() == 1 && v.caption[0].text == why && captionOf(v).find("Nothing was changed") == std::string::npos);
+		}
+		f.lastCardMaybeChanged = false;
+		// a rolled-back commit: the reason does not repeat "Nothing was changed"; the one line says it, once
+		f.lastError = installErrorText(InstallError::CommitFailed, Device::Sd);
+		v = primaryView(f);
+		CHECK(v.caption.size() == 2 && v.caption[0].text.find("Nothing was changed") == std::string::npos);
+		// the app left the catalog: Try again is disabled and says why
+		f.lastError = installErrorText(InstallError::Damaged);
+		f.inCatalog = false;
+		v = primaryView(f);
+		CHECK(v.kind == PrimaryKind::Failed && !v.enabled && v.caption.size() == 2 && v.caption[1].text == "No longer in the catalog");
+		f.inCatalog = true;
+		f.lastError.clear();
+		CHECK(primaryView(f).caption[0].text == "Something went wrong.");
+	}
+	{ // a flagged app: up front the disabled capsule with the reason (user decision 2026-11-28)
+		PrimaryInput f = in;
+		f.flagRefusal = "This app is marked as deprecated, so it can't be installed from OpenShop yet.";
+		PrimaryView v = primaryView(f);
+		CHECK(v.kind == PrimaryKind::CantInstall && v.label == "Can't be installed" && !v.enabled && captionOf(v) == f.flagRefusal);
+		f.refusal = InstallRefusal::NoArchiveUrl; // the catalog's own refusal wins
+		CHECK(captionOf(primaryView(f)) == refusalText(InstallRefusal::NoArchiveUrl));
+		f.refusal = InstallRefusal::None;
+		f.hasActive = true; // a job already in the line is shown as it is
+		f.active.state = JobState::Queued;
+		CHECK(primaryView(f).kind == PrimaryKind::Queued);
+	}
+	{ // installed
+		PrimaryInput d = in;
+		d.last = PrimaryInput::Last::Done;
+		PrimaryView v = primaryView(d);
+		CHECK(v.kind == PrimaryKind::Installed && v.label == "Installed" && !v.enabled && captionOf(v) == "Ready on your SD card");
+	}
+	// the interrupted/blocked texts really are the ones the runners produce
+	CHECK(cardLabel(Device::Sd) == "SD card" && cardLabel(Device::Usb) == "USB drive" && cardLabel(Device::None) == "SD card or USB drive");
+	// wording: nothing the primary area can say is a security claim
+	for (JobState st : {JobState::Queued, JobState::Downloading, JobState::Verifying, JobState::Installing, JobState::Finalizing, JobState::AwaitingConfirmation}) {
+		for (Stage sg : {Stage::Waiting, Stage::Checking, Stage::Downloading, Stage::Verifying, Stage::Extracting, Stage::Committing, Stage::Finalizing}) {
+			PrimaryInput w = in;
+			w.hasActive = true;
+			w.active.state = st;
+			w.active.stage = sg;
+			w.active.etaSeconds = 30;
+			w.active.total = 100;
+			w.active.aheadName = "Some App";
+			const PrimaryView v = primaryView(w);
+			CHECK(cleanWording(v.label + " " + captionOf(v) + " " + v.chip));
+		}
+	}
+	for (PrimaryInput::Last l : {PrimaryInput::Last::None, PrimaryInput::Last::Done, PrimaryInput::Last::Failed}) {
+		PrimaryInput w = in;
+		w.last = l;
+		w.lastError = "x";
+		const PrimaryView v = primaryView(w);
+		CHECK(cleanWording(v.label + " " + captionOf(v)));
+	}
+	// flags: until Increment 10 these apps are not installed from the UI
+	{
+		AppEntry a;
+		CHECK(flagRefusalText(a).empty());
+		a.flags = {"WRITES_TO_NAND"};
+		CHECK(!flagRefusalText(a).empty() && cleanWording(flagRefusalText(a)));
+		CHECK(flagRefusalText(a) == "This app can change your console's system memory, so it can't be installed from OpenShop yet.");
+		a.flags = {"DEPRECATED"};
+		CHECK(!flagRefusalText(a).empty() && cleanWording(flagRefusalText(a)));
+		CHECK(flagRefusalText(a) == "This app is marked as deprecated, so it can't be installed from OpenShop yet.");
+		a.flags = {"AI_ASSISTED"};
+		CHECK(flagRefusalText(a).empty());
+	}
+	// the dev option that lets Detail show a whole dev job
+	{
+		DevOptions o;
+		DevOptions::parseFile("devjobs=3\ndevjobslug=Eject_DVD\nscreen=detail:Eject_DVD\n", o);
+		CHECK(o.devJobSlug == "Eject_DVD" && o.screen == "detail:Eject_DVD");
+		CHECK(o.active().find("devjobslug=Eject_DVD") != std::string::npos && o.describe().find("devjobslug=Eject_DVD") != std::string::npos);
+		CHECK(DevOptions().active().find("devjobslug") == std::string::npos);
+		setenv("OPENSHOP_DEVJOBSLUG", " gxgeo ", 1);
+		CHECK(DevOptions::load("/nonexistent-openshop-dir").devJobSlug == "gxgeo");
+		unsetenv("OPENSHOP_DEVJOBSLUG");
+		// the failure kind for the long reasons, and badmd5 reported on its own (it also applies to Detail's Download)
+		DevOptions k;
+		DevOptions::parseFile("devjobs=1\ndevjobfail=1\ndevjobfailkind=restart\nbadmd5=1\n", k);
+		CHECK(k.devJobFailKind == "restart" && k.active().find("devjobfailkind=restart") != std::string::npos);
+		CHECK(k.active().find("badmd5=1") != std::string::npos && k.describe().find("badmd5=1") != std::string::npos);
+		CHECK(k.active().find("install=") == std::string::npos);
+		CHECK(DevOptions().active().find("badmd5") == std::string::npos && DevOptions().describe().find("badmd5") == std::string::npos);
+	}
+}
+
 static void testInstallDevOption() {
 	DevOptions o;
 	DevOptions::parseFile("install=TinyLoad\nbadmd5=1\n", o);
@@ -2459,6 +2824,8 @@ int main() {
 	testPreflight();
 	testMd5Sink();
 	testMessages();
+	testProgressText();
+	testPickFromSnapshot();
 	testInstallDevOption();
 	return checkReport("install_test");
 }

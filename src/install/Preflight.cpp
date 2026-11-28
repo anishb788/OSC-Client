@@ -27,7 +27,7 @@ PreflightResult decide(const PreflightInput& in) {
 		r.message = std::move(msg);
 		return r;
 	};
-	if (in.refusal != InstallRefusal::None) return fail(PreflightFail::Refused, refusalText(in.refusal));
+	if (in.refusal != InstallRefusal::None) return fail(PreflightFail::Refused, refusalText(in.refusal, in.archiveSize));
 	if (!in.urlAllowed) return fail(PreflightFail::UrlNotAllowed, installErrorText(InstallError::NotOurServer));
 	if (!in.hasAppsDevice) return fail(PreflightFail::NoAppsDevice, installErrorText(InstallError::NoAppsDevice));
 	if (!in.freeBytes) return fail(PreflightFail::DiskUnreadable, installErrorText(InstallError::DiskUnreadable, in.device));

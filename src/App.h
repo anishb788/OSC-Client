@@ -40,11 +40,10 @@ struct Dialog {
 	int cancelIndex = 0;                 // Message dialogs: the button B / Back chooses
 	int primaryIndex = -1;               // drawn as the blue button
 	int destructiveIndex = -1;           // drawn as the red button (confirming a deletion); wins over primaryIndex
-	// Called with the chosen button's index when a Message dialog closes, including the "done" message a
-	// Progress dialog turns into when it finishes. Never called for a cancel; see onCancel.
+	// Called with the chosen button's index when a Message dialog closes. Never called for a cancel; see onCancel.
 	std::function<void(int)> onChoose;
-	// Progress dialogs (preview only for now): message shown when finished.
-	std::string doneTitle, doneMessage;
+	// Progress dialogs: the bar's fill (0..1), set by whoever owns the work (nothing advances it by itself). Nothing opens one today;
+	// Increment 16's "Finishing up..." wait at exit is the planned user. Installs show their progress inline on Detail instead.
 	float progress = 0;
 	// Progress dialogs: show a Cancel pill (and let B cancel). Cancelling closes the dialog and calls onCancel,
 	// never onChoose. onCancel is also called if the dialog is dropped by App::resetTo while still in progress,
@@ -143,6 +142,10 @@ public:
 	// UI-ready `why` when it was refused (can't be installed, no SD card or USB drive, not enough space, network known down, job
 	// system not running). `devBadMd5` is the OPENSHOP_TEST_BAD_MD5 hook. Main thread only.
 	bool queueInstall(const AppEntry& app, std::string* why = nullptr, bool devBadMd5 = false);
+	// Detail's "Try again" (Increment 9): like queueInstall, but the new job replaces the Failed history entry `failedId` (Jobs::retry),
+	// re-resolved from `app` (the caller looked the slug up in the catalog again). If `failedId` is no longer a Failed history entry
+	// (Clear finished) it simply queues a new job.
+	bool retryInstall(install::JobId failedId, const AppEntry& app, std::string* why = nullptr, bool devBadMd5 = false);
 	void quit() { quitRequested = true; }
 	// A dialog opened while the LoadingScreen is on top (App's HOME menu) must never capture `AppEntry` pointers or
 	// references: the catalog may be replaced underneath it, and the handover to Home waits for the dialog.
@@ -163,8 +166,8 @@ public:
 
 private:
 	void drawDialog();
-	// Closes the dialog without a button choice: a Progress dialog's onCancel is called; a Message dialog
-	// (including a finished Progress dialog showing its "done" message) is dropped without calling onChoose.
+	// Closes the dialog without a button choice: a Progress dialog's onCancel is called; a Message dialog is dropped without
+	// calling onChoose.
 	void dropDialog();
 	void openDevStartScreen();
 	void autoRefreshTick();
@@ -180,6 +183,7 @@ private:
 	std::unique_ptr<install::Installer> installer_;
 	bool devInstallDone_ = false; // the install=<slug> dev trigger fires once per launch
 	void devInstallTick();
+	bool queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::string* why, bool devBadMd5);
 	// Declared after the worker: its jobs only hold shared state, but it is destroyed (textures freed) first anyway.
 	std::unique_ptr<IconCache> icons_;
 	bool iconsPruned_ = false; // the startup prune of icons of apps that left the catalog was started

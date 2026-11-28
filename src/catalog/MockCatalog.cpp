@@ -69,6 +69,44 @@ void loadMockCatalog(Catalog& c) {
 		{.slug = "CityDemo", .name = "CityDemo", .author = "Owen", .category = "demos", .shortDesc = "Demo of a cityscape", .longDesc = "Randomly generated track with buildings and overpasses in a neon/retro80s/futuristic style\nWiiMote Controls;\nA - regenerates the map (takes approx 5 seconds)\nB - increase follow speed\nMinus - change camera angle\nHome - Exit\n", .version = "1.0", .authors = {}, .contributors = {}, .iconUrl = "https://hbb1.oscwii.org/api/contents/CityDemo/icon.png", .archiveUrl = "http://hbb1.oscwii.org/api/contents/CityDemo/CityDemo.zip", .archiveMd5 = "29d605e204d8eea15dabdfb8e6ad0e92", .binaryUrl = "https://hbb1.oscwii.org/unzipped_apps/CityDemo/apps/CityDemo/boot.dol", .binaryMd5 = "f094260d9e9c0cd2accab2ff0bd3d7a4", .metaUrl = "https://hbb1.oscwii.org/unzipped_apps/CityDemo/apps/CityDemo/meta.xml", .iconSize = 59853ull, .archiveSize = 194709ull, .binarySize = 279424ull, .uncompressedSize = 339803ull, .downloads = 22453u, .releaseDate = 1557446400ll, .packageType = PackageType::Dol, .peripherals = {"wii_remote", "sdhc"}, .platforms = {"wii", "vwii", "wii_mini"}, .flags = {}, .subdirectories = {"/apps/CityDemo"}},
 		{.slug = "starfield", .name = "Starfield Demo", .author = "Owen", .category = "demos", .shortDesc = "A demo of a starfield effect", .longDesc = "This is a interactive demo.  Visit: http://wiibrew.org for real games. Also check out NewoShooter", .version = "1.1", .authors = {}, .contributors = {}, .iconUrl = "https://hbb1.oscwii.org/api/contents/starfield/icon.png", .archiveUrl = "http://hbb1.oscwii.org/api/contents/starfield/starfield.zip", .archiveMd5 = "8b1a23f017abe713b594140ff13d5cdf", .binaryUrl = "https://hbb1.oscwii.org/unzipped_apps/starfield/apps/starfield/boot.dol", .binaryMd5 = "4edecb822819449aefc1d857c8ed2b5d", .metaUrl = "https://hbb1.oscwii.org/unzipped_apps/starfield/apps/starfield/meta.xml", .iconSize = 30394ull, .archiveSize = 553873ull, .binarySize = 1318240ull, .uncompressedSize = 1349048ull, .downloads = 22161u, .releaseDate = 1341360000ll, .packageType = PackageType::Dol, .peripherals = {"wii_remote"}, .platforms = {"wii", "vwii", "wii_mini"}, .flags = {}, .subdirectories = {"/apps/starfield"}},
 	};
+	// Hand-added (M3 Increment 9), not from the live API: an app that installRefusal() refuses (a 5 GiB archive, above FAT's file limit), so
+	// Detail's disabled "Can't be installed" capsule can be seen with --mock. Keep it if gen_mock_catalog.py regenerates the list above.
+	c.apps.push_back({.slug = "MockTooLarge", .name = "Mock: Too Large", .author = "OpenShop", .category = "demos",
+	                  .shortDesc = "A pretend app that can't be installed", .longDesc = "Only in the mock catalog: its archive is declared as 5 GiB, which no SD card or USB drive file system can hold as one file, so Download shows \"Can't be installed\".",
+	                  .version = "1.0", .authors = {}, .contributors = {}, .iconUrl = "https://hbb1.oscwii.org/api/contents/MockTooLarge/icon.png",
+	                  .archiveUrl = "http://hbb1.oscwii.org/api/contents/MockTooLarge/MockTooLarge.zip", .archiveMd5 = "0123456789abcdef0123456789abcdef",
+	                  .binaryUrl = "", .binaryMd5 = "", .metaUrl = "", .iconSize = 0ull, .archiveSize = 5368709120ull, .binarySize = 0ull,
+	                  .uncompressedSize = 5368709120ull, .downloads = 1u, .releaseDate = 1700000000ll, .packageType = PackageType::Dol,
+	                  .peripherals = {"wii_remote"}, .platforms = {"wii", "vwii", "wii_mini"}, .flags = {}, .subdirectories = {"/apps/MockTooLarge"}});
+	// Hand-added (M3 Increment 9 review): apps with warning flags, so Detail's chips and the flag refusal can be seen with --mock. Normal
+	// archives (installable() is true for all three); the flags are what differ.
+	auto flagged = [&c](const char* slug, const char* name, const char* desc, std::vector<std::string> flags) {
+		AppEntry a;
+		a.slug = slug;
+		a.name = name;
+		a.author = "OpenShop";
+		a.category = "utilities";
+		a.shortDesc = desc;
+		a.longDesc = desc;
+		a.version = "1.0";
+		a.iconUrl = std::string("https://hbb1.oscwii.org/api/contents/") + slug + "/icon.png";
+		a.archiveUrl = std::string("http://hbb1.oscwii.org/api/contents/") + slug + "/" + slug + ".zip";
+		a.archiveMd5 = "0123456789abcdef0123456789abcdef";
+		a.archiveSize = 11534336ull;
+		a.uncompressedSize = 35651584ull;
+		a.downloads = 1u;
+		a.releaseDate = 1700000000ll;
+		a.packageType = PackageType::Dol;
+		a.peripherals = {"wii_remote"};
+		a.platforms = {"wii", "vwii", "wii_mini"};
+		a.flags = std::move(flags);
+		a.subdirectories = {std::string("/apps/") + slug};
+		c.apps.push_back(std::move(a));
+	};
+	flagged("MockAi", "Mock: AI-assisted", "Only in the mock catalog: an app with the AI_ASSISTED flag, which is only a chip.", {"AI_ASSISTED"});
+	flagged("MockNand", "Mock: Writes to NAND", "Only in the mock catalog: an app with the WRITES_TO_NAND flag (and AI_ASSISTED).", {"WRITES_TO_NAND", "AI_ASSISTED"});
+	flagged("MockDeprecated", "Mock: Deprecated", "Only in the mock catalog: an app with the DEPRECATED flag.", {"DEPRECATED"});
+	flagged("MockAllFlags", "Mock: All flags", "Only in the mock catalog: WRITES_TO_NAND, DEPRECATED and AI_ASSISTED together.", {"WRITES_TO_NAND", "DEPRECATED", "AI_ASSISTED"});
 	c.featuredSlug = "snes9xgx";
 	c.finalize();
 }

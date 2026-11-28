@@ -72,6 +72,7 @@ static bool pump(Jobs& j, const std::function<bool()>& pred, uint32_t timeoutMs 
 struct Outcome {
 	JobState state = JobState::Queued;
 	std::string error;
+	bool cardMaybeChanged = false;
 	bool found = false;
 };
 
@@ -203,6 +204,7 @@ struct Rig {
 			if (v.id == id) {
 				o.state = v.state;
 				o.error = v.error;
+				o.cardMaybeChanged = v.cardMaybeChanged;
 				o.found = true;
 			}
 		return o;
@@ -216,7 +218,7 @@ static void testSuccess() {
 	Rig rig;
 	const std::string body = patternBody(300000);
 	const Outcome o = rig.run(rig.spec(srv.url("/len/300000"), body));
-	CHECK(o.found && o.state == JobState::Done && o.error.empty());
+	CHECK(o.found && o.state == JobState::Done && o.error.empty() && !o.cardMaybeChanged);
 	CHECK(rig.verified.size() == 1);
 	CHECK(rig.verifiedSizes.size() == 1 && rig.verifiedSizes[0] == 300000); // the committed download.zip, complete, when it was verified
 	CHECK(!rig.anyStaging());   // the job's staging is gone afterwards
@@ -788,7 +790,7 @@ static void testCommitFailureRollsBack() {
 	g_failCommitRename = true;
 	const Outcome o = rig.run(fullSpec(rig, srv, zb));
 	g_failCommitRename = false;
-	CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::CommitFailed, Device::Sd));
+	CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::CommitFailed, Device::Sd) && !o.cardMaybeChanged);
 	CHECK(!there(rig.root + "/apps/fullapp") && !there(rig.root + "/config") && !there(rig.root + "/apps/OpenShop/installed/fullapp.json"));
 	CHECK(!rig.anyStaging() && !rig.journal());
 	CHECK(rig.run(fullSpec(rig, srv, zb)).state == JobState::Done);
@@ -965,12 +967,13 @@ static void testInterruptedLeavesJournal() {
 	const Outcome o = rig.run(fullSpec(rig, srv, zb));
 	g_outsideRenamesLeft = -1;
 	CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::Interrupted, Device::Sd));
+	CHECK(o.cardMaybeChanged); // the UI reads this, not the words, to leave out "Nothing was changed"
 	CHECK(o.error == "The install was interrupted. OpenShop finishes or undoes it the next time it starts.");
 	CHECK(rig.journal());                                   // left for recovery
 	const std::string restart = journalBlocker(rig.root, "sd");
 	CHECK(restart.find("Restart OpenShop") != std::string::npos);
 	const Outcome o2 = rig.run(fullSpec(rig, srv, zb));     // a job queued meanwhile is refused with that text, and changes nothing
-	CHECK(o2.state == JobState::Failed && o2.error == restart);
+	CHECK(o2.state == JobState::Failed && o2.error == restart && o2.cardMaybeChanged);
 	CHECK(rig.journal());
 }
 

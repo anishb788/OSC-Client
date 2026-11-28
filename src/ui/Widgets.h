@@ -11,8 +11,9 @@
 
 struct AppEntry;
 
-// Gloss presets in Theme.h. Destructive (red) is for confirming a deletion (M3).
-enum class Pill { Normal, Primary, Selected, Destructive };
+// Gloss presets in Theme.h. Destructive (red) is for confirming a deletion (M3). Disabled is greyed and does nothing when
+// activated, but still takes focus (so the D-pad can rest on it while a state changes under it): pillButton returns false for it.
+enum class Pill { Normal, Primary, Selected, Destructive, Disabled };
 
 // White card with soft shadow; hov (0..1) grows it slightly and adds the blue focus ring.
 void drawCard(Ui& ui, Rect r, float hov, float radius = 14);
@@ -32,6 +33,11 @@ struct PillSpec {
 };
 
 bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& spec = {});
+// The inline progress capsule (M3 Increment 9): a 54 px-style pill whose glossy accent fill grows with `fraction` (0..1) over a pale track
+// (#E3EDF3, border #B9C7D2), the `label` on the left and a white `chip` ("42%") on the right. fraction < 0 is indeterminate: a
+// segment sweeps to and fro (the app is working but there is no measure). Takes focus and activates like any pill; the caller decides
+// what activation does.
+bool progressCapsule(Ui& ui, Id id, Rect r, std::string_view label, float fraction, std::string_view chip = {}, int fontSize = 16);
 // Paging / scrolling arrow: a capsule filling `r` (radius = the shorter side / 2) with the chevron centred in it.
 // iconFontSize sizes the chevron (about 1.15x). Use rects of at least 36 px on the short side for a pointer target.
 bool arrowButton(Ui& ui, Id id, Rect r, Icon dir, int iconFontSize = 18);

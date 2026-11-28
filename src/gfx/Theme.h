@@ -50,7 +50,14 @@ inline constexpr Gloss glossSelected{{70, 176, 224}, {16, 132, 188}, {6, 108, 15
                                      white, {0, 40, 70, 89}, white, 0.14f, true};
 inline constexpr Gloss glossDestructive{{240, 138, 128}, {217, 58, 43}, {180, 35, 24}, {154, 30, 20}, 128, 10,
                                         white, {80, 10, 0, 89}, white, 0.18f, true};
-// There is no Disabled preset: nothing in M2 is disabled. Add one here when a button needs it.
+// A button that can't be used (Detail's "Can't be installed" and "Installed" capsules, M3 Increment 9): the Normal shape with the
+// colour drained, muted text and no shine. It still takes focus (so the D-pad stays on it) but does nothing when activated.
+inline constexpr Gloss glossDisabled{{241, 244, 247}, {233, 238, 242}, {223, 229, 234}, {208, 215, 222}, 120, 0,
+                                     {140, 148, 156}, {0, 0, 0, 0}, accentSoft, 0.3f, false};
+// The fill of the inline progress capsule (progressCapsule in Widgets.h): the accent in the same glossy shape as a button, light enough
+// for dark text on top of it.
+inline constexpr Gloss glossProgress{{176, 232, 251}, {96, 206, 243}, {52, 190, 237}, {40, 160, 205}, 150, 10,
+                                     {20, 50, 70}, {0, 0, 0, 0}, white, 0.1f, false};
 
 inline constexpr int topBarH = 56;
 inline constexpr int bottomBarH = 64;

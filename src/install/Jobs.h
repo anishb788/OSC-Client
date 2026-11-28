@@ -58,6 +58,10 @@ namespace install {
 struct TaskOutcome {
 	JobState state = JobState::Done;
 	std::string error;
+	// Failed only: the card may be in a state recovery has yet to settle (an install that was interrupted and could not be undone, a
+	// journal an earlier install left behind, a runner that threw). The UI then never says "Nothing was changed on your SD card."
+	// (Increment 9 review 2026-11-28: a field, not a comparison of texts).
+	bool cardMaybeChanged = false;
 };
 
 // What a runner may use. Worker thread only.
@@ -78,8 +82,10 @@ struct JobView {
 	JobKind kind = JobKind::Sleep;
 	JobState state = JobState::Queued;
 	std::string slug, name, version;
+	Stage stageId = Stage::Waiting; // the raw stage a running job reports (Waiting while Queued or finished)
 	const char* stage = ""; // UI-ready label of what the worker reports ("" while Queued or finished)
 	std::string error;      // Failed
+	bool cardMaybeChanged = false; // Failed: see TaskOutcome
 	uint64_t done = 0, total = 0;
 	bool inCommit = false;  // cannot be cancelled now
 	int position = -1;      // USER jobs only: 0 = the first user job (running or next, whatever Cleanup does ahead of it), -1 for
@@ -153,8 +159,13 @@ public:
 	const JobSnapshot& snapshot() const { return snap_; }
 	void setRunner(JobKind kind, Runner r);
 
-	// Dev: queues `n` Sleep jobs; the last fails when `failLast`. `commit` makes the second half of each count as the commit phase.
-	void queueDevSleeps(int n, uint32_t ms, bool failLast, bool commit, const std::string& root);
+	// Dev: queues `n` Sleep jobs; the last fails when `failLast`. `commit` makes the second half of each count as the commit phase. A
+	// non-empty `appSlug` (devjobslug=) gives the LAST job that app's slug and name `appName` and makes it walk through the install stages
+	// (stage and progress as a real install reports them), so the app's Detail screen shows every state with no network.
+	// `failKind` (devjobfailkind=) picks the failure text of the last job: "" = "Dev job failed on purpose.", "restart", "unreadable"
+	// (the journal-blocker texts), "interrupted", "commit" (the Installer's texts); all but "commit" leave cardMaybeChanged set.
+	void queueDevSleeps(int n, uint32_t ms, bool failLast, bool commit, const std::string& root, const std::string& appSlug = {},
+	                    const std::string& appName = {}, const std::string& failKind = {});
 
 	size_t stackHighWater() const { return worker_.stackHighWater(); } // valid after shutdown() with measureStack
 

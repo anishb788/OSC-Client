@@ -35,7 +35,7 @@ enum class InstallError {
 	UndeclaredFolders,  // `name`: top-level folders the shop did not list; Increment 10 turns this into a question
 	RecordsUnreadable,  // the manifests on the device could not all be read, so ownership is unknown
 	TooManyFiles,       // the manifest or the commit plan would not fit its caps
-	CommitFailed,       // a step of the commit failed and was undone: nothing changed
+	CommitFailed,       // a step of the commit failed and was undone: nothing changed (the text leaves that to the UI's own line)
 	Interrupted,        // a step failed and could not be undone completely: recovery finishes it at the next start
 };
 
@@ -54,7 +54,24 @@ std::string installErrorText(InstallError e, Device device = Device::None, uint6
                              const std::string& name = {});
 
 // The reason an app's Download button shows as "Can't be installed" (and what a refused queue attempt says). None -> "".
-std::string refusalText(InstallRefusal r);
+// `archiveSize` only matters for BadArchiveSize, which covers two cases: 0 is missing information, 4 GiB or more is simply "too large"
+// (it is above FAT's limit for one file; Increment 9 review 2026-11-26).
+std::string refusalText(InstallRefusal r, uint64_t archiveSize = 0);
+
+// Until Increment 10's confirmations exist, an app with one of these catalog flags is not installed from the UI: Detail shows it up front
+// as "Can't be installed" with this text (user decision 2026-11-28) and App::queueInstallImpl refuses it, the ONE gate every path
+// (Download, Try again, the dev install= hook) goes through, so Increment 10 removes that single check. "" when the app has none.
+// (Console support is Increment 15.)
+std::string flagRefusalText(const AppEntry& app);
+
+// The two texts a Failed job shows when an earlier install left its journal behind (Jobs.cpp's journalBlocker returns them; the dev
+// failure kinds and the tests use the same constants). The job itself changed nothing, but the CARD is not in a settled state, so such a
+// job fails with TaskOutcome::cardMaybeChanged and the UI never adds "Nothing was changed on your SD card." to it.
+inline constexpr const char* kJournalRestartText =
+    "An earlier install was interrupted and has not been finished yet. Restart OpenShop to recover it.";
+inline constexpr const char* kJournalUnreadableText =
+    "The apps folder on this device has an unfinished install that OpenShop can't read. "
+    "Remove apps/OpenShop/installed/.journal, or use the other device.";
 
 // The text for a failed download. `status` is HttpResult::status (used for HttpStatus). Cancelled -> "Cancelled." (the queue shows
 // cancelled jobs as such and never displays it as an error). Never mentions the transport, TLS or checksums.

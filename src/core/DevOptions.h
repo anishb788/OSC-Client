@@ -5,14 +5,14 @@
 //
 // Sources, highest priority first:
 //   1. Environment (PC build, set by `./dev`): OPENSHOP_START, OPENSHOP_MOCK, OPENSHOP_OFFLINE,
-//      OPENSHOP_REFRESH, OPENSHOP_FAIL, OPENSHOP_TOPBAR, OPENSHOP_MOCKDELAY, OPENSHOP_RATELIMIT, OPENSHOP_CACHETTL, OPENSHOP_API, OPENSHOP_ICONS, OPENSHOP_AUTOREFRESH, OPENSHOP_PERF, OPENSHOP_HEAPPROBE, OPENSHOP_STACKPROBE, OPENSHOP_COMMITPROBE, OPENSHOP_COMMITPROBE_FILES, OPENSHOP_COMMITPROBE_STACK, OPENSHOP_CLAIMPROBE, OPENSHOP_NETTEST, OPENSHOP_NETTESTBG, OPENSHOP_NETTESTQUIT, OPENSHOP_APPS_DEVICE, OPENSHOP_APPS_DEVICE_SWAP, OPENSHOP_DEVJOBS, OPENSHOP_DEVJOBMS, OPENSHOP_DEVJOBFAIL, OPENSHOP_DEVJOBCOMMIT, OPENSHOP_DEV_INSTALL, OPENSHOP_TEST_BAD_MD5. An empty variable is ignored. On/off flags
+//      OPENSHOP_REFRESH, OPENSHOP_FAIL, OPENSHOP_TOPBAR, OPENSHOP_MOCKDELAY, OPENSHOP_RATELIMIT, OPENSHOP_CACHETTL, OPENSHOP_API, OPENSHOP_ICONS, OPENSHOP_AUTOREFRESH, OPENSHOP_PERF, OPENSHOP_HEAPPROBE, OPENSHOP_STACKPROBE, OPENSHOP_COMMITPROBE, OPENSHOP_COMMITPROBE_FILES, OPENSHOP_COMMITPROBE_STACK, OPENSHOP_CLAIMPROBE, OPENSHOP_NETTEST, OPENSHOP_NETTESTBG, OPENSHOP_NETTESTQUIT, OPENSHOP_APPS_DEVICE, OPENSHOP_APPS_DEVICE_SWAP, OPENSHOP_DEVJOBS, OPENSHOP_DEVJOBMS, OPENSHOP_DEVJOBFAIL, OPENSHOP_DEVJOBCOMMIT, OPENSHOP_DEVJOBSLUG, OPENSHOP_DEVJOBFAILKIND, OPENSHOP_DEV_INSTALL, OPENSHOP_TEST_BAD_MD5. An empty variable is ignored. On/off flags
 //      (mock, offline, refresh) are on unless the value is "0", "false", "no" or "off"; fail, topbar, mockdelay
 //      and ratelimit take the values described next to their fields.
 //   2. <dataDir>/devstart (Wii, written by `./dev`; env vars don't reach Dolphin): one key=value
-//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, ratelimit, cachettl, api, icons, autorefresh, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, devjobs, devjobms, devjobfail, devjobcommit, install, badmd5. A line without '=' is a bare screen name
+//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, ratelimit, cachettl, api, icons, autorefresh, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, devjobs, devjobms, devjobfail, devjobcommit, devjobslug, devjobfailkind, install, badmd5. A line without '=' is a bare screen name
 //      (the old one-line format).
 struct DevOptions {
-	std::string screen; // "" = normal start
+	std::string screen; // "" = normal start; "detail:<slug>" opens that app's Detail screen (plain "detail" opens the featured app)
 	bool mock = false;    // use the compiled-in mock catalog (acts from Increment 9)
 	bool offline = false; // cache only, no network; an error if there is no usable cache (Increment 10)
 	bool refresh = false; // ignore the cache TTL on startup too (LoaderOptions::ignoreTtl; a stale fallback still applies)
@@ -114,14 +114,23 @@ struct DevOptions {
 	int devJobMs = -1; // -1 = 3000
 	bool devJobFail = false;
 	bool devJobCommit = false;
+	// devjobslug=<slug> (env OPENSHOP_DEVJOBSLUG; Increment 9): the LAST dev job carries this app slug (and walks through the install
+	// stages: downloading, checking, unpacking, finishing, instead of one "sleeping" stage), so that app's Detail screen shows
+	// the whole life of a job with no network: "Queued · 3rd in line" behind the other dev jobs, the progress capsule, Installed, or
+	// (with devjobfail=1) Try again with the failure text. Needs devjobs >= 1. Empty = the dev jobs belong to no app.
+	std::string devJobSlug;
+	// devjobfailkind=<kind> (env OPENSHOP_DEVJOBFAILKIND): with devjobfail=1, the text the failing job shows: restart or unreadable (the two
+	// journal-blocker texts), interrupted, commit (the Installer's texts); anything else = "Dev job failed on purpose.". For seeing the
+	// long failure reasons in Detail without damaging a card.
+	std::string devJobFailKind;
 
 	// install=<slug> (env OPENSHOP_DEV_INSTALL; M3 Increment 8): once the first catalog is installed, queue an Install job for that app
 	// exactly as the UI will (a JobSpec copied from the catalog entry, target = the apps device's root; use appsdevice=usb to target
 	// USB). Fires once per launch, not again after a Refresh. Stored as typed (trimmed); App refuses a value that is not a valid slug
 	// or not in the catalog, with a log line. Empty = off. Until Increment 8a an install ends after the download is verified.
 	std::string installSlug;
-	// badmd5=1 (env OPENSHOP_TEST_BAD_MD5): the install= job expects a hash the archive cannot match, so it must fail with the
-	// "damaged" text and leave nothing behind.
+	// badmd5=1 (env OPENSHOP_TEST_BAD_MD5): the install= job, and from Increment 9 every job Detail's Download / Try again queues, expects a
+	// hash the archive cannot match, so it fails with the "damaged" text and leaves nothing behind (Detail then shows Try again).
 	bool testBadMd5 = false;
 
 	static DevOptions load(const std::string& dataDir);

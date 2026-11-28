@@ -2338,6 +2338,19 @@ static bool cleanWording(const std::string& t) {
 	return true;
 }
 
+// True when `s` is well-formed UTF-8 (no stray continuation byte, no truncated sequence).
+static bool utf8Valid(const std::string& s) {
+	for (size_t i = 0; i < s.size();) {
+		const unsigned char c = static_cast<unsigned char>(s[i]);
+		const size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
+		if (n == 0 || i + n > s.size()) return false;
+		for (size_t k = 1; k < n; k++)
+			if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+		i += n;
+	}
+	return true;
+}
+
 static void testMessages() {
 	// Every HttpError maps to a non-empty text (None to ""), none with security wording.
 	for (int i = 0; i <= static_cast<int>(HttpError::Redirects); i++) {
@@ -2350,14 +2363,36 @@ static void testMessages() {
 	CHECK(downloadErrorText(HttpError::TlsRequired) == downloadErrorText(HttpError::Redirects)); // can't occur for http, maps to "unexpected"
 	CHECK(downloadErrorText(HttpError::HttpStatus, 404).find("404") != std::string::npos);
 	CHECK(!downloadErrorText(HttpError::HttpStatus, 0).empty());
-	for (int i = 0; i <= static_cast<int>(InstallError::DiskUnreadable); i++) {
-		const std::string t = installErrorText(static_cast<InstallError>(i), Device::Usb, 5 * 1024 * 1024, 1024);
+	for (int i = 0; i <= static_cast<int>(InstallError::Interrupted); i++) {
+		const std::string t = installErrorText(static_cast<InstallError>(i), Device::Usb, 5 * 1024 * 1024, 1024, "Some\x01Folder");
 		CHECK(!t.empty() && cleanWording(t));
 		CHECK(!installErrorText(static_cast<InstallError>(i)).empty()); // and with no device and no amounts
 	}
 	CHECK(installErrorText(InstallError::Damaged) == "The download was damaged. Please try again.");
 	CHECK(installErrorText(InstallError::NoAppsDevice) == "No SD card or USB drive found.");
 	CHECK(installErrorText(InstallError::NoSpace, Device::Sd, 5 * 1024 * 1024, 1024).find("5 MB is needed, less than 1 MB is free") != std::string::npos);
+	CHECK(installErrorText(InstallError::FolderExists, Device::Sd, 0, 0, "Foo").find("A folder Foo already exists") == 0);
+	CHECK(installErrorText(InstallError::FolderExists, Device::Sd, 0, 0, std::string(200, 'x')).size() < 140); // an archive name is cut
+	CHECK(installErrorText(InstallError::FolderExists, Device::Sd, 0, 0, "a\x01" "b").find('\x01') == std::string::npos);
+	CHECK(installErrorText(InstallError::UndeclaredFolders, Device::Sd, 0, 0, "wiimc").find("(wiimc)") != std::string::npos);
+	// One folder reads "a folder ... (x)", several (the installer joins them with ", ") read "folders ... (a, b)".
+	CHECK(installErrorText(InstallError::UndeclaredFolders, Device::Sd, 0, 0, "wiimc").find("add a folder the shop didn't list (wiimc)") != std::string::npos);
+	CHECK(installErrorText(InstallError::UndeclaredFolders, Device::Sd, 0, 0, "a, b").find("add folders the shop didn't list (a, b)") != std::string::npos);
+	// Cutting a long name never ends inside a UTF-8 sequence, whatever the sequence length and the cut position; C1 controls go too.
+	for (const char* unit : {"\xC3\xA7", "\xE2\x82\xAC", "\xF0\x9F\x8E\xAE"}) { // c-cedilla, euro sign, a 4-byte emoji
+		for (size_t pad = 0; pad < 5; pad++) {
+			std::string n(pad, 'x');
+			for (int i = 0; i < 60; i++) n += unit;
+			const std::string t = installErrorText(InstallError::FolderExists, Device::Sd, 0, 0, n);
+			CHECK(utf8Valid(t));
+			CHECK(t.find("...") != std::string::npos);
+		}
+	}
+	CHECK(utf8Valid(installErrorText(InstallError::UndeclaredFolders, Device::Sd, 0, 0, std::string(56, 'a') + "\xE2\x82\xAC, \xE2\x82\xAC\xE2\x82\xAC")));
+	{
+		const std::string t = installErrorText(InstallError::FolderExists, Device::Sd, 0, 0, "a\xC2\x85" "b\xC2\x9F" "c\xC2\xA0" "d"); // U+0085, U+009F, U+00A0 (not a control)
+		CHECK(t.find("a?b?c\xC2\xA0" "d") != std::string::npos && t.find('\xC2' + std::string("\x85")) == std::string::npos);
+	}
 	CHECK(std::string(deviceName(Device::Sd)) == "SD card" && std::string(deviceName(Device::Usb)) == "USB drive");
 	// Every refusal reason has a text (None has none) and clean wording; each says why in plain words.
 	for (int i = 0; i <= static_cast<int>(InstallRefusal::NoAppDir); i++) {

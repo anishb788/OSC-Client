@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-// install::Installer (M3 Increment 8): the Install job's runner, up to a verified download. Extraction and commit are Increment 8a;
-// until then a job that verifies ends Done after cleaning its staging ("verified, extraction pending", logged), so the tree stays in
-// a working state. No UI path queues it yet (the dev trigger `install=<slug>` does).
+// install::Installer (M3 Increments 8 and 8a): the Install / Update job's runner: pre-flight, download, verify (Increment 8), then
+// validate the archive, re-check space against its declared total, extract in steps on the install worker, and hand over to
+// install::Commit (Increment 8a). No UI path queues it yet (the dev trigger `install=<slug>` does).
 //
 // WHO DOES WHAT (the Threading rule)
 //   main thread    makeInstallSpec() copies the catalog entry into a JobSpec, queueTimeCheck() answers "may it be queued", Jobs::add()
@@ -26,13 +26,15 @@
 // RETRY: one automatic retry from zero after NoNetwork, Dns, Connect, Timeout or a 5xx (Messages::isRetryable), after
 // retryDelayMs. A damaged download (checksum or size mismatch) is never retried automatically; the user retries.
 //
-// COMMIT CONTRACT: this runner changes nothing outside <root>/apps/OpenShop/{staging,installed/.journal}. It never calls
-// enterCommit(). Increment 8a calls it before its first change outside staging.
+// COMMIT CONTRACT: until the hand-over this runner changes nothing outside <root>/apps/OpenShop/{staging,installed/.journal}. It calls
+// enterCommit() right before commit() (the commit-phase journal is the first change outside staging) and gives up as Cancelled when
+// that returns false. After the hand-over a cancel is refused.
 //
 // CLEANUP: a scope guard (ScrubGuard in Installer.cpp), created right after the staging claim, removes the staging dir and then the
 // start journal on EVERY exit: success, failure, cancel, early return. It is disarmed only by an explicit hand-over, guard.release(),
-// which Increment 8a calls at the commit hand-over (after enterCommit(), when the commit's own cleanup takes over staging and journal).
-// Nothing else may disarm it.
+// which the runner calls at the commit hand-over (after enterCommit(), just before commit(), when the commit's own cleanup takes over
+// staging and journal). Nothing else may disarm it. A commit that refuses at PLAN time (nothing changed) leaves staging and the start
+// journal behind, so the runner scrubs them itself then; a rolled-back or journal-left commit has dealt with them already.
 //
 // NET WORKER REFUSAL: Worker::submit() returning 0 (not started or stopping) fails the job at once with InstallError::Unavailable: no
 // retry, and the shared NetState is not touched (it is not a network result).
@@ -42,6 +44,7 @@
 //
 // CHECKSUM WORDING: archives come over plain http; MD5 detects corruption and truncation, not tampering.
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <string>
@@ -51,14 +54,9 @@
 #include "core/FileUtil.h"
 #include "install/Jobs.h"
 #include "install/Preflight.h"
+#include "install/TestHooks.h"
 
 namespace net { class Worker; }
-
-#if (defined(OPENSHOP_TESTS) && OPENSHOP_TESTS) || (defined(OPENSHOP_DEVHOOKS) && OPENSHOP_DEVHOOKS)
-#define OPENSHOP_INSTALLER_TESTHOOKS 1
-#else
-#define OPENSHOP_INSTALLER_TESTHOOKS 0
-#endif
 
 namespace install {
 
@@ -77,6 +75,7 @@ public:
 #endif
 		std::function<uint32_t()> nowMs;        // default SDL_GetTicks
 		uint32_t retryDelayMs = 1000;           // the pause before the automatic retry
+		uint32_t stepBudgetMs = 30;             // how long one ZipExtract::step() works before the runner looks at cancel and reports progress
 		uint32_t cancelWaitMs = 5000;           // how long a cancelled job waits for the net worker to let go of the transfer
 #if OPENSHOP_INSTALLER_TESTHOOKS
 		// Tests: called on the install worker with the absolute staging dir after the start journal is written and before the
@@ -84,13 +83,21 @@ public:
 		std::function<void(const std::string& stagingDir)> beforeDownload;
 		// Tests: called with the absolute path of the verified download.zip just before the job cleans its staging.
 		std::function<void(const std::string& zipPath)> onVerified;
+		// Tests: stop after the verify (the Increment 8 behaviour), for download tests whose body is not an archive.
+		bool verifyOnly = false;
+		// Tests: after ZipExtract::begin() and before the first step / after the extraction and before enterCommit(); the absolute staging dir.
+		std::function<void(const std::string& stagingDir)> beforeExtract, beforeCommit;
+		// Tests: replaces fwrite for the extracted data (an injected ENOSPC).
+		size_t (*zipWriteFn)(const void*, size_t, size_t, std::FILE*) = nullptr;
 #endif
 	};
 	explicit Installer(Config cfg);
 
 	// Registers with Jobs::setRunner(JobKind::Install, ...). The runner owns a copy of the config and shared state only, so it stays
 	// valid for a detached worker.
-	Runner runner() const;
+	// `kind` is Install or Update: it only names the start journal's kind. Both do the same thing (update or fresh install is decided
+	// from what is on the card, see extractAndCommit in Installer.cpp).
+	Runner runner(JobKind kind = JobKind::Install) const;
 
 private:
 	std::shared_ptr<const Config> cfg_;

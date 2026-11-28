@@ -6,13 +6,21 @@
 // FLOW
 //   ZipExtract zx(opts);
 //   zx.open(zipPath)            validates the WHOLE central directory; not one byte is written. On success plan() is set.
-//   zx.begin(stagingDir, free)  re-checks free space, creates <stagingDir>/root (which must not exist yet).
+//   zx.begin(stagingDir, free, cluster)  re-checks free space, creates <stagingDir>/root (which must not exist yet).
 //   zx.confirmUndeclared()      only when plan().needsConfirmation(): the user agreed to the undeclared folders.
 //   zx.step(budgetMs)           repeat until Done or Error. Any failure or cancel removes <stagingDir>/root.
 // NeedsConfirmation is NOT terminal: step() returns it (and nothing is lost) until confirmUndeclared() or requestCancel() is
 // called. The caller should check plan().needsConfirmation() before begin() and ask first, so the worker never waits on it.
 // open() validates the central directory only; before it calls libzip it reads the end-of-central-directory record itself and
 // refuses an archive whose entry count is over maxEntries, so libzip never loads an oversized directory.
+//
+// SPACE: begin() wants declaredTotal + 1 MB + writtenEntries x clusterBytes free. FAT stores every file (and every folder) in whole
+// clusters, so a tree of many small files takes more than the sum of its sizes: on average half a cluster per entry, at most one,
+// and the check uses the worst case. `clusterBytes` is the device's allocation unit (FileUtil's freeSpaceInfo; 32 KB on a typical
+// SD card, which makes cavestory's 4731 entries need about 150 MB more than their declared size); the default is 32 KB.
+//
+// CANCEL: ZipOptions::cancel is polled by open() every kCancelPollEntries entries, so a cancel (or the app's shutdown) is not
+// stuck behind the validation of a very large archive.
 //
 // THREADING: open/begin/step run on the install worker. requestCancel(), confirmUndeclared() and the progress getters may be
 // called from the main thread (atomics); everything else is for one thread at a time.
@@ -37,11 +45,15 @@
 #include "catalog/Catalog.h" // PackageType
 #include "catalog/InstallLimits.h"
 #include "core/FileUtil.h"
+#include "install/TestHooks.h"
 
 struct zip;
 struct zip_file;
 
 namespace install {
+
+constexpr size_t kCancelPollEntries = 64;              // open() polls ZipOptions::cancel this often
+constexpr uint64_t kDefaultClusterBytes = 32 * 1024;   // begin()'s cluster allowance when the caller does not know the device's
 
 enum class ZipError {
 	None,
@@ -56,7 +68,8 @@ enum class ZipError {
 	TooBig,         // the declared total is over the cap
 	FileTooBig,     // one file of 4 GiB or more (FAT32)
 	NoBoot,         // no apps/<dir>/boot.dol|boot.elf that matches the package type
-	Forbidden,      // under apps/OpenShop, under a system root, or in an app dir ownsDir refused
+	Forbidden,      // under apps/OpenShop or under a system root
+	NotOwned,       // an app dir that ownsDir refused: another installed app owns it
 	NoSpace,        // begin(): not enough free space; `needed` says how much
 	Io,             // a write, mkdir or fclose failed (ENOSPC included), or the staging root is not usable
 	SizeMismatch,   // an entry's real data is longer or shorter than its declared size
@@ -71,7 +84,7 @@ struct ZipFailure {
 	ZipError code = ZipError::None;
 	std::string detail; // human-readable, for the log
 	std::string entry;  // the entry name involved, when there is one
-	uint64_t needed = 0; // NoSpace: the bytes required (declared total + 1 MB)
+	uint64_t needed = 0; // NoSpace: the bytes required (declared total + 1 MB + the per-entry cluster allowance)
 };
 
 struct ZipOptions {
@@ -83,13 +96,18 @@ struct ZipOptions {
 	// anything. The limits are maxInstallBytes (on the declared total), each entry's own declared size (the real data may
 	// not differ), and free space.
 	uint64_t uncompressedSize = 0;
-	// Gets the case-folded name of an apps/<dir>; false refuses the archive. Null accepts every dir.
+	// Gets the case-folded name of an apps/<dir>, once per dir; false refuses the archive (ZipError::NotOwned). Null accepts every dir.
 	std::function<bool(const std::string& foldedDirName)> ownsDir;
+	// Polled by open() every kCancelPollEntries entries (the install worker's thread); true ends open() with ZipError::Cancelled.
+	// Null never cancels. step() has its own requestCancel().
+	std::function<bool()> cancel;
 	// FileUtil::removeTree's `roots` (platform::storageRoots() in the app). Cleanup is refused, and logged, when it is empty.
 	std::vector<std::string> removeRoots;
 	FileOps fileOps;
-	// TEST HOOK: replaces fwrite for the extracted data (to inject ENOSPC). Null means std::fwrite.
+#if OPENSHOP_INSTALLER_TESTHOOKS
+	// TEST HOOK (compiled out of release builds): replaces fwrite for the extracted data (to inject ENOSPC). Null means std::fwrite.
 	size_t (*testWriteFn)(const void* p, size_t size, size_t n, std::FILE* f) = nullptr;
+#endif
 };
 
 struct ZipPlan {
@@ -123,9 +141,10 @@ public:
 	bool open(const std::string& zipPath);
 	const ZipPlan& plan() const { return plan_; }
 
-	// `freeBytes` is the free space on the target device. Refuses with NoSpace (needed = declaredTotal + 1 MB) before
-	// creating anything. Otherwise creates <stagingDir>/root, which must not exist.
-	bool begin(const std::string& stagingDir, uint64_t freeBytes);
+	// `freeBytes` is the free space on the target device, `clusterBytes` its allocation unit (0 = kDefaultClusterBytes). Refuses with
+	// NoSpace (needed = declaredTotal + 1 MB + writtenEntries x clusterBytes) before creating anything. Otherwise creates
+	// <stagingDir>/root, which must not exist.
+	bool begin(const std::string& stagingDir, uint64_t freeBytes, uint64_t clusterBytes = kDefaultClusterBytes);
 
 	// Allows step() to write the undeclared top-level folders.
 	void confirmUndeclared() { confirmed_ = true; }
@@ -172,7 +191,8 @@ private:
 	std::FILE* out_ = nullptr;
 	std::string curName_;
 	uint64_t curWritten_ = 0, actualTotal_ = 0;
-	std::atomic<uint64_t> bytesDone_{0};
+	// 32-bit: the Wii's 64-bit atomics need libatomic, which the build does not link. Saturates (kMaxInstallBytes is far below 4 GiB).
+	std::atomic<uint32_t> bytesDone_{0};
 	std::atomic<bool> cancel_{false};
 	std::atomic<bool> confirmed_{false};
 	bool rootCreated_ = false, rootRemoved_ = false;

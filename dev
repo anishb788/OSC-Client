@@ -39,7 +39,7 @@
 #     --devjobms <ms>                             how long each dev job takes (default 3000)
 #     --devjobfail                                the last dev job fails
 #     --devjobcommit                              the second half of each dev job counts as the commit phase (cannot be cancelled; quitting waits for it)
-#     --install <slug>                            dev-only (M3 Increment 8): once the first catalog is in, queue an Install job for that app exactly as the Download button will (target = the "Show apps on" device; add --appsdevice usb for USB). Downloads <slug>'s archive over plain http into staging, checks its size and MD5, logs "verified, extraction pending" and removes its staging (unpacking arrives in 8a). Works in Dolphin (devstart) and on PC. Good small test apps: TinyLoad (22 KB), Eject_DVD (77 KB), SensorMii (72 KB)
+#     --install <slug>                            dev-only (M3 Increments 8 and 8a): once the first catalog is in, queue an Install job for that app exactly as the Download button will (target = the "Show apps on" device; add --appsdevice usb for USB). Downloads <slug>'s archive over plain http into staging, checks its size and MD5, validates and unpacks it, and commits it into <device>/apps/<dir> with a manifest in apps/OpenShop/installed/<slug>.json (logs "installed"). Run it again on an installed app and it is an update (files the archive ships are replaced, everything else in the folder is kept). An archive that writes to a top-level folder the shop did not list fails with a message until the confirmation dialog exists (Increment 10). Works in Dolphin (devstart) and on PC. Good small test apps: TinyLoad (22 KB), Eject_DVD (77 KB), SensorMii (72 KB); with a declared extra folder: gxgeo, wii7800; a few hundred files: see the Increment 8a notes
 #     --badmd5                                    with --install: the job expects a wrong MD5, so it must fail with "The download was damaged. Please try again." and leave nothing behind
 #     --nettest <script>                          dev-only network self-test: GET URLs through the worker and log the results
 #     --nettestbg <url>                           ... plus a Background download alongside (shorthand for bg:<url> first)
@@ -297,8 +297,22 @@ setup_sd_dirs() {
 	mkdir -p "$DOLPHIN_SYNC_DIR"
 }
 
+# Large apps (mame4wii: 79 MB archive plus about 205 MB extracted, side by side in staging; the post-download check also wants a cluster
+# per file) need room on Dolphin's virtual SD card. Dolphin sizes the raw image itself (Config > Wii > SD Card Settings); this only warns
+# when the image is small and --install names one of the large apps. Small apps need nothing special, so they never get the warning.
+check_sd_size() {
+	local raw="$DOLPHIN_DIR/dolphin-sd.raw" sz
+	[[ -n "$OPT_INSTALL" && -f "$raw" ]] || return 0
+	case "${OPT_INSTALL,,}" in mame4wii|cavestory) ;; *) return 0 ;; esac
+	sz="$(stat -c %s "$raw" 2>/dev/null || echo 0)"
+	if (( sz < 400 * 1024 * 1024 )); then
+		echo "${c_err}==>${c_off} warning: $raw is only $(( sz / 1048576 )) MB. Large apps such as mame4wii need ~300 MB free (the archive and the extracted files side by side in staging). Delete the file so Dolphin recreates it larger, or enlarge the card in Dolphin's Wii settings." >&2
+	fi
+}
+
 prepare_sd() {
 	setup_sd_dirs
+	check_sd_size
 	mkdir -p "$APP_DIR"
 	install_meta "$APP_DIR/meta.xml"
 	local text; text="$(devstart_text)"

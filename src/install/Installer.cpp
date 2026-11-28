@@ -3,14 +3,21 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <ctime>
 
 #include <SDL_mutex.h>
 #include <SDL_timer.h>
 
 #include "core/Log.h"
+#include "core/NameRules.h"
+#include "core/PathRoot.h"
 #include "install/Commit.h"
 #include "install/Journal.h"
+#include "install/Manifest.h"
 #include "install/Md5Sink.h"
+#include "install/RecordIo.h"
+#include "install/Rules.h"
+#include "install/ZipExtract.h"
 #include "net/NetState.h"
 #include "net/Worker.h"
 
@@ -45,7 +52,9 @@ struct Lock {
 	SDL_mutex* m_;
 };
 
-TaskOutcome failed(InstallError e, Device d = Device::None) { return {JobState::Failed, installErrorText(e, d)}; }
+TaskOutcome failed(InstallError e, Device d = Device::None, const std::string& name = {}) {
+	return {JobState::Failed, installErrorText(e, d, 0, 0, name)};
+}
 
 uint32_t nowOf(const Installer::Config& c) { return c.nowMs ? c.nowMs() : static_cast<uint32_t>(SDL_GetTicks()); }
 
@@ -149,7 +158,252 @@ private:
 	bool armed_ = true;
 };
 
-TaskOutcome runInstall(const Installer::Config& c, const JobSpec& spec, RunCtx& ctx) {
+// ---- extract and commit (Increment 8a) ---------------------------------------------------------------------------------
+
+// What a failed ZipExtract::open / begin / step means to the user.
+TaskOutcome zipFailureOutcome(const ZipFailure& f, Device device, uint64_t freeBytes) {
+	switch (f.code) {
+	case ZipError::Cancelled: return {JobState::Cancelled, {}};
+	case ZipError::NoSpace: return {JobState::Failed, installErrorText(InstallError::NoSpace, device, f.needed, freeBytes)};
+	case ZipError::Io: return failed(InstallError::WriteFailed, device);
+	case ZipError::Open:
+	case ZipError::Corrupt:
+	case ZipError::SizeMismatch: return failed(InstallError::UnreadableArchive);
+	case ZipError::NotOwned: return failed(InstallError::FolderOwned); // ownsDir refused: another installed app owns that folder
+	default: return failed(InstallError::UnsupportedArchive);           // Forbidden (apps/OpenShop, a system root) and every layout refusal
+	}
+}
+
+TaskOutcome commitFailureOutcome(const CommitResult& r, Device device) {
+	if (r.error == CommitError::OpFailed) return failed(r.journalLeft ? InstallError::Interrupted : InstallError::CommitFailed, device);
+	switch (r.error) {
+	case CommitError::Exists: return failed(InstallError::FolderExists, device);
+	case CommitError::TooMany: return failed(InstallError::TooManyFiles);
+	case CommitError::Conflict:
+	case CommitError::Unsafe:
+	case CommitError::NameRefused: return failed(InstallError::UnsupportedArchive);
+	default: return failed(InstallError::CommitFailed, device);
+	}
+}
+
+// Everything after a verified download: validate (ZipExtract::open), the space re-check against the zip's own declared total, stepped
+// extraction on this worker with cancel checks, then the commit hand-over. `guard` is released ONLY at the hand-over.
+//
+// UNDECLARED FOLDERS (a top-level folder the shop's `subdirectories` hint does not list) FAIL the job here, before a single byte is
+// extracted: the safe default until Increment 10 turns this failure into AwaitingConfirmation. A folder that already exists on the
+// card and is not this app's (no manifest, name != slug) fails the same way ("A folder X already exists").
+//
+// UPDATE: decided from the card, not from the job kind. An old manifest of this slug (Increment 11's Update, or a plain re-install), or an
+// existing apps/<dir> of the archive that is not recorded anywhere but is named like the slug (user decision 2026-11-25), takes
+// Commit's update path (park, rename, carry the other files over). With neither, apps/<dir> is created.
+TaskOutcome extractAndCommit(const Installer::Config& c, const JobSpec& spec, RunCtx& ctx, ScrubGuard& guard, int64_t id, Device device,
+                             const std::string& zipPath) {
+	const std::string& root = spec.targetRoot;
+	const std::string stage = stagingAbs(root, id);
+
+	// ---- who owns what on this device (disk reads only) ----
+	ctx.cell.setStage(Stage::Extracting);
+	if (ctx.cell.cancelled()) return {JobState::Cancelled, {}};
+	const uint32_t tList = nowOf(c);
+	ManifestList all = listManifests(root, spec.device, c.fileOps);
+	LOG("install %s: listed the installed-app records in %u ms: %zu readable, %zu unreadable%s", spec.slug.c_str(), nowOf(c) - tList,
+	    all.manifests.size(), all.corrupt.size(), all.truncated ? ", TRUNCATED" : "");
+	if (all.truncated) {
+		LOG("install %s: the installed-app records on %s are too many to read completely; ownership is unknown", spec.slug.c_str(), root.c_str());
+		return failed(InstallError::RecordsUnreadable, device);
+	}
+	if (!all.listed) {
+		// "Not listed" is "no apps recorded" only when installed/ is really absent; present but unreadable (or a stat error) hides the owners.
+		const std::string dir = rec::installedDir(root);
+		const Presence ip = presenceOf(dir, c.fileOps);
+		if (ip != Presence::Absent) {
+			LOG("install %s: %s is %s but cannot be listed; ownership is unknown", spec.slug.c_str(), dir.c_str(), ip == Presence::Present ? "there" : "not readable");
+			return failed(InstallError::RecordsUnreadable, device);
+		}
+	}
+	// Unreadable records: this app's own is "no manifest" (a reinstall repairs it); anyone else's might be the owner of the folder this
+	// archive writes to, which matters when the decision below rests on the folder's NAME alone.
+	size_t othersCorrupt = 0;
+	for (const std::string& cs : all.corrupt) {
+		if (pathroot::equalsNoCase(cs, spec.slug)) LOG("install %s: its own manifest is unreadable; treated as no manifest", spec.slug.c_str());
+		else othersCorrupt++;
+	}
+	if (othersCorrupt) LOG("install %s: %zu other app record(s) under installed/ are unreadable", spec.slug.c_str(), othersCorrupt);
+	Manifest old;
+	bool haveOld = false;
+	for (const Manifest& m : all.manifests) {
+		if (pathroot::equalsNoCase(m.slug, spec.slug)) {
+			old = m;
+			haveOld = true;
+			break;
+		}
+	}
+	// ONE index for the whole validation: ownsDir is asked once per app folder of the archive, and each answer is a lookup.
+	auto owners = std::make_shared<const ManifestIndex>(buildManifestIndex(all.manifests));
+	std::vector<Manifest>().swap(all.manifests); // the records are only needed as the index from here on (and `old`)
+	if (ctx.cell.cancelled()) return {JobState::Cancelled, {}};
+
+	ZipOptions zo;
+	zo.packageType = static_cast<PackageType>(spec.packageType);
+	zo.subdirHint = filterSubdirHint(spec.dirs);
+	zo.uncompressedSize = spec.uncompressedSize; // informational: logged, never a limit
+	{
+		const std::string slug = spec.slug;
+		zo.ownsDir = [owners, slug](const std::string& folded) { return dirOwners(*owners, "apps/" + folded, slug).empty(); };
+	}
+	zo.cancel = [&ctx] { return ctx.cell.cancelled(); }; // polled by open() every few entries: Cancel works during a big validation
+	zo.removeRoots = c.removeRoots;
+	zo.fileOps = c.fileOps;
+#if OPENSHOP_INSTALLER_TESTHOOKS
+	zo.testWriteFn = c.zipWriteFn;
+#endif
+	auto zx = std::make_unique<ZipExtract>(std::move(zo)); // on the heap: the worker's stack is 64 KB
+	const uint32_t tOpen = nowOf(c);
+	const bool opened = zx->open(zipPath);
+	LOG("install %s: validated the archive in %u ms (%s)", spec.slug.c_str(), nowOf(c) - tOpen, opened ? "ok" : "refused");
+	if (!opened) {
+		LOG("install %s: the archive was refused: %s (%s) %s", spec.slug.c_str(), describe(zx->failure().code), zx->failure().detail.c_str(),
+		    zx->failure().entry.c_str());
+		return zipFailureOutcome(zx->failure(), device, 0);
+	}
+	const ZipPlan plan = zx->plan();
+	LOG("install %s: archive ok: %zu entries, %zu app folder(s), %zu other folder(s), declared %llu bytes, skipped %zu root file(s) and %zu __MACOSX entr%s",
+	    spec.slug.c_str(), plan.entryCount, plan.appDirs.size(), plan.otherFolders.size(), (unsigned long long)plan.declaredTotal,
+	    plan.skippedRootFiles, plan.skippedMacosx, plan.skippedMacosx == 1 ? "y" : "ies");
+
+	// Undeclared folders: refused until Increment 10 can ask.
+	if (plan.needsConfirmation()) {
+		std::string names;
+		for (const ZipPlan::Folder& f : plan.otherFolders)
+			if (f.needsConfirmation) names += (names.empty() ? "" : ", ") + f.name;
+		LOG("install %s: the archive writes to folder(s) the shop did not list (%s); refused until the confirmation exists (Increment 10)", spec.slug.c_str(), names.c_str());
+		return failed(InstallError::UndeclaredFolders, device, names);
+	}
+
+	// An app folder that is already there: ours (recorded, or named like the slug) is updated, any other is refused.
+	std::vector<std::string> existing;
+	if (!listDir(root + "/apps", existing, c.fileOps)) {
+		LOG("install %s: cannot read %s/apps", spec.slug.c_str(), root.c_str());
+		return failed(InstallError::WriteFailed, device);
+	}
+	bool update = haveOld;
+	for (const ZipPlan::AppDir& ad : plan.appDirs) {
+		bool there = false;
+		for (const std::string& n : existing)
+			if (pathroot::equalsNoCase(n, ad.name)) { there = true; break; }
+		if (!there) continue;
+		bool recorded = false;
+		if (haveOld)
+			for (const ManifestDir& d : old.dirs)
+				if (foldKeyUnicode(d.path) == foldKeyUnicode("apps/" + ad.name)) recorded = true;
+		const bool ownName = pathroot::equalsNoCase(ad.name, spec.slug);
+		if (!recorded && !ownName) {
+			LOG("install %s: apps/%s already exists and is not this app's", spec.slug.c_str(), ad.name.c_str());
+			return failed(InstallError::FolderExists, device, ad.name);
+		}
+		if (!recorded && othersCorrupt) {
+			// Only the folder's name says it is ours, and a record we could not read may say otherwise: do not replace it.
+			LOG("install %s: apps/%s exists, no readable record lists it, and %zu other record(s) are unreadable; refusing to update it",
+			    spec.slug.c_str(), ad.name.c_str(), othersCorrupt);
+			return failed(InstallError::RecordsUnreadable, device);
+		}
+		update = true;
+	}
+	LOG("install %s: %s", spec.slug.c_str(), update ? "an update of what is on the card (old files the archive does not ship are kept)" : "a new install");
+
+	// ---- post-download space re-check: the zip's OWN declared total (begin()) against what is free now ----
+	if (ctx.cell.cancelled()) return {JobState::Cancelled, {}};
+	std::optional<uint64_t> freeNow;
+	uint64_t clusterBytes = kDefaultClusterBytes; // the device's allocation unit; the default when the free space was injected
+	bool injected = false;
+#if OPENSHOP_INSTALLER_TESTHOOKS
+	if (c.preflight.freeSpace) {
+		freeNow = c.preflight.freeSpace(root);
+		injected = true;
+	}
+#endif
+	if (!injected) {
+		const std::optional<FreeSpace> fi = freeSpaceInfo(root);
+		if (fi) {
+			freeNow = fi->freeBytes;
+			if (fi->clusterBytes) clusterBytes = fi->clusterBytes;
+		}
+	}
+	if (!freeNow) return failed(InstallError::DiskUnreadable, device);
+	if (!zx->begin(stage, *freeNow, clusterBytes)) {
+		LOG("install %s: cannot start extracting: %s (%s)", spec.slug.c_str(), describe(zx->failure().code), zx->failure().detail.c_str());
+		return zipFailureOutcome(zx->failure(), device, *freeNow);
+	}
+#if OPENSHOP_INSTALLER_TESTHOOKS
+	if (c.beforeExtract) c.beforeExtract(stage);
+#endif
+
+	// ---- extraction in steps (install worker), cancel checked between steps and between 64 KB chunks ----
+	uint32_t lastLog = nowOf(c);
+	for (;;) {
+		if (ctx.cell.cancelled()) zx->requestCancel();
+		const StepResult sr = zx->step(c.stepBudgetMs);
+		ctx.cell.setProgress(zx->bytesWritten(), zx->totalBytes());
+		if (sr == StepResult::Done) break;
+		if (sr == StepResult::Error) {
+			const ZipFailure f = zx->failure();
+			LOG("install %s: extraction failed: %s (%s) %s; staging tree %s", spec.slug.c_str(), describe(f.code), f.detail.c_str(), f.entry.c_str(),
+			    zx->rootRemoved() ? "removed" : "NOT removed (the staging removal on return retries)");
+			if (ctx.cell.cancelled() && f.code == ZipError::Cancelled) return {JobState::Cancelled, {}};
+			return zipFailureOutcome(f, device, *freeNow);
+		}
+		if (sr == StepResult::NeedsConfirmation) { // cannot happen (refused above); never write an unconfirmed folder
+			zx->requestCancel();
+			zx->step(c.stepBudgetMs);
+			return failed(InstallError::UndeclaredFolders, device);
+		}
+		if (nowOf(c) - lastLog >= 2000) {
+			lastLog = nowOf(c);
+			LOG("install %s: extracted %llu of %llu bytes", spec.slug.c_str(), (unsigned long long)zx->bytesWritten(), (unsigned long long)zx->totalBytes());
+		}
+		SDL_Delay(1); // the install worker yields between steps so the main thread keeps its frame time (on the Wii, one core)
+	}
+	LOG("install %s: extracted %llu bytes", spec.slug.c_str(), (unsigned long long)zx->bytesWritten());
+	zx.reset(); // closes the archive; the extracted tree stays
+
+	// ---- commit hand-over ----
+	// enterCommit() BEFORE the first change outside staging (the commit-phase journal is the first one). False: the job was cancelled
+	// first, and nothing outside staging has changed.
+#if OPENSHOP_INSTALLER_TESTHOOKS
+	if (c.beforeCommit) c.beforeCommit(stage);
+#endif
+	if (!ctx.cell.enterCommit()) return {JobState::Cancelled, {}};
+	ctx.cell.setStage(Stage::Committing);
+	CommitInput in;
+	in.root = root;
+	in.device = spec.device;
+	in.jobId = id;
+	in.slug = spec.slug;
+	in.version = spec.version;
+	in.archiveMd5 = spec.md5;
+	for (char& ch : in.archiveMd5) ch = static_cast<char>(ch >= 'A' && ch <= 'F' ? ch - 'A' + 'a' : ch);
+	in.installedAt = static_cast<int64_t>(std::time(nullptr));
+	in.update = update;
+	in.oldManifest = haveOld ? &old : nullptr;
+	in.plan = plan;
+	in.removeRoots = c.removeRoots;
+	in.fileOps = c.fileOps;
+	guard.release(); // from here the commit's own cleanup owns the staging dir and the journal
+	const CommitResult cr = commit(in);
+	if (!cr.ok) {
+		LOG("install %s: the commit failed: %s (error %d)%s%s", spec.slug.c_str(), cr.detail.c_str(), static_cast<int>(cr.error),
+		    cr.rolledBack ? "; everything was put back" : "", cr.journalLeft ? "; the journal stays for recovery" : "");
+		// A plan-time refusal changed nothing and left the start journal and the staging dir: scrub them like every other failure.
+		// (OpFailed with the journal left stays for recovery; a rolled-back OpFailed was cleaned up by the commit.)
+		if (cr.error != CommitError::OpFailed) scrub(c, root, id);
+		return commitFailureOutcome(cr, device);
+	}
+	for (const CommitResult::Kept& k : cr.kept) LOG("install %s: kept the old %s as %s", spec.slug.c_str(), k.from.c_str(), k.to.c_str());
+	LOG("install %s: installed (%d commit steps)%s", spec.slug.c_str(), cr.ops, cr.stagingRemoved ? "" : "; the staging dir is left for the Cleanup job");
+	return {};
+}
+
+TaskOutcome runInstall(const Installer::Config& c, const JobSpec& spec, RunCtx& ctx, JobKind kind) {
 	ctx.cell.setStage(Stage::Checking);
 	const std::optional<Device> dev = parseDeviceId(spec.device);
 	const Device device = dev ? *dev : Device::None;
@@ -175,7 +429,7 @@ TaskOutcome runInstall(const Installer::Config& c, const JobSpec& spec, RunCtx& 
 	const std::string stage = stagingAbs(root, id);
 	const std::string zipPath = stage + "/download.zip";
 
-	if (!writeStartJournal(root, spec.device, id, JournalKind::Install, spec.slug, c.fileOps)) {
+	if (!writeStartJournal(root, spec.device, id, kind == JobKind::Update ? JournalKind::Update : JournalKind::Install, spec.slug, c.fileOps)) {
 		return failed(InstallError::WriteFailed, device);
 	}
 	// (A crash between the journal write and makeDirs leaves a journal with no staging dir: Increment 6's recovery covers it.)
@@ -251,14 +505,17 @@ TaskOutcome runInstall(const Installer::Config& c, const JobSpec& spec, RunCtx& 
 		if (rm != 0) LOG("install %s: could not delete the damaged download (the staging removal on return retries)", spec.slug.c_str());
 		return failed(InstallError::Damaged);
 	}
-	LOG("install %s: download complete, %llu bytes, md5 matches the catalog's; extraction is not wired yet (Increment 8a): verified, extraction pending",
-	    spec.slug.c_str(), (unsigned long long)bytes);
+	LOG("install %s: download complete, %llu bytes, md5 matches the catalog's", spec.slug.c_str(), (unsigned long long)bytes);
 #if OPENSHOP_INSTALLER_TESTHOOKS
 	if (c.onVerified) c.onVerified(zipPath);
+	if (c.verifyOnly) { // Tests: the Increment 8 behaviour, for bodies that are not archives
+		LOG("install %s: verified, extraction skipped (test hook)", spec.slug.c_str());
+		if (ctx.cell.cancelled()) return {JobState::Cancelled, {}};
+		return {};
+	}
 #endif
-	const bool wasCancelled = ctx.cell.cancelled(); // (Increment 8a replaces this tail: enterCommit(), then guard.release() at the hand-over)
-	if (wasCancelled) return {JobState::Cancelled, {}};
-	return {};
+	if (ctx.cell.cancelled()) return {JobState::Cancelled, {}};
+	return extractAndCommit(c, spec, ctx, guard, id, device, zipPath);
 }
 
 } // namespace
@@ -288,9 +545,9 @@ PreflightResult queueTimeCheck(const JobSpec& spec, Device device, uint32_t nowM
 
 Installer::Installer(Config cfg) : cfg_(std::make_shared<const Config>(std::move(cfg))) {}
 
-Runner Installer::runner() const {
+Runner Installer::runner(JobKind kind) const {
 	std::shared_ptr<const Config> c = cfg_;
-	return [c](const JobSpec& spec, RunCtx& ctx) { return runInstall(*c, spec, ctx); };
+	return [c, kind](const JobSpec& spec, RunCtx& ctx) { return runInstall(*c, spec, ctx, kind); };
 }
 
 } // namespace install

@@ -8,6 +8,7 @@
 #include <SDL_timer.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -17,12 +18,18 @@
 #include <string>
 #include <vector>
 
+#include <cerrno>
+#include <cstring>
+
 #include "Check.h"
 #include "LoopbackServer.h"
+#include "ZipFixtures.h"
 #include "catalog/OscApi.h"
 #include "install/Installer.h"
 #include "install/Journal.h"
 #include "install/Md5Sink.h"
+#include "install/Manifest.h"
+#include "install/ZipExtract.h"
 #include "install/Messages.h"
 #include "net/NetState.h"
 #include "net/Worker.h"
@@ -68,6 +75,45 @@ struct Outcome {
 	bool found = false;
 };
 
+// Fault injection for the full-pipeline tests (plain function pointers: ZipOptions and FileOps hold no closures).
+static std::atomic<int64_t> g_failWriteAfter{-1}; // zip extraction: fwrite fails once this many more bytes were written (-1: never)
+static std::atomic<bool> g_failCommitRename{false}; // renames into apps/fullapp (not inside staging) fail
+static size_t hookWrite(const void* p, size_t size, size_t n, std::FILE* f) {
+	const int64_t left = g_failWriteAfter.load();
+	if (left >= 0) {
+		const int64_t want = static_cast<int64_t>(size * n);
+		if (want > left) { errno = ENOSPC; return 0; }
+		g_failWriteAfter = left - want;
+	}
+	return std::fwrite(p, size, n, f);
+}
+// A rename that touches the installed app folder or the outside folder (not staging, not the journal): the first g_outsideRenamesLeft of
+// them work and every later one fails, rollback included (-1: unlimited). One left over a kApp install = the app folder moves, the next
+// step fails and the undo fails too.
+static std::atomic<int> g_outsideRenamesLeft{-1};
+static bool outsideStaging(const char* p) { return (std::strstr(p, "/apps/fullapp") || std::strstr(p, "/config")) && !std::strstr(p, "/staging/"); }
+static int hookRename(const char* from, const char* to) {
+	if (g_failCommitRename && std::strstr(to, "/apps/fullapp") && !std::strstr(to, "/staging/")) { errno = EIO; return -1; }
+	if (g_outsideRenamesLeft >= 0 && (outsideStaging(from) || outsideStaging(to))) {
+		if (g_outsideRenamesLeft == 0) { errno = EIO; return -1; }
+		g_outsideRenamesLeft--;
+	}
+	return std::rename(from, to);
+}
+// The listing of apps/OpenShop/installed can be made to fail (the folder is there, but cannot be read).
+static std::atomic<bool> g_failListInstalled{false};
+static bool hookList(const std::string& dir, std::vector<std::string>& names) {
+	if (g_failListInstalled && dir.size() >= 10 && dir.compare(dir.size() - 10, 10, "/installed") == 0) return false;
+	std::error_code ec;
+	fs::directory_iterator it(dir, ec), end;
+	if (ec) return false;
+	for (; it != end; it.increment(ec)) {
+		if (ec) return false;
+		names.push_back(it->path().filename().string());
+	}
+	return true;
+}
+
 // One harness: a root, a net worker, Jobs with the Install runner. The preflight is relaxed to loopback URLs the way a test may.
 struct Rig {
 	Temp tmp;
@@ -79,8 +125,11 @@ struct Rig {
 	std::vector<uint64_t> verifiedSizes;
 	std::function<void(const std::string&)> before;
 	std::optional<uint64_t> freeBytes; // when set, the injected free space
+	std::vector<uint64_t> freeSeq;     // when not empty: the next injected answers, one per call (the last one repeats)
+	std::function<void(const std::string&)> onBeforeExtract, onBeforeCommit;
 
-	explicit Rig(bool relaxed = true, bool startWorker = true, uint32_t retryDelayMs = 20) {
+	// `full` = the whole pipeline (extract and commit); otherwise the job stops after the verify (downloads of bodies that are not archives).
+	explicit Rig(bool relaxed = true, bool startWorker = true, uint32_t retryDelayMs = 20, bool full = false) {
 		root = tmp.path;
 		net::setNetState(net::NetState::Unknown, now());
 		if (startWorker) CHECK(worker.start());
@@ -96,7 +145,20 @@ struct Rig {
 			ic.preflight.refusal = [](const JobSpec&) { return InstallRefusal::None; };
 			ic.preflight.urlAllowed = [](const std::string& u) { return u.rfind("http://127.0.0.1:", 0) == 0; };
 		}
+		ic.verifyOnly = !full;
+		if (full) {
+			ic.zipWriteFn = &hookWrite;
+			ic.fileOps.rename = &hookRename;
+			ic.fileOps.list = &hookList;
+			ic.beforeExtract = [this](const std::string& d) { if (onBeforeExtract) onBeforeExtract(d); };
+			ic.beforeCommit = [this](const std::string& d) { if (onBeforeCommit) onBeforeCommit(d); };
+		}
 		ic.preflight.freeSpace = [this](const std::string& r) -> std::optional<uint64_t> {
+			if (!freeSeq.empty()) {
+				const uint64_t v = freeSeq.front();
+				if (freeSeq.size() > 1) freeSeq.erase(freeSeq.begin());
+				return v;
+			}
 			if (freeBytes) return freeBytes;
 			return freeSpace(r);
 		};
@@ -490,6 +552,457 @@ static void testCancelDuringRetryDelay() {
 	CHECK(!rig.anyStaging() && !rig.journal());
 }
 
+
+// ---- the full pipeline (Increment 8a): download, validate, extract, commit, manifest, staging removed -----------------------
+
+static std::string fileText(const std::string& p) {
+	std::string s;
+	slurp(p, s);
+	return s;
+}
+
+// Serves `zipBytes` at /app.zip and returns the spec for slug "fullapp" (a .dol package, hint "/config" unless given).
+static JobSpec fullSpec(Rig& rig, LoopbackServer& srv, const std::string& zipBytes, std::vector<std::string> dirs = {"/config"}) {
+	srv.addRawRoute("/app.zip", "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(zipBytes.size()) + "\r\nConnection: close\r\n\r\n" + zipBytes);
+	JobSpec s = rig.spec(srv.url("/app.zip"), zipBytes);
+	s.slug = "fullapp";
+	s.packageType = static_cast<uint8_t>(PackageType::Dol);
+	s.dirs = std::move(dirs);
+	s.version = "1.2";
+	return s;
+}
+
+static std::string buildZipBytes(const Temp& t, const std::vector<ZipEntrySpec>& e) {
+	const std::string zp = t.path + "/../fixture-" + std::to_string(::getpid()) + ".zip";
+	CHECK(buildZip(zp, e));
+	std::string b;
+	CHECK(slurp(zp, b));
+	std::remove(zp.c_str());
+	return b;
+}
+
+static const std::vector<ZipEntrySpec> kApp = {
+    zdir("apps/"), zdir("apps/fullapp/"), zfile("apps/fullapp/boot.dol", patternBody(150000)), zfile("apps/fullapp/meta.xml", "<app/>"),
+    zdir("apps/fullapp/data/"), zfile("apps/fullapp/data/a.bin", patternBody(70000), ZIP_CM_STORE), zdir("config/"), zdir("config/fullapp/"),
+    zfile("config/fullapp/x.ini", "k=v\n"), zfile("readme.txt", "root file, skipped"), zfile("__MACOSX/apps/fullapp/._boot.dol", "junk")};
+
+static void testFullInstall() {
+	LoopbackServer srv;
+	Temp scratch;
+	Rig rig(true, true, 20, /*full=*/true);
+	const std::string zb = buildZipBytes(scratch, kApp);
+	const Outcome o = rig.run(fullSpec(rig, srv, zb));
+	CHECK(o.found && o.state == JobState::Done && o.error.empty());
+	const std::string app = rig.root + "/apps/fullapp";
+	CHECK(fileText(app + "/boot.dol") == patternBody(150000));
+	CHECK(fileText(app + "/data/a.bin") == patternBody(70000));
+	CHECK(fileText(app + "/meta.xml") == "<app/>");
+	CHECK(fileText(rig.root + "/config/fullapp/x.ini") == "k=v\n");
+	CHECK(!there(rig.root + "/readme.txt") && !there(rig.root + "/__MACOSX"));        // skipped, never written
+	CHECK(!rig.anyStaging() && !rig.journal());
+	const ManifestLoad ml = loadManifest(rig.root, "fullapp", "sd");
+	CHECK(ml.status == LoadStatus::Ok && ml.manifest.slug == "fullapp" && ml.manifest.version == "1.2" && ml.manifest.device == "sd");
+	CHECK(ml.manifest.archiveMd5 == md5OfBody(zb) && ml.manifest.installedAt > 1600000000);
+	CHECK(ml.manifest.dirs.size() == 1 && ml.manifest.dirs[0].path == "apps/fullapp" && ml.manifest.dirs[0].created && ml.manifest.dirs[0].files.size() == 3);
+	CHECK(ml.manifest.files.size() == 1 && ml.manifest.files[0].path == "config/fullapp/x.ini" && !ml.manifest.files[0].preexisting);
+	CHECK(!ml.manifest.createdDirs.empty());
+
+	// A second install of the same app is an update: a user file is kept, shipped files replaced, the manifest still lists only the archive's.
+	CHECK(spit(app + "/save.dat", "my save"));
+	CHECK(spit(app + "/boot.dol", "stale"));
+	const Outcome o2 = rig.run(fullSpec(rig, srv, zb));
+	CHECK(o2.state == JobState::Done);
+	CHECK(fileText(app + "/save.dat") == "my save" && fileText(app + "/boot.dol") == patternBody(150000));
+	const ManifestLoad m2 = loadManifest(rig.root, "fullapp", "sd");
+	CHECK(m2.status == LoadStatus::Ok && m2.manifest.dirs.size() == 1 && m2.manifest.dirs[0].files.size() == 3);
+	CHECK(m2.manifest.dirs[0].created); // the old value is kept on update
+	CHECK(!rig.anyStaging() && !rig.journal());
+}
+
+// A hand-made apps/<slug>/ without a manifest, holding a save file: unpacked over, no question (user decision 2026-11-25).
+static void testOwnFolderWithoutManifest() {
+	LoopbackServer srv;
+	Temp scratch;
+	Rig rig(true, true, 20, true);
+	const std::string zb = buildZipBytes(scratch, kApp);
+	CHECK(makeDirs(rig.root + "/apps/FullApp"));
+	CHECK(spit(rig.root + "/apps/FullApp/save.dat", "keep me"));
+	CHECK(spit(rig.root + "/apps/FullApp/boot.dol", "old"));
+	const Outcome o = rig.run(fullSpec(rig, srv, zb));
+	CHECK(o.state == JobState::Done);
+	CHECK(fileText(rig.root + "/apps/FullApp/save.dat") == "keep me" && fileText(rig.root + "/apps/FullApp/boot.dol") == patternBody(150000));
+	const ManifestLoad ml = loadManifest(rig.root, "fullapp", "sd");
+	CHECK(ml.status == LoadStatus::Ok && ml.manifest.dirs.size() == 1 && ml.manifest.dirs[0].path == "apps/FullApp");
+	CHECK(!ml.manifest.dirs[0].created && ml.manifest.dirs[0].adopted && ml.manifest.dirs[0].files.size() == 3); // only the archive's files
+	for (const ManifestPath& f : ml.manifest.dirs[0].files) CHECK(f.path.find("save.dat") == std::string::npos);
+	CHECK(!rig.anyStaging() && !rig.journal());
+}
+
+// Refusals before anything is written: another app's folder, a foreign existing folder, undeclared folders, hostile layouts.
+static void testRefusals() {
+	LoopbackServer srv;
+	Temp scratch;
+	Rig rig(true, true, 20, true);
+	auto untouched = [&] { return !rig.anyStaging() && !rig.journal() && !there(rig.root + "/apps/fullapp") && !there(rig.root + "/config"); };
+
+	// (1) an existing apps/<dir> that is not this app's and has no manifest: "A folder <dir> already exists".
+	const std::string other = buildZipBytes(scratch, {zdir("apps/"), zdir("apps/otherdir/"), zfile("apps/otherdir/boot.dol", "x")});
+	CHECK(makeDirs(rig.root + "/apps/OtherDir"));
+	CHECK(spit(rig.root + "/apps/OtherDir/mine.txt", "mine"));
+	Outcome o = rig.run(fullSpec(rig, srv, other));
+	CHECK(o.state == JobState::Failed && o.error == "A folder otherdir already exists on the SD card.");
+	CHECK(fileText(rig.root + "/apps/OtherDir/mine.txt") == "mine" && !there(rig.root + "/apps/OtherDir/boot.dol"));
+	CHECK(!rig.anyStaging() && !rig.journal() && !there(rig.root + "/apps/OpenShop/installed/fullapp.json"));
+
+	// (2) an app folder that another installed app's manifest owns.
+	Manifest m;
+	m.slug = "other";
+	m.device = "sd";
+	m.version = "1";
+	m.dirs.push_back({});
+	m.dirs[0].path = "apps/fullapp";
+	m.dirs[0].created = true;
+	m.dirs[0].files.push_back({"apps/fullapp/boot.dol", true});
+	CHECK(saveManifest(rig.root, m));
+	const std::string app = buildZipBytes(scratch, kApp);
+	o = rig.run(fullSpec(rig, srv, app));
+	CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::FolderOwned));
+	CHECK(!rig.anyStaging() && !rig.journal() && !there(rig.root + "/apps/fullapp") && !there(rig.root + "/config"));
+	CHECK(removeManifest(rig.root, "other"));
+
+	// (3) undeclared folder (the hint lists only /config): the job fails before extracting, nothing is written.
+	const std::string undeclared = buildZipBytes(scratch, {zdir("apps/"), zdir("apps/fullapp/"), zfile("apps/fullapp/boot.dol", "x"), zdir("extra/"), zfile("extra/y.txt", "y")});
+	o = rig.run(fullSpec(rig, srv, undeclared));
+	CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::UndeclaredFolders, Device::Sd, 0, 0, "extra"));
+	CHECK(o.error.find("(extra)") != std::string::npos);
+	CHECK(untouched() && !there(rig.root + "/extra"));
+	// ... and the same archive installs once the shop's hint lists the folder.
+	o = rig.run(fullSpec(rig, srv, undeclared, {"/extra"}));
+	CHECK(o.state == JobState::Done && fileText(rig.root + "/extra/y.txt") == "y" && fileText(rig.root + "/apps/fullapp/boot.dol") == "x");
+	{
+		std::error_code ec;
+		fs::remove_all(rig.root + "/apps/fullapp", ec);
+		fs::remove_all(rig.root + "/extra", ec);
+		fs::remove_all(rig.root + "/config", ec);
+	}
+	CHECK(removeManifest(rig.root, "fullapp"));
+
+	// (4) hostile or unusable archives: refused whole, nothing written.
+	for (const std::vector<ZipEntrySpec>& bad : std::vector<std::vector<ZipEntrySpec>>{
+	         {zfile("apps/fullapp/boot.dol", "x"), zfile("apps/OpenShop/evil", "x")},      // OpenShop's own folder
+	         {zfile("apps/fullapp/boot.dol", "x"), zfile("private/x", "x")},                // a system root
+	         {zfile("apps/fullapp/boot.dol", "x"), zfile("apps/fullapp/../../x", "x")},    // traversal
+	         {zfile("apps/fullapp/readme.txt", "no boot file")},                            // nothing to launch
+	         {zfile("apps/fullapp/boot.dol", "x"), zfile("apps/fullapp/a\\b.txt", "x")}}) { // a backslash
+		o = rig.run(fullSpec(rig, srv, buildZipBytes(scratch, bad)));
+		CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::UnsupportedArchive));
+		CHECK(untouched());
+	}
+	// Not an archive at all (the checksum matches, the content is junk).
+	o = rig.run(fullSpec(rig, srv, patternBody(5000)));
+	CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::UnreadableArchive));
+	CHECK(untouched());
+}
+
+// The post-download space check uses the zip's own declared total: pre-flight says yes, the re-check after the download says no.
+static void testSpaceAfterDownload() {
+	LoopbackServer srv;
+	Temp scratch;
+	Rig rig(true, true, 20, true);
+	const std::string zb = buildZipBytes(scratch, kApp);
+	JobSpec s = fullSpec(rig, srv, zb);
+	const uint64_t declared = 150000 + 6 + 70000 + 4;
+	// declared + 1 MB + one cluster (the default 32 KB: the injected free space carries no cluster size) per written entry: apps/,
+	// apps/fullapp/, boot.dol, meta.xml, data/, a.bin, config/, config/fullapp/, x.ini = 9 (the root file and __MACOSX are skipped).
+	const uint64_t need = declared + 1024 * 1024 + 9 * kDefaultClusterBytes;
+	rig.freeSeq = {spaceNeeded(s.archiveSize, s.uncompressedSize), need - 1};
+	Outcome o = rig.run(s);
+	CHECK(o.state == JobState::Failed);
+	CHECK(o.error == installErrorText(InstallError::NoSpace, Device::Sd, need, need - 1));
+	CHECK(srv.requests().size() == 1);   // the download did happen: this is the post-download check
+	CHECK(!rig.anyStaging() && !rig.journal() && !there(rig.root + "/apps/fullapp"));
+	rig.freeSeq = {spaceNeeded(s.archiveSize, s.uncompressedSize), need}; // exactly enough
+	CHECK(rig.run(s).state == JobState::Done);
+}
+
+// ENOSPC in the middle of the extraction: clean failure, staging gone, an existing version untouched.
+static void testEnospcMidExtract() {
+	LoopbackServer srv;
+	Temp scratch;
+	Rig rig(true, true, 20, true);
+	const std::string zb = buildZipBytes(scratch, kApp);
+	CHECK(rig.run(fullSpec(rig, srv, zb)).state == JobState::Done);
+	const std::string app = rig.root + "/apps/fullapp";
+	CHECK(spit(app + "/boot.dol", "launchable old version"));
+	CHECK(spit(app + "/save.dat", "save"));
+	g_failWriteAfter = 100000;   // fails inside boot.dol
+	const Outcome o = rig.run(fullSpec(rig, srv, zb));
+	g_failWriteAfter = -1;
+	CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::WriteFailed, Device::Sd));
+	CHECK(fileText(app + "/boot.dol") == "launchable old version" && fileText(app + "/save.dat") == "save");
+	CHECK(!rig.anyStaging() && !rig.journal());
+	CHECK(rig.run(fullSpec(rig, srv, zb)).state == JobState::Done);   // the next job works
+	CHECK(fileText(app + "/boot.dol") == patternBody(150000));
+}
+
+// Cancel during the extraction and at the commit hand-over: no staging, no journal, the existing version untouched and launchable.
+static void testCancelExtractAndHandOver() {
+	LoopbackServer srv;
+	Temp scratch;
+	Rig rig(true, true, 20, true);
+	const std::string zb = buildZipBytes(scratch, kApp);
+	CHECK(rig.run(fullSpec(rig, srv, zb)).state == JobState::Done);
+	const std::string app = rig.root + "/apps/fullapp";
+	CHECK(spit(app + "/boot.dol", "launchable old version"));
+
+	std::atomic<bool> inHook{false}, release{false};
+	auto hold = [&](const std::string&) {
+		inHook = true;
+		const uint32_t t0 = now();
+		while (!release && now() - t0 < 10000) SDL_Delay(2);
+	};
+	for (int phase = 0; phase < 2; phase++) {
+		inHook = false;
+		release = false;
+		(phase == 0 ? rig.onBeforeExtract : rig.onBeforeCommit) = hold;
+		const JobId id = rig.jobs.add(JobKind::Install, fullSpec(rig, srv, zb));
+		CHECK(id != 0);
+		CHECK(pump(rig.jobs, [&] { return inHook.load(); }));
+		CHECK(rig.anyStaging() && rig.journal());     // staging and the start journal exist while it works
+		CHECK(rig.jobs.cancel(id));                   // refused only once the commit began
+		release = true;
+		CHECK(pump(rig.jobs, [&] { return rig.jobs.queue().activeCount() == 0; }));
+		for (const JobView& v : rig.jobs.snapshot().history) CHECK(v.id != id); // cancelled: no history entry
+		CHECK(!rig.anyStaging() && !rig.journal());
+		CHECK(fileText(app + "/boot.dol") == "launchable old version");
+		(phase == 0 ? rig.onBeforeExtract : rig.onBeforeCommit) = nullptr;
+	}
+}
+
+// A commit step that fails is rolled back by the commit itself: the job fails, nothing changed, staging and journal are gone.
+static void testCommitFailureRollsBack() {
+	LoopbackServer srv;
+	Temp scratch;
+	Rig rig(true, true, 20, true);
+	const std::string zb = buildZipBytes(scratch, kApp);
+	g_failCommitRename = true;
+	const Outcome o = rig.run(fullSpec(rig, srv, zb));
+	g_failCommitRename = false;
+	CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::CommitFailed, Device::Sd));
+	CHECK(!there(rig.root + "/apps/fullapp") && !there(rig.root + "/config") && !there(rig.root + "/apps/OpenShop/installed/fullapp.json"));
+	CHECK(!rig.anyStaging() && !rig.journal());
+	CHECK(rig.run(fullSpec(rig, srv, zb)).state == JobState::Done);
+}
+
+// Install on the USB device: the manifest lives on that device's root, and the other root is never touched.
+static void testUsbDevice() {
+	LoopbackServer srv;
+	Temp scratch;
+	Rig rig(true, true, 20, true);   // rig.root plays the usb drive
+	Temp sd;
+	const std::string zb = buildZipBytes(scratch, kApp);
+	JobSpec s = fullSpec(rig, srv, zb);
+	s.device = "usb";
+	const Outcome o = rig.run(s);
+	CHECK(o.state == JobState::Done);
+	CHECK(there(rig.root + "/apps/OpenShop/installed/fullapp.json") && there(rig.root + "/apps/fullapp/boot.dol"));
+	CHECK(loadManifest(rig.root, "fullapp", "usb").status == LoadStatus::Ok);
+	CHECK(loadManifest(rig.root, "fullapp", "sd").status == LoadStatus::Corrupt); // a record for the other device is foreign
+	CHECK(fs::is_empty(sd.path));   // the other root: nothing changed
+}
+
+// ---- review fixes of Increment 8a (2026-11-27) -------------------------------------------------------------------------------
+
+// The user deleted apps/<dir> (and the outside folder) by hand; the manifest is still there. A reinstall is an update of what is not
+// there any more: it must work, not fail on the missing folder.
+static void testReinstallAfterUserDeletedFolder() {
+	LoopbackServer srv;
+	Temp scratch;
+	Rig rig(true, true, 20, true);
+	const std::string zb = buildZipBytes(scratch, kApp);
+	CHECK(rig.run(fullSpec(rig, srv, zb)).state == JobState::Done);
+	std::error_code ec;
+	fs::remove_all(rig.root + "/apps/fullapp", ec);
+	fs::remove_all(rig.root + "/config", ec);
+	CHECK(loadManifest(rig.root, "fullapp", "sd").status == LoadStatus::Ok);
+	const Outcome o = rig.run(fullSpec(rig, srv, zb));
+	CHECK(o.state == JobState::Done && o.error.empty());
+	CHECK(fileText(rig.root + "/apps/fullapp/boot.dol") == patternBody(150000) && fileText(rig.root + "/config/fullapp/x.ini") == "k=v\n");
+	const ManifestLoad ml = loadManifest(rig.root, "fullapp", "sd");
+	CHECK(ml.status == LoadStatus::Ok && ml.manifest.dirs.size() == 1 && ml.manifest.dirs[0].files.size() == 3);
+	CHECK(!rig.anyStaging() && !rig.journal());
+}
+
+// An archive with two app folders, one of them somebody else's: refused whole, and neither folder is touched or created.
+static void testMultiDirWithForeignFolder() {
+	LoopbackServer srv;
+	Temp scratch;
+	Rig rig(true, true, 20, true);
+	const std::string zb = buildZipBytes(scratch, {zdir("apps/"), zdir("apps/fullapp/"), zfile("apps/fullapp/boot.dol", "n"), zdir("apps/foreign/"),
+	                                                zfile("apps/foreign/boot.dol", "n"), zfile("apps/foreign/new.txt", "n")});
+	CHECK(makeDirs(rig.root + "/apps/foreign"));
+	CHECK(spit(rig.root + "/apps/foreign/boot.dol", "theirs"));
+	const Outcome o = rig.run(fullSpec(rig, srv, zb));
+	CHECK(o.state == JobState::Failed && o.error == "A folder foreign already exists on the SD card.");
+	CHECK(!there(rig.root + "/apps/fullapp"));                                            // the good folder was not created either
+	CHECK(fileText(rig.root + "/apps/foreign/boot.dol") == "theirs" && !there(rig.root + "/apps/foreign/new.txt"));
+	CHECK(!rig.anyStaging() && !rig.journal() && !there(rig.root + "/apps/OpenShop/installed/fullapp.json"));
+}
+
+// A FILE where an outside folder must go: the commit refuses at plan time (nothing changed). The job fails as an unsupported layout, its
+// staging and start journal are scrubbed, and the next job works.
+static void testPlanTimeRefusalScrubs() {
+	LoopbackServer srv;
+	Temp scratch;
+	Rig rig(true, true, 20, true);
+	const std::string zb = buildZipBytes(scratch, kApp);
+	CHECK(spit(rig.root + "/config", "i am a file, not a folder"));
+	Outcome o = rig.run(fullSpec(rig, srv, zb));
+	CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::UnsupportedArchive));
+	CHECK(!rig.anyStaging() && !rig.journal());
+	CHECK(!there(rig.root + "/apps/fullapp") && !there(rig.root + "/apps/OpenShop/installed/fullapp.json"));
+	CHECK(fileText(rig.root + "/config") == "i am a file, not a folder");
+	CHECK(std::remove((rig.root + "/config").c_str()) == 0);
+	CHECK(rig.run(fullSpec(rig, srv, zb)).state == JobState::Done); // the journal did not block it
+	CHECK(fileText(rig.root + "/config/fullapp/x.ini") == "k=v\n");
+}
+
+// Records that cannot be read: nothing is replaced on the strength of a folder's NAME alone while another app's record is unreadable,
+// and an installed/ folder that is there but cannot be listed is not "no apps".
+static void testRecordsUnreadable() {
+	LoopbackServer srv;
+	Temp scratch;
+	const std::string zb = buildZipBytes(scratch, kApp);
+	const std::string unreadable = installErrorText(InstallError::RecordsUnreadable, Device::Sd);
+	{
+		// (a) another app's record is corrupt and apps/fullapp exists, with no record of ours: the name rule must not fire.
+		Rig rig(true, true, 20, true);
+		CHECK(makeDirs(rig.root + "/apps/OpenShop/installed"));
+		CHECK(makeDirs(rig.root + "/apps/fullapp"));
+		CHECK(spit(rig.root + "/apps/fullapp/boot.dol", "another app's"));
+		CHECK(spit(rig.root + "/apps/OpenShop/installed/other.json", "{ garbage"));
+		Outcome o = rig.run(fullSpec(rig, srv, zb));
+		CHECK(o.state == JobState::Failed && o.error == unreadable);
+		CHECK(o.error == "Couldn't read the list of installed apps on the SD card.");
+		CHECK(fileText(rig.root + "/apps/fullapp/boot.dol") == "another app's");
+		CHECK(!rig.anyStaging() && !rig.journal() && !there(rig.root + "/config") && !there(rig.root + "/apps/OpenShop/installed/fullapp.json"));
+		// (b) the same card, apps/fullapp absent: nobody's folder is at stake, a new install goes ahead.
+		std::error_code ec;
+		fs::remove_all(rig.root + "/apps/fullapp", ec);
+		o = rig.run(fullSpec(rig, srv, zb));
+		CHECK(o.state == JobState::Done && fileText(rig.root + "/apps/fullapp/boot.dol") == patternBody(150000));
+		// (c) our own record now exists and lists the folder: updating it is fine although the other record is still corrupt.
+		CHECK(spit(rig.root + "/apps/fullapp/save.dat", "save"));
+		o = rig.run(fullSpec(rig, srv, zb));
+		CHECK(o.state == JobState::Done && fileText(rig.root + "/apps/fullapp/save.dat") == "save");
+	}
+	{
+		// (d) only OUR OWN record is corrupt: it is "no manifest", the name rule applies, the reinstall repairs it.
+		Rig rig(true, true, 20, true);
+		CHECK(makeDirs(rig.root + "/apps/OpenShop/installed"));
+		CHECK(makeDirs(rig.root + "/apps/fullapp"));
+		CHECK(spit(rig.root + "/apps/fullapp/save.dat", "save"));
+		CHECK(spit(rig.root + "/apps/OpenShop/installed/fullapp.json", "{ garbage"));
+		const Outcome o = rig.run(fullSpec(rig, srv, zb));
+		CHECK(o.state == JobState::Done && fileText(rig.root + "/apps/fullapp/save.dat") == "save");
+		CHECK(loadManifest(rig.root, "fullapp", "sd").status == LoadStatus::Ok);
+	}
+	{
+		// (e) installed/ is there but cannot be listed.
+		Rig rig(true, true, 20, true);
+		g_failListInstalled = true;
+		const Outcome o = rig.run(fullSpec(rig, srv, zb));
+		g_failListInstalled = false;
+		CHECK(o.state == JobState::Failed && o.error == unreadable);
+		CHECK(!there(rig.root + "/apps/fullapp") && !rig.anyStaging() && !rig.journal());
+		CHECK(rig.run(fullSpec(rig, srv, zb)).state == JobState::Done); // listable again
+	}
+}
+
+// Shutdown (App::shutdown's order: beginShutdown, then jobs.shutdown) while the job is extracting and in the hand-over window: it ends
+// Cancelled, the commit never starts, nothing is left, and the installed version is untouched.
+static void testShutdownDuringExtractAndHandOver() {
+	LoopbackServer srv;
+	Temp scratch;
+	const std::string zb = buildZipBytes(scratch, kApp);
+	for (int phase = 0; phase < 2; phase++) {
+		Rig rig(true, true, 20, true);
+		CHECK(rig.run(fullSpec(rig, srv, zb)).state == JobState::Done);
+		const std::string app = rig.root + "/apps/fullapp";
+		CHECK(spit(app + "/boot.dol", "launchable old version"));
+		std::atomic<bool> inHook{false}, release{false};
+		auto hold = [&](const std::string&) {
+			inHook = true;
+			const uint32_t t0 = now();
+			while (!release && now() - t0 < 10000) SDL_Delay(2);
+		};
+		(phase == 0 ? rig.onBeforeExtract : rig.onBeforeCommit) = hold;
+		const JobId id = rig.jobs.add(JobKind::Install, fullSpec(rig, srv, zb));
+		CHECK(id != 0);
+		CHECK(pump(rig.jobs, [&] { return inHook.load(); }));
+		CHECK(rig.anyStaging() && rig.journal());
+		const uint32_t t0 = now();
+		rig.jobs.beginShutdown(); // cancels the job (the commit has not begun)
+		release = true;
+		rig.worker.cancelAll();
+		rig.jobs.shutdown();
+		CHECK(now() - t0 < 5000);
+		CHECK(!rig.anyStaging() && !rig.journal());
+		CHECK(fileText(app + "/boot.dol") == "launchable old version");
+		CHECK(fileText(rig.root + "/apps/OpenShop/installed/fullapp.json").find("\"fullapp\"") != std::string::npos); // the record is the old one, intact
+		for (const JobView& v : rig.jobs.snapshot().history) CHECK(v.id != id || v.state == JobState::Cancelled);
+	}
+}
+
+// A commit step fails and so does its undo: the job ends Interrupted, the journal stays, and the NEXT job is refused with the restart text
+// (Increment 9's "Try again" shows the same text).
+static void testInterruptedLeavesJournal() {
+	LoopbackServer srv;
+	Temp scratch;
+	Rig rig(true, true, 20, true);
+	const std::string zb = buildZipBytes(scratch, kApp);
+	g_outsideRenamesLeft = 1; // the app folder moves into place, then everything fails: the next step and the undo
+	const Outcome o = rig.run(fullSpec(rig, srv, zb));
+	g_outsideRenamesLeft = -1;
+	CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::Interrupted, Device::Sd));
+	CHECK(o.error == "The install was interrupted. OpenShop finishes or undoes it the next time it starts.");
+	CHECK(rig.journal());                                   // left for recovery
+	const std::string restart = journalBlocker(rig.root, "sd");
+	CHECK(restart.find("Restart OpenShop") != std::string::npos);
+	const Outcome o2 = rig.run(fullSpec(rig, srv, zb));     // a job queued meanwhile is refused with that text, and changes nothing
+	CHECK(o2.state == JobState::Failed && o2.error == restart);
+	CHECK(rig.journal());
+}
+
+// A zip of 3000 entries against 20 other installed apps of 300 files each: the ownership queries must not rebuild an index per entry
+// (that was seconds; it is milliseconds). The bound is generous (a sanitizer build is several times slower).
+static void testLargeArchiveWithManyOtherApps() {
+	LoopbackServer srv;
+	Temp scratch;
+	std::vector<ZipEntrySpec> e = {zdir("apps/"), zdir("apps/fullapp/"), zfile("apps/fullapp/boot.dol", "x")};
+	for (int i = 0; i < 3000; i++) e.push_back(zfile("apps/fullapp/d/f" + std::to_string(i) + ".txt", "abc"));
+	const std::string zb = buildZipBytes(scratch, e);
+	Rig rig(true, true, 20, true);
+	for (int a = 0; a < 20; a++) {
+		Manifest m;
+		m.slug = "other" + std::to_string(a);
+		m.device = "sd";
+		m.version = "1";
+		m.dirs.push_back({});
+		m.dirs[0].path = "apps/other" + std::to_string(a);
+		m.dirs[0].created = true;
+		for (int f = 0; f < 300; f++) m.dirs[0].files.push_back({m.dirs[0].path + "/data/file_number_" + std::to_string(f) + ".bin", true});
+		CHECK(saveManifest(rig.root, m));
+	}
+	const auto t0 = std::chrono::steady_clock::now();
+	const Outcome o = rig.run(fullSpec(rig, srv, zb), 120000);
+	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+	std::printf("  3000-entry install with 20 other apps x 300 files: %lld ms\n", (long long)ms);
+	CHECK(o.state == JobState::Done);
+	CHECK(there(rig.root + "/apps/fullapp/d/f2999.txt"));
+	CHECK(ms < 8000);
+}
+
 static void testSpecAndState() {
 	AppEntry a;
 	a.slug = "mame4wii";
@@ -534,5 +1047,20 @@ int main() {
 	testWorkerStoppedDuringDownload();
 	testShortAndLongBodies();
 	testCancelDuringRetryDelay();
+	testFullInstall();
+	testOwnFolderWithoutManifest();
+	testRefusals();
+	testSpaceAfterDownload();
+	testEnospcMidExtract();
+	testCancelExtractAndHandOver();
+	testCommitFailureRollsBack();
+	testUsbDevice();
+	testReinstallAfterUserDeletedFolder();
+	testMultiDirWithForeignFolder();
+	testPlanTimeRefusalScrubs();
+	testRecordsUnreadable();
+	testShutdownDuringExtractAndHandOver();
+	testInterruptedLeavesJournal();
+	testLargeArchiveWithManyOtherApps();
 	return checkReport("installer_test");
 }

@@ -101,7 +101,7 @@ $(BUILD)/tobj/%.o: %.c $(STAMP)
 
 # name -> sources (tests/<name>.cpp is added automatically) and extra link libraries.
 TESTS := catalog_test core_test topbar_test layout_test http_parse_test http_transfer_test http_posix_test worker_test \
-         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test
+         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey
 SRCS_catalog_test        := src/catalog/Catalog.cpp src/core/NameRules.cpp src/install/Rules.cpp src/catalog/ArchiveUrl.cpp src/catalog/MockCatalog.cpp
 SRCS_core_test           := src/core/DevOptions.cpp
 SRCS_topbar_test         :=
@@ -151,6 +151,10 @@ LIBS_jobs_test           := $(SDLLIBS) $(shell pkg-config --libs libzip) $(JANSS
 SRCS_installer_test      := src/install/Installer.cpp src/install/Preflight.cpp src/install/Messages.cpp src/install/Md5Sink.cpp src/third_party/md5/md5.c src/install/Jobs.cpp src/install/InstallWorker.cpp src/install/JobQueue.cpp src/install/AppsDevice.cpp src/install/Commit.cpp src/install/Recovery.cpp src/install/ZipExtract.cpp src/install/Manifest.cpp src/install/Journal.cpp src/install/RecordIo.cpp src/install/Rules.cpp src/core/NameRules.cpp src/core/FileUtil.cpp src/catalog/Catalog.cpp src/catalog/ArchiveUrl.cpp src/net/Worker.cpp $(NETSRCS)
 LIBS_installer_test      := $(SDLLIBS) $(shell pkg-config --libs libzip) $(JANSSONLIBS)
 
+# M3 Increment 8a: dev tool, built by `make test` but not run (it needs the network), like httpget. See the header comment in the file.
+SRCS_archive_survey      := src/install/Md5Sink.cpp src/install/ZipExtract.cpp src/install/Rules.cpp src/core/NameRules.cpp src/core/FileUtil.cpp src/catalog/OscApi.cpp src/catalog/Catalog.cpp src/catalog/ArchiveUrl.cpp src/third_party/md5/md5.c src/net/Worker.cpp $(NETSRCS)
+LIBS_archive_survey      := $(SDLLIBS) $(shell pkg-config --libs libzip) $(JANSSONLIBS)
+
 define TESTRULE
 $$(BUILD)/tests/$(1): $$(call tobj,tests/$(1).cpp $$(SRCS_$(1)))
 	@mkdir -p $$(dir $$@)
@@ -159,8 +163,8 @@ endef
 $(foreach t,$(TESTS),$(eval $(call TESTRULE,$(t))))
 
 TESTBINS := $(addprefix $(BUILD)/tests/,$(TESTS))
-# httpget is built but not run (it needs a URL).
-RUNTESTS := $(filter-out $(BUILD)/tests/httpget,$(TESTBINS))
+# httpget and archive_survey are built but not run (they need a URL / the network).
+RUNTESTS := $(filter-out $(BUILD)/tests/httpget $(BUILD)/tests/archive_survey,$(TESTBINS))
 TESTOBJS := $(sort $(foreach t,$(TESTS),$(call tobj,tests/$(t).cpp $(SRCS_$(t)))))
 
 # The dev hooks (OPENSHOP_DEVHOOKS, a 0/1 value) must be compiled OUT at 0 and IN at 1. This builds ArchiveUrl.cpp both ways,

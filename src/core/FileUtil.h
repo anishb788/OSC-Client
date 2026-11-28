@@ -97,6 +97,15 @@ std::optional<std::string> findCaseInsensitive(const std::string& dir, const std
 // the path does not exist or statvfs fails.
 std::optional<uint64_t> freeSpace(const std::string& root);
 
+// The same statvfs call, plus the allocation unit: `freeBytes` is freeSpace()'s answer, `clusterBytes` the file system's unit
+// (f_frsize, else f_bsize; libfat reports its cluster size there; 0 if the call gave none, and the caller then uses its own
+// default). One call, no extra stat.
+struct FreeSpace {
+	uint64_t freeBytes = 0;
+	uint64_t clusterBytes = 0;
+};
+std::optional<FreeSpace> freeSpaceInfo(const std::string& root);
+
 // Flushes the stdio buffer and asks the OS to put the file on the medium (fsync(fileno)). devkitPPC's libsysbase has
 // fsync and libfat implements it (flushes the sector cache), so no #ifdef is needed. A system that answers ENOSYS or
 // ENOTSUP is treated as "nothing to do": that is logged once and the call returns true. False on a real failure.

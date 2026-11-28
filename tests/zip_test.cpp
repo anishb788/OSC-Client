@@ -210,8 +210,18 @@ static void testLayoutRejects() {
 
 	ZipOptions own = baseOpts(t);
 	own.ownsDir = [](const std::string& d) { return d != "other"; };
-	expectReject(t, "ownsDir refused", {boot(), zfile("apps/Other/boot.dol", "x")}, ZipError::Forbidden, own);
+	expectReject(t, "ownsDir refused", {boot(), zfile("apps/Other/boot.dol", "x")}, ZipError::NotOwned, own);
 	CHECK(openCode(t, {boot(), zfile("apps/Mine/boot.dol", "x")}, own) == ZipError::None);
+	// ownsDir is asked once per app folder, not once per entry (a 3000-file app must not cost 3000 ownership queries).
+	{
+		std::vector<ZipEntrySpec> e = {boot()};
+		for (int i = 0; i < 200; i++) e.push_back(zfile("apps/Mine/d/f" + std::to_string(i) + ".txt", "x"));
+		int asked = 0;
+		ZipOptions o = baseOpts(t);
+		o.ownsDir = [&asked](const std::string&) { ++asked; return true; };
+		CHECK(openCode(t, e, o) == ZipError::None);
+		CHECK(asked == 2); // the folders "x" (boot()) and "mine"
+	}
 }
 
 // ---- skipped entries and undeclared folders --------------------------------------------------------------------------
@@ -313,10 +323,18 @@ static void testValidExtract() {
 	CHECK(zx.plan().otherFolders.size() == 1 && !zx.plan().otherFolders[0].needsConfirmation);
 	CHECK(zx.totalBytes() == total);
 
-	CHECK(!zx.begin(t.sub("st"), total + (1u << 20) - 1)); // one byte short
-	CHECK(zx.failure().code == ZipError::NoSpace && zx.failure().needed == total + (1u << 20));
+	// needed = declared total + 1 MB + one cluster per entry that is written (files and folders; the skipped ones are not counted).
+	const uint64_t entries = zx.plan().writtenEntries;
+	CHECK(entries >= 8);
+	const uint64_t cluster = 16 * 1024;
+	const uint64_t need = total + (1u << 20) + entries * cluster;
+	CHECK(!zx.begin(t.sub("st"), need - 1, cluster)); // one byte short
+	CHECK(zx.failure().code == ZipError::NoSpace && zx.failure().needed == need);
 	CHECK(!there(t.sub("st")));
-	CHECK(zx.begin(t.sub("st"), total + (1u << 20)));    // exactly enough
+	CHECK(!zx.begin(t.sub("st"), total + (1u << 20) + entries * kDefaultClusterBytes - 1)); // the default allowance is 32 KB per entry
+	CHECK(zx.failure().needed == total + (1u << 20) + entries * kDefaultClusterBytes && kDefaultClusterBytes == 32 * 1024);
+	CHECK(!there(t.sub("st")));
+	CHECK(zx.begin(t.sub("st"), need, cluster));         // exactly enough
 	CHECK(zx.root() == t.sub("st/root"));
 	runAll(zx);
 	CHECK(zx.bytesWritten() == total);
@@ -527,7 +545,42 @@ static void testMisc() {
 	}
 }
 
+// ZipOptions::cancel is polled by open() every kCancelPollEntries entries: a cancel during the validation of a big archive ends it
+// promptly with Cancelled, writes nothing, and leaves the object failed (not reusable).
+static void testCancelDuringOpen() {
+	TempDir t;
+	const std::string zp = t.sub("c.zip");
+	std::vector<ZipEntrySpec> e = {boot()};
+	for (int i = 0; i < 1000; i++) e.push_back(zfile("apps/x/d/f" + std::to_string(i) + ".txt", "x"));
+	CHECK(buildZip(zp, e));
+	{
+		int polls = 0;
+		ZipOptions o = baseOpts(t);
+		o.cancel = [&polls] { ++polls; return false; };
+		ZipExtract zx(o);
+		CHECK(zx.open(zp));
+		CHECK(polls >= 1001 / (int)kCancelPollEntries && polls <= 1001 / (int)kCancelPollEntries + 1); // polled, not per entry
+	}
+	{
+		int polls = 0;
+		ZipOptions o = baseOpts(t);
+		o.cancel = [&polls] { return ++polls >= 3; }; // cancelled on the third poll, about 128 entries in
+		ZipExtract zx(o);
+		CHECK(!zx.open(zp));
+		CHECK(zx.failure().code == ZipError::Cancelled);
+		CHECK(polls == 3); // it stopped at once, not after the remaining ~870 entries
+		CHECK(!zx.begin(t.sub("never"), 1u << 30) && !there(t.sub("never")));
+	}
+	{
+		ZipOptions o = baseOpts(t);
+		o.cancel = [] { return true; }; // cancelled before the first entry
+		ZipExtract zx(o);
+		CHECK(!zx.open(zp) && zx.failure().code == ZipError::Cancelled);
+	}
+}
+
 int main() {
+	testCancelDuringOpen();
 	testNameRejects();
 	testCollisions();
 	testKindRejects();

@@ -184,14 +184,23 @@ std::optional<std::string> findCaseInsensitive(const std::string& dir, const std
 	return std::nullopt;
 }
 
-std::optional<uint64_t> freeSpace(const std::string& root) {
+std::optional<FreeSpace> freeSpaceInfo(const std::string& root) {
 	if (root.empty()) return std::nullopt;
 	// "sd:" needs its slash; a trailing slash is harmless elsewhere.
 	const std::string p = root.back() == '/' ? root : root + "/";
 	struct statvfs sv;
 	if (::statvfs(p.c_str(), &sv) != 0) return std::nullopt;
 	const uint64_t unit = sv.f_frsize ? sv.f_frsize : sv.f_bsize;
-	return (uint64_t)sv.f_bavail * unit;
+	FreeSpace fs;
+	fs.freeBytes = (uint64_t)sv.f_bavail * unit;
+	fs.clusterBytes = unit;
+	return fs;
+}
+
+std::optional<uint64_t> freeSpace(const std::string& root) {
+	const std::optional<FreeSpace> f = freeSpaceInfo(root);
+	if (!f) return std::nullopt;
+	return f->freeBytes;
 }
 
 bool fsyncFile(std::FILE* f) {

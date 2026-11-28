@@ -18,7 +18,7 @@ namespace install {
 
 namespace {
 constexpr size_t kChunk = 64 * 1024;
-constexpr uint64_t kSpaceSlack = UINT64_C(1) << 20;   // begin() wants the declared total plus 1 MB free
+constexpr uint64_t kSpaceSlack = UINT64_C(1) << 20;   // begin() wants the declared total plus 1 MB (plus the cluster allowance) free
 constexpr size_t kTailRead = 64 * 1024 + 22;           // the end-of-central-directory record sits in the last 64 KB + 22 bytes
 constexpr uint64_t kMaxCdEntryBytes = 46 + 3 * 65535;  // a central-directory header: 46 fixed bytes, name, extra, comment
 
@@ -138,6 +138,7 @@ const char* describe(ZipError e) {
 		case ZipError::FileTooBig: return "file too big for FAT32";
 		case ZipError::NoBoot: return "no matching boot file";
 		case ZipError::Forbidden: return "entry in a forbidden place";
+		case ZipError::NotOwned: return "app folder belongs to another app";
 		case ZipError::NoSpace: return "not enough free space";
 		case ZipError::Io: return "write error";
 		case ZipError::SizeMismatch: return "entry size does not match its header";
@@ -227,6 +228,7 @@ bool ZipExtract::open(const std::string& zipPath) {
 	bool haveBoot = false;
 
 	for (size_t i = 0; i < n; i++) {
+		if (opts_.cancel && i % kCancelPollEntries == 0 && opts_.cancel()) return failOpen(ZipError::Cancelled, "cancelled during validation");
 		zip_stat_t st;
 		zip_stat_init(&st);
 		if (zip_stat_index(zip_, (zip_uint64_t)i, ZIP_FL_ENC_RAW, &st) != 0 || !(st.valid & ZIP_STAT_NAME))
@@ -281,8 +283,10 @@ bool ZipExtract::open(const std::string& zipPath) {
 		if (inApps) {
 			if (en.segments.size() >= 2) {
 				const std::string dirKey = foldKey(en.segments[1]);
-				if (opts_.ownsDir && !opts_.ownsDir(dirKey)) return failOpen(ZipError::Forbidden, "app folder belongs to another app", rawName);
-				if (appSeen.insert(dirKey).second) plan_.appDirs.push_back({en.segments[1], false});
+				if (appSeen.insert(dirKey).second) { // ownsDir once per folder, not once per entry
+					if (opts_.ownsDir && !opts_.ownsDir(dirKey)) return failOpen(ZipError::NotOwned, "app folder belongs to another app", rawName);
+					plan_.appDirs.push_back({en.segments[1], false});
+				}
 				if (en.segments.size() == 3 && !en.isDir) {
 					const std::string leaf = foldKey(en.segments[2]);
 					const bool wantDol = opts_.packageType != PackageType::Elf, wantElf = opts_.packageType != PackageType::Dol;
@@ -339,10 +343,11 @@ bool ZipExtract::open(const std::string& zipPath) {
 
 // ---- begin ------------------------------------------------------------------------------------------------------------
 
-bool ZipExtract::begin(const std::string& stagingDir, uint64_t freeBytes) {
+bool ZipExtract::begin(const std::string& stagingDir, uint64_t freeBytes, uint64_t clusterBytes) {
 	if (state_ != State::Opened) return fail(ZipError::BadState, "begin() needs a validated archive");
 	if (opts_.removeRoots.empty()) return fail(ZipError::Io, "no removeRoots, so a failed run could not be cleaned up");
-	const uint64_t needed = plan_.declaredTotal + kSpaceSlack;
+	if (clusterBytes == 0) clusterBytes = kDefaultClusterBytes;
+	const uint64_t needed = plan_.declaredTotal + kSpaceSlack + (uint64_t)plan_.writtenEntries * clusterBytes;
 	if (freeBytes < needed) {
 		fail(ZipError::NoSpace, "need " + std::to_string(needed) + " bytes, have " + std::to_string(freeBytes));
 		failure_.needed = needed;
@@ -451,12 +456,16 @@ StepResult ZipExtract::step(unsigned budgetMs) {
 				if (fc != 0) return stepFail(ZipError::Io, "close failed (disk full?)", curName_);
 				next_++;
 			} else {
+#if OPENSHOP_INSTALLER_TESTHOOKS
 				const size_t w = opts_.testWriteFn ? opts_.testWriteFn(buf_.get(), 1, (size_t)got, out_)
 				                               : std::fwrite(buf_.get(), 1, (size_t)got, out_);
+#else
+				const size_t w = std::fwrite(buf_.get(), 1, (size_t)got, out_);
+#endif
 				if (w != (size_t)got) return stepFail(ZipError::Io, "write failed (disk full?)", curName_);
 				curWritten_ += (uint64_t)got;
 				actualTotal_ += (uint64_t)got;
-				bytesDone_ = actualTotal_;
+				bytesDone_ = actualTotal_ > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(actualTotal_);
 			}
 		}
 		const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();

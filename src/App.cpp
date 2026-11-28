@@ -108,7 +108,8 @@ bool App::init(int argc, char** argv) {
 			ic.worker = &worker_;
 			ic.removeRoots = jc.removeRoots;
 			installer_ = std::make_unique<install::Installer>(std::move(ic));
-			jobs_.setRunner(install::JobKind::Install, installer_->runner()); // download + verify; extraction and commit are Increment 8a
+			jobs_.setRunner(install::JobKind::Install, installer_->runner(install::JobKind::Install)); // download, verify, extract, commit (Increments 8, 8a)
+			jobs_.setRunner(install::JobKind::Update, installer_->runner(install::JobKind::Update));
 			for (size_t i = 0; i < mounted.size(); i++) {
 				const install::RecoveryOutcome o = recovered[i].outcome;
 				if (o == install::RecoveryOutcome::LeftAlone || o == install::RecoveryOutcome::Failed) {

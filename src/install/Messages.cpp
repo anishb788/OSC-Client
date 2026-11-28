@@ -18,7 +18,32 @@ std::string freeMegabytes(uint64_t bytes) {
 	return std::to_string(bytes / kMb) + " MB";
 }
 
-std::string installErrorText(InstallError e, Device device, uint64_t needed, uint64_t freeBytes) {
+namespace {
+// An untrusted (already validated) archive name, made safe to show: C0, DEL and C1 (U+0080..U+009F, "C2 80".."C2 9F") controls
+// become '?', and the result is cut to 60 bytes with "..." without ever ending inside a UTF-8 sequence.
+std::string shown(const std::string& n) {
+	std::string s;
+	for (size_t i = 0; i < n.size(); i++) {
+		const unsigned char c = static_cast<unsigned char>(n[i]);
+		if (c < 0x20 || c == 0x7f) s += '?';
+		else if (c == 0xC2 && i + 1 < n.size() && static_cast<unsigned char>(n[i + 1]) >= 0x80 && static_cast<unsigned char>(n[i + 1]) <= 0x9F) {
+			s += '?';
+			i++;
+		} else s += static_cast<char>(c);
+	}
+	if (s.size() > 60) {
+		size_t cut = 57;
+		while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) cut--; // s[cut] continues a character: drop the whole character
+		s = s.substr(0, cut) + "...";
+	}
+	return s;
+}
+
+// The installer joins several folder names with ", " (a single name seldom has one): "folders ... (a, b)" against "a folder ... (a)".
+bool listsSeveral(const std::string& names) { return names.find(", ") != std::string::npos; }
+} // namespace
+
+std::string installErrorText(InstallError e, Device device, uint64_t needed, uint64_t freeBytes, const std::string& name) {
 	const std::string dev = device == Device::None ? "the card" : std::string("the ") + deviceName(device);
 	switch (e) {
 	case InstallError::Damaged: return "The download was damaged. Please try again.";
@@ -31,6 +56,21 @@ std::string installErrorText(InstallError e, Device device, uint64_t needed, uin
 	case InstallError::WriteFailed: return "Couldn't write to " + dev + ". It may be full, locked or removed.";
 	case InstallError::Unavailable: return "Downloads aren't available right now.";
 	case InstallError::DiskUnreadable: return "Couldn't read how much space is left on " + dev + ".";
+	case InstallError::UnreadableArchive: return "This app's download couldn't be unpacked.";
+	case InstallError::UnsupportedArchive: return "This app's download has contents OpenShop won't install.";
+	case InstallError::FolderExists:
+		return name.empty() ? "A folder with this app's name already exists on " + dev + "."
+		                    : "A folder " + shown(name) + " already exists on " + dev + ".";
+	case InstallError::FolderOwned: return "This app would replace a folder that belongs to another app you installed.";
+	case InstallError::UndeclaredFolders:
+		return name.empty() ? "This app wants to add folders the shop didn't list, so it can't be installed yet."
+		                    : listsSeveral(name)
+		                          ? "This app wants to add folders the shop didn't list (" + shown(name) + "), so it can't be installed yet."
+		                          : "This app wants to add a folder the shop didn't list (" + shown(name) + "), so it can't be installed yet.";
+	case InstallError::RecordsUnreadable: return "Couldn't read the list of installed apps on " + dev + ".";
+	case InstallError::TooManyFiles: return "This app has too many files to update.";
+	case InstallError::CommitFailed: return "The app couldn't be installed on " + dev + ". Nothing was changed.";
+	case InstallError::Interrupted: return "The install was interrupted. OpenShop finishes or undoes it the next time it starts.";
 	}
 	return "Something went wrong.";
 }

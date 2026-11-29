@@ -7,6 +7,16 @@ It's an **Open Shop Channel client**: the app catalog comes from the
 Status: **Milestone 1 (UI foundation)**. All screens work on mock data taken from a snapshot of
 the real catalog. Downloading and installing apps isn't implemented yet.
 
+## AI-assisted development
+
+OpenShop was developed with AI assistance from **Claude Opus 5.5** by Anthropic,
+in the following areas:
+
+- **Debugging**
+- **Testing**
+- **Committing**
+- **UI Architecture**
+
 ## Features so far
 
 - Shop-style UI: white surfaces, light-blue accents, rounded pill buttons, fade-through-white

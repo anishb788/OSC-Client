@@ -401,7 +401,9 @@ TaskOutcome extractAndCommit(const Installer::Config& c, const JobSpec& spec, Ru
 	}
 	for (const CommitResult::Kept& k : cr.kept) LOG("install %s: kept the old %s as %s", spec.slug.c_str(), k.from.c_str(), k.to.c_str());
 	LOG("install %s: installed (%d commit steps)%s", spec.slug.c_str(), cr.ops, cr.stagingRemoved ? "" : "; the staging dir is left for the Cleanup job");
-	return {};
+	TaskOutcome done;
+	done.dir = cr.dir;
+	return done;
 }
 
 TaskOutcome runInstall(const Installer::Config& c, const JobSpec& spec, RunCtx& ctx, JobKind kind) {

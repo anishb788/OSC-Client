@@ -105,7 +105,7 @@ void JobQueue::pushHistory(JobEntry e) {
 	while (history_.size() > kHistoryMax) history_.pop_back();
 }
 
-bool JobQueue::finish(JobId id, JobState outcome, const std::string& error, bool cardMaybeChanged) {
+bool JobQueue::finish(JobId id, JobState outcome, const std::string& error, bool cardMaybeChanged, const std::string& dir) {
 	auto it = std::find_if(line_.begin(), line_.end(), [id](const JobEntry& e) { return e.id == id; });
 	if (it == line_.end()) return false;
 	JobEntry e = std::move(*it);
@@ -115,6 +115,7 @@ bool JobQueue::finish(JobId id, JobState outcome, const std::string& error, bool
 	e.state = outcome;
 	e.error = outcome == JobState::Failed ? error : std::string();
 	e.cardMaybeChanged = outcome == JobState::Failed && cardMaybeChanged;
+	e.dir = outcome == JobState::Done ? dir : std::string();
 	if (outcome != JobState::Cancelled && !isInternal(e.kind)) pushHistory(std::move(e));
 	return true;
 }

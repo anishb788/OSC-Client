@@ -2757,6 +2757,16 @@ static void testProgressText() {
 		setenv("OPENSHOP_DEVJOBSLUG", " gxgeo ", 1);
 		CHECK(DevOptions::load("/nonexistent-openshop-dir").devJobSlug == "gxgeo");
 		unsetenv("OPENSHOP_DEVJOBSLUG");
+		{
+			DevOptions o;
+			DevOptions::parseFile("devtoast=installed,deleted:Some_Name,notice\n", o);
+			CHECK(o.devToast == "installed,deleted:Some_Name,notice");
+			CHECK(o.active().find("devtoast=installed,deleted:Some_Name,notice") != std::string::npos);
+			CHECK(DevOptions().active().find("devtoast") == std::string::npos);
+			setenv("OPENSHOP_DEVTOAST", " failed ", 1);
+			CHECK(DevOptions::load("/nonexistent-openshop-dir").devToast == "failed");
+			unsetenv("OPENSHOP_DEVTOAST");
+		}
 		// the failure kind for the long reasons, and badmd5 reported on its own (it also applies to Detail's Download)
 		DevOptions k;
 		DevOptions::parseFile("devjobs=1\ndevjobfail=1\ndevjobfailkind=restart\nbadmd5=1\n", k);

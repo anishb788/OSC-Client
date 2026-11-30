@@ -519,6 +519,18 @@ SDL_Texture* Gfx::iconTexture(Icon kind, int size) {
 			};
 			break;
 		}
+		case Icon::Check: {
+			// A tick for the toast badges: a short stroke down to the elbow, a long one up to the right.
+			V2 a = P(0.22f, 0.54f), m = P(0.42f, 0.74f), b = P(0.79f, 0.28f);
+			f = [=](float x, float y) { return std::min(segDist(x, y, a, m), segDist(x, y, m, b)) - t * 1.25f; };
+			break;
+		}
+		case Icon::Info: {
+			// A lower-case "i": a dot over a stem.
+			V2 d = P(0.5f, 0.24f), s0 = P(0.5f, 0.44f), s1 = P(0.5f, 0.8f);
+			f = [=](float x, float y) { return std::min(std::hypot(x - d.x, y - d.y) - t * 1.3f, segDist(x, y, s0, s1) - t * 1.15f); };
+			break;
+		}
 	}
 	SDL_Texture* tex = maskTexture(size, size, f);
 	icons[key] = tex;

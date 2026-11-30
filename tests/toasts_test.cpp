@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Host tests for the pure toast model (M3 Increment 9a): wording, duration, one at a time, the cap of 4 and the collapse, the pause
+// under a dialog, no toast or sound for cancellations, one sound per shown toast. No SDL.
+#include <string>
+
+#include "Check.h"
+#include "ui/Toasts.h"
+
+using namespace toasts;
+using install::JobKind;
+
+namespace {
+constexpr float kStep = 1.0f / 60;
+// Runs `sec` seconds in frames.
+void run(Toasts& t, float sec, bool paused = false) {
+	for (float x = 0; x < sec; x += kStep) t.update(kStep, paused);
+}
+// Runs until a toast shows (at most 5 s); returns the seconds it took.
+float untilShown(Toasts& t) {
+	float x = 0;
+	while (!t.showing() && x < 5) { t.update(kStep, false); x += kStep; }
+	return x;
+}
+bool has(const std::string& s, const char* sub) { return s.find(sub) != std::string::npos; }
+
+void testWording() {
+	Toast a = resultToast(JobKind::Install, false, "Snes9x GX", "7.0", "sd", "snes9xgx", "snes9xgx");
+	CHECK(a.title == "Snes9x GX installed" && a.detail == "sd:/apps/snes9xgx" && a.tone == Tone::Success && a.ok == 1 && a.failed == 0);
+	Toast usb = resultToast(JobKind::Install, false, "Snes9x GX", "", "usb", "snes9xgx", "snes9xgx");
+	CHECK(usb.detail == "usb:/apps/snes9xgx");
+	// The folder is the one really installed (the archive's), not the slug; unknown (dev jobs) shows just the apps folder.
+	CHECK(resultToast(JobKind::Install, false, "Snes9x GX", "", "sd", "snes9xgx", "Snes9xGX").detail == "sd:/apps/Snes9xGX");
+	CHECK(resultToast(JobKind::Install, false, "X", "", "", "x").detail == "sd:/apps"); // dev jobs: no device, no folder
+	CHECK(resultToast(JobKind::Install, false, "X", "", "usb", "x").detail == "usb:/apps");
+	Toast u = resultToast(JobKind::Update, false, "CavEX", "0.3.0", "sd", "cavex");
+	CHECK(u.title == "CavEX updated" && u.detail == "v0.3.0");
+	CHECK(resultToast(JobKind::Update, false, "CavEX", "v0.3.0", "sd", "cavex").detail == "v0.3.0");
+	CHECK(resultToast(JobKind::Update, false, "CavEX", "", "sd", "cavex").detail.empty());
+	Toast d = resultToast(JobKind::Delete, false, "WiiMC", "", "sd", "wiimc");
+	CHECK(d.title == "WiiMC deleted" && d.detail.empty() && d.tone == Tone::Success);
+	Toast f = resultToast(JobKind::Install, true, "Flapwii Bird", "", "sd", "flapwiibird");
+	CHECK(f.title == "Flapwii Bird couldn't be installed" && f.detail == "see Downloads" && f.tone == Tone::Failure && f.failed == 1 && f.ok == 0);
+	CHECK(resultToast(JobKind::Update, true, "A", "", "sd", "a").title == "A couldn't be updated");
+	CHECK(resultToast(JobKind::Delete, true, "A", "", "sd", "a").title == "A couldn't be deleted");
+	CHECK(resultToast(JobKind::Sleep, false, "Dev sleep job 1", "", "", "devjob1").title == "Dev sleep job 1 installed");
+	CHECK(resultToast(JobKind::Install, false, "", "", "sd", "slug_only").title == "slug_only installed"); // no name: the slug
+	CHECK(resultToast(JobKind::Install, true, "", "", "sd", "slug_only").title == "slug_only couldn't be installed");
+	CHECK(resultToast(JobKind::Install, false, "", "", "sd", "").title == "App installed"); // neither: still a sentence
+	Toast n = noticeToast("No USB drive found", "Showing apps on the SD card");
+	CHECK(n.tone == Tone::Info && n.verb == Verb::Notice && n.title == "No USB drive found" && n.detail == "Showing apps on the SD card");
+	// Wording rules: no security words, no HTTPS (Increment 17's grep, run here on the generated texts).
+	for (const Toast* t : {&a, &u, &d, &f, &n}) {
+		const std::string all = t->title + " " + t->detail;
+		for (const char* bad : {"secure", "security", "verif", "tamper", "safe", "https", "encrypt"}) CHECK(!has(all, bad));
+	}
+}
+
+void testSummaries() {
+	std::deque<Toast> r;
+	for (int i = 0; i < 3; i++) r.push_back(resultToast(JobKind::Install, false, "A", "", "sd", "a"));
+	Toast s = summarize(r);
+	CHECK(s.title == "3 apps installed" && s.detail == "see Downloads" && s.tone == Tone::Success && s.ok == 3);
+	r.push_back(resultToast(JobKind::Update, false, "B", "1", "sd", "b"));
+	CHECK(summarize(r).title == "4 apps finished");
+	std::deque<Toast> f;
+	for (int i = 0; i < 2; i++) f.push_back(resultToast(JobKind::Install, true, "A", "", "sd", "a"));
+	Toast sf = summarize(f);
+	CHECK(sf.title == "2 apps couldn't be installed" && sf.tone == Tone::Failure && sf.failed == 2);
+	f.push_back(resultToast(JobKind::Delete, true, "A", "", "sd", "a"));
+	CHECK(summarize(f).title == "3 apps didn't finish");
+	std::deque<Toast> m;
+	m.push_back(resultToast(JobKind::Install, false, "A", "", "sd", "a"));
+	m.push_back(resultToast(JobKind::Install, false, "A", "", "sd", "a"));
+	m.push_back(resultToast(JobKind::Install, true, "A", "", "sd", "a"));
+	Toast sm = summarize(m);
+	CHECK(sm.title == "2 finished, 1 failed" && sm.tone == Tone::Failure && sm.ok == 2 && sm.failed == 1);
+	// A summary merged into a bigger summary adds up.
+	std::deque<Toast> two{s, resultToast(JobKind::Install, false, "Z", "", "sd", "z")};
+	CHECK(summarize(two).title == "4 apps installed");
+	// A MIXED summary collapsed again stays mixed (it is not a Notice, so it merges), for the ok and the failure verbs.
+	CHECK(s.verb == Verb::Installed && summarize(r).verb == Verb::Mixed && sf.verb == Verb::Installed && sm.verb == Verb::Mixed);
+	const Toast mixedOk = summarize(r); // "4 apps finished"
+	std::deque<Toast> again{mixedOk, resultToast(JobKind::Install, false, "Z", "", "sd", "z"), resultToast(JobKind::Install, false, "Y", "", "sd", "y")};
+	Toast a2 = summarize(again);
+	CHECK(a2.title == "6 apps finished" && a2.verb == Verb::Mixed && a2.ok == 6);
+	std::deque<Toast> mixedFailIn = f; // "3 apps didn't finish"
+	const Toast mixedFail = summarize(mixedFailIn);
+	CHECK(mixedFail.verb == Verb::Mixed && mixedFail.failed == 3);
+	std::deque<Toast> again2{mixedFail, resultToast(JobKind::Install, true, "Z", "", "sd", "z")};
+	Toast f2 = summarize(again2);
+	CHECK(f2.title == "4 apps didn't finish" && f2.verb == Verb::Mixed && f2.failed == 4);
+	// Even a mixed summary of ONE verb's failures plus a same-verb result is not "couldn't be installed" any more.
+	std::deque<Toast> okFail{sm, resultToast(JobKind::Install, false, "Z", "", "sd", "z")};
+	Toast of = summarize(okFail);
+	CHECK(of.title == "3 finished, 1 failed" && of.verb == Verb::Mixed);
+	// ... and in the queue a mixed summary is merged like any result (never taken for a notice): 4 pending + the 5th collapses all.
+	Toasts q;
+	q.push(sm);
+	for (install::JobId i = 1; i <= 4; i++) q.addResult(i, JobKind::Install, false, "A", "", "sd", "a");
+	CHECK(q.pending() == 1);
+	untilShown(q);
+	CHECK(q.current().title == "6 finished, 1 failed" && q.current().verb == Verb::Mixed);
+}
+
+void testTimingAndOrder() {
+	Toasts t;
+	CHECK(t.idle() && !t.showing() && t.presence() == 0 && t.takeSound() == Sound::None);
+	CHECK(t.addResult(1, JobKind::Install, false, "A", "", "sd", "a"));
+	CHECK(t.pending() == 1 && !t.showing()); // waits for a burst first
+	float wait = untilShown(t);
+	CHECK(wait >= kSettleSec - 0.05f && wait <= kSettleSec + 0.05f);
+	CHECK(t.showing() && t.current().title == "A installed" && t.pending() == 0);
+	CHECK(t.takeSound() == Sound::Select && t.takeSound() == Sound::None); // one event per shown toast
+	CHECK(t.presence() < 0.2f);
+	run(t, kInSec + 0.05f);
+	CHECK(t.presence() == 1.0f);
+	run(t, kShowSec - kInSec - kOutSec - 0.3f);
+	CHECK(t.showing() && t.presence() == 1.0f);
+	run(t, 0.25f); // now sliding out
+	CHECK(t.showing() && t.presence() < 1.0f);
+	run(t, 0.3f);
+	CHECK(!t.showing() && t.idle() && t.shownCount() == 1);
+	// "about 4 s": from the first frame shown to gone
+	Toasts t2;
+	t2.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
+	untilShown(t2);
+	float on = 0;
+	while (t2.showing() && on < 10) { t2.update(kStep, false); on += kStep; }
+	CHECK(on >= kShowSec - 0.05f && on <= kShowSec + 0.1f);
+
+	// One at a time: two results queued apart show one after the other, the second after the first has left.
+	Toasts t3;
+	t3.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
+	t3.addResult(2, JobKind::Update, false, "B", "2", "sd", "b");
+	CHECK(t3.pending() == 2);
+	untilShown(t3);
+	CHECK(t3.showing() && t3.current().title == "A installed" && t3.pending() == 1);
+	run(t3, kShowSec - 0.5f);
+	CHECK(t3.current().title == "A installed"); // still the first
+	run(t3, 1.0f);
+	CHECK(t3.showing() && t3.current().title == "B updated" && t3.pending() == 0 && t3.shownCount() == 2);
+	CHECK(t3.takeSound() == Sound::Select); // owed once for the first one's start was never taken: only the latest is kept
+	// Failure sounds Error, a notice none.
+	Toasts t4;
+	t4.addResult(1, JobKind::Install, true, "A", "", "sd", "a");
+	untilShown(t4);
+	CHECK(t4.takeSound() == Sound::Error);
+	Toasts t5;
+	t5.push(noticeToast("No USB drive found", "Showing apps on the SD card"));
+	untilShown(t5);
+	CHECK(t5.showing() && t5.takeSound() == Sound::None);
+}
+
+void testCapAndCollapse() {
+	// Four results waiting are kept as four.
+	Toasts t;
+	for (install::JobId i = 1; i <= 4; i++) t.addResult(i, JobKind::Install, false, "App" + std::to_string(i), "", "sd", "a");
+	CHECK(t.pending() == 4);
+	// The fifth collapses all five into ONE summary (cap 4 pending).
+	t.addResult(5, JobKind::Install, false, "App5", "", "sd", "a");
+	CHECK(t.pending() == 1);
+	untilShown(t);
+	CHECK(t.current().title == "5 apps installed" && t.current().detail == "see Downloads");
+	CHECK(t.takeSound() == Sound::Select); // one sound for the whole burst
+	run(t, 10);
+	CHECK(t.idle() && t.shownCount() == 1);
+	// Five quick results (devjobs=5) while one is already showing: the four after it wait; the next collapses them.
+	Toasts u;
+	u.addResult(1, JobKind::Install, false, "First", "", "sd", "f");
+	untilShown(u);
+	for (install::JobId i = 2; i <= 6; i++) u.addResult(i, JobKind::Install, false, "X", "", "sd", "x");
+	CHECK(u.current().title == "First installed" && u.pending() == 1); // the showing toast is never swallowed
+	run(u, kShowSec + 0.2f);
+	CHECK(u.current().title == "5 apps installed");
+	// Mixed pending: the fifth waiting toast (a notice and four results) collapses the results only; the notice stays its own toast.
+	Toasts m;
+	m.push(noticeToast("N", "d"));
+	for (install::JobId i = 1; i <= 4; i++) m.addResult(i, JobKind::Install, i == 2, "A", "", "sd", "a");
+	CHECK(m.pending() == 2); // the notice and one summary
+	untilShown(m);
+	CHECK(m.current().verb == Verb::Notice);
+	run(m, kShowSec + 0.2f);
+	CHECK(m.current().title == "3 finished, 1 failed" && m.current().tone == Tone::Failure);
+	// A summary collapses again with later results: never more than 4 waiting, nothing is lost from the count.
+	Toasts r;
+	for (install::JobId i = 1; i <= 12; i++) r.addResult(i, JobKind::Install, false, "A", "", "sd", "a");
+	CHECK(r.pending() <= kMaxPending);
+	untilShown(r);
+	CHECK(r.current().ok + (int)r.pending() >= 1 && has(r.current().title, "apps installed"));
+}
+
+void testPause() {
+	Toasts t;
+	t.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
+	run(t, 3.0f, true); // a dialog is open: nothing starts
+	CHECK(!t.showing() && t.pending() == 1 && t.takeSound() == Sound::None);
+	run(t, 0.1f, false);
+	CHECK(!t.showing()); // the settle time counts only the unpaused frames
+	untilShown(t);
+	CHECK(t.showing());
+	run(t, 1.0f); // fully in
+	const float at = t.shownSec();
+	CHECK(t.presence() == 1.0f);
+	run(t, 10.0f, true); // a dialog opens over a showing toast: its clock stops, it stays exactly as it was
+	CHECK(t.showing() && t.shownSec() == at && t.presence() == 1.0f && t.current().title == "A installed");
+	run(t, kShowSec, false);
+	CHECK(!t.showing());
+	// A job finishing under a dialog shows its toast only after the dialog closes.
+	Toasts d;
+	for (int i = 0; i < 100; i++) d.update(kStep, true);
+	d.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
+	for (int i = 0; i < 600; i++) d.update(kStep, true);
+	CHECK(!d.showing());
+	untilShown(d);
+	CHECK(d.showing());
+}
+
+void testSoundAcrossGap() {
+	// Exactly one sound per toast, however many frames and gaps pass, even when nobody takes it until later.
+	Toasts t;
+	t.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
+	t.addResult(2, JobKind::Install, true, "B", "", "sd", "b");
+	int select = 0, error = 0;
+	auto tally = [&] {
+		switch (t.takeSound()) {
+		case Sound::Select: select++; break;
+		case Sound::Error: error++; break;
+		case Sound::None: break;
+		}
+	};
+	for (float x = 0; x < 15; x += kStep) { t.update(kStep, false); tally(); }
+	CHECK(t.idle() && t.shownCount() == 2 && select == 1 && error == 1);
+	// With the toast ending and the next starting inside the same Gap boundary, each start still owes exactly one.
+	Toasts u;
+	u.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
+	untilShown(u);
+	CHECK(u.takeSound() == Sound::Select);
+	u.push(noticeToast("N", "d"));
+	run(u, kShowSec + kGapSec + 0.05f);
+	CHECK(u.showing() && u.current().verb == Verb::Notice && u.takeSound() == Sound::None);
+}
+
+void testPresenceEdges() {
+	Toasts t;
+	t.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
+	untilShown(t);
+	CHECK(t.showing() && t.presence() < 0.1f); // just started: ~0, never negative
+	run(t, kInSec + 0.02f);
+	CHECK(t.presence() == 1.0f);
+	run(t, 1.0f);
+	CHECK(t.presence() == 1.0f); // mid
+	run(t, kShowSec - 1.0f - kInSec - 0.04f - 0.02f);
+	CHECK(t.showing() && t.presence() >= 0.0f && t.presence() < 0.2f); // the very end of the slide out
+	run(t, 0.1f);
+	CHECK(!t.showing() && t.presence() == 0.0f); // gone: 0
+	Toasts idle;
+	CHECK(idle.presence() == 0.0f);
+}
+
+void testDedupe() {
+	Toasts t;
+	CHECK(t.addResult(7, JobKind::Install, false, "A", "", "sd", "a"));
+	CHECK(!t.addResult(7, JobKind::Install, false, "A", "", "sd", "a")); // the same job seen again in the next snapshot
+	CHECK(t.pending() == 1);
+	run(t, 10);
+	CHECK(!t.addResult(7, JobKind::Install, false, "A", "", "sd", "a")); // even after its toast has gone
+	CHECK(t.addResult(8, JobKind::Install, true, "A", "", "sd", "a")); // a Try again is a new job, so a new toast
+	// Cancellations: Jobs never put them in the history, so App never calls addResult for them. Nothing queued, no sound.
+	Toasts c;
+	run(c, 5);
+	CHECK(c.idle() && c.shownCount() == 0 && c.takeSound() == Sound::None);
+	// clear() empties the queue and the screen.
+	t.clear();
+	CHECK(t.idle() && !t.showing());
+	// Notices are not merged and not held to the cap of 4, only to a safety cap.
+	Toasts n;
+	for (int i = 0; i < 12; i++) n.push(noticeToast("N", "d"));
+	CHECK(n.pending() == 2 * kMaxPending);
+	// Even with four results waiting, a notice is kept.
+	Toasts k;
+	for (install::JobId i = 1; i <= 4; i++) k.addResult(i, JobKind::Install, false, "A", "", "sd", "a");
+	k.push(noticeToast("N", "d"));
+	CHECK(k.pending() == 5);
+	// A burst: results trickling in every 0.2 s keep the settle wait going, so five of them become ONE toast (devjobs=5).
+	Toasts b;
+	for (install::JobId i = 1; i <= 5; i++) { b.addResult(i, JobKind::Install, false, "A", "", "sd", "a"); run(b, 0.2f); }
+	CHECK(!b.showing());
+	untilShown(b);
+	CHECK(b.current().title == "5 apps installed" && b.pending() == 0);
+	// ... but a slow stream does not postpone the first toast for ever.
+	Toasts sl;
+	float waitSec = 0;
+	for (install::JobId i = 1; i <= 40 && !sl.showing(); i++) { sl.addResult(i, JobKind::Install, false, "A", "", "sd", "a"); run(sl, 0.2f); waitSec += 0.2f; }
+	CHECK(sl.showing() && waitSec <= kSettleMaxSec + 0.3f);
+}
+} // namespace
+
+int main() {
+	testWording();
+	testSummaries();
+	testTimingAndOrder();
+	testCapAndCollapse();
+	testPause();
+	testSoundAcrossGap();
+	testPresenceEdges();
+	testDedupe();
+	return checkReport("toasts_test");
+}

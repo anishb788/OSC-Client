@@ -12,6 +12,7 @@ public:
 	explicit HomeScreen(std::optional<RefreshNotice> notice) : notice_(std::move(notice)) {}
 
 	void draw(App& app, Ui& ui) override {
+		app.homeShown(); // the apps-device fallback notice toast, once per session
 		// A failed Refresh lands here: the dialog can't be shown before the reset (the swap drops dialogs), so
 		// Home shows it once the fade-in has finished. It waits one more input-enabled frame: on the first one the
 		// modal depth was still 0, so a press in that same frame could otherwise reach Home under the new dialog.

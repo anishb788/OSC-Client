@@ -59,6 +59,10 @@ inline constexpr Gloss glossDisabled{{241, 244, 247}, {233, 238, 242}, {223, 229
 inline constexpr Gloss glossProgress{{176, 232, 251}, {96, 206, 243}, {52, 190, 237}, {40, 160, 205}, 150, 10,
                                      {20, 50, 70}, {0, 0, 0, 0}, white, 0.1f, false};
 
+// The failure toast's badge (M3 Increment 9a): the warn orange in the same glossy shape, a glossy rounded square, never a circle.
+inline constexpr Gloss glossWarning{{252, 196, 120}, {240, 146, 32}, {206, 110, 10}, {190, 100, 10}, 140, 10,
+                                    white, {80, 40, 0, 89}, white, 0.18f, true};
+
 inline constexpr int topBarH = 56;
 inline constexpr int bottomBarH = 64;
 inline constexpr int margin = 24;

@@ -9,7 +9,7 @@
 //      (mock, offline, refresh) are on unless the value is "0", "false", "no" or "off"; fail, topbar, mockdelay
 //      and ratelimit take the values described next to their fields.
 //   2. <dataDir>/devstart (Wii, written by `./dev`; env vars don't reach Dolphin): one key=value
-//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, ratelimit, cachettl, api, icons, autorefresh, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, devjobs, devjobms, devjobfail, devjobcommit, devjobslug, devjobfailkind, install, badmd5. A line without '=' is a bare screen name
+//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, ratelimit, cachettl, api, icons, autorefresh, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, devjobs, devjobms, devjobfail, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5. A line without '=' is a bare screen name
 //      (the old one-line format).
 struct DevOptions {
 	std::string screen; // "" = normal start; "detail:<slug>" opens that app's Detail screen (plain "detail" opens the featured app)
@@ -123,6 +123,11 @@ struct DevOptions {
 	// journal-blocker texts), interrupted, commit (the Installer's texts); anything else = "Dev job failed on purpose.". For seeing the
 	// long failure reasons in Detail without damaging a card.
 	std::string devJobFailKind;
+	// devtoast=<list> (env OPENSHOP_DEVTOAST; Increment 9a): when the first catalog is in, push these toasts with no job behind them:
+	// comma-separated installed | updated | deleted | failed | notice | summary<N> | summaryfail<N> | mixed | longname, each of the first five with an
+	// optional ":Name" (underscores read as spaces). They are shown one at a time, as the previous one goes.
+	// Delete jobs do not exist before Increment 12, so this is how the "deleted" toast is seen.
+	std::string devToast;
 
 	// install=<slug> (env OPENSHOP_DEV_INSTALL; M3 Increment 8): once the first catalog is installed, queue an Install job for that app
 	// exactly as the UI will (a JobSpec copied from the catalog entry, target = the apps device's root; use appsdevice=usb to target

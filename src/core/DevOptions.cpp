@@ -92,6 +92,7 @@ void DevOptions::parseFile(const std::string& text, DevOptions& o) {
 		else if (key == "devjobcommit") o.devJobCommit = truthy(val);
 		else if (key == "devjobslug") o.devJobSlug = val;
 		else if (key == "devjobfailkind") o.devJobFailKind = val;
+		else if (key == "devtoast") o.devToast = val;
 		else if (key == "install") o.installSlug = val;
 		else if (key == "badmd5") o.testBadMd5 = truthy(val);
 	}
@@ -131,6 +132,7 @@ DevOptions DevOptions::load(const std::string& dataDir) {
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBCOMMIT"); v && *v) o.devJobCommit = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBSLUG"); v && *v) o.devJobSlug = trim(v);
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBFAILKIND"); v && *v) o.devJobFailKind = trim(v);
+	if (const char* v = std::getenv("OPENSHOP_DEVTOAST"); v && *v) o.devToast = trim(v);
 	if (const char* v = std::getenv("OPENSHOP_DEV_INSTALL"); v && *v) o.installSlug = trim(v);
 	if (const char* v = std::getenv("OPENSHOP_TEST_BAD_MD5"); v && *v) o.testBadMd5 = truthy(v);
 	return o;
@@ -157,6 +159,7 @@ std::string DevOptions::describe() const {
 	                          (devJobSlug.empty() ? "" : " devjobslug=" + devJobSlug) +
 	                          (devJobFailKind.empty() ? "" : " devjobfailkind=" + devJobFailKind)
 	                    : std::string()) +
+	       (devToast.empty() ? std::string() : " devtoast=" + devToast) +
 	       (installSlug.empty() ? std::string() : " install=" + installSlug) + (testBadMd5 ? " badmd5=1" : "") +
 	       (nettest.empty() && nettestBg.empty() ? std::string() : " nettest=" + nettest + " nettestbg=" + nettestBg + " nettestquit=" + (nettestQuit ? "1" : "0"));
 }
@@ -193,6 +196,7 @@ std::string DevOptions::active() const {
 	if (devJobs > 0 && !devJobSlug.empty()) add("devjobslug=" + devJobSlug);
 	if (!installSlug.empty()) add("install=" + installSlug);
 	if (devJobs > 0 && !devJobFailKind.empty()) add("devjobfailkind=" + devJobFailKind);
+	if (!devToast.empty()) add("devtoast=" + devToast);
 	if (testBadMd5) add("badmd5=1"); // it also applies to Detail's Download and Try again, so it counts without install=
 	if (!nettest.empty() || !nettestBg.empty() || nettestQuit) add("nettest=" + nettest + " nettestbg=" + nettestBg);
 	return out;

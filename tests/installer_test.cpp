@@ -73,6 +73,7 @@ struct Outcome {
 	JobState state = JobState::Queued;
 	std::string error;
 	bool cardMaybeChanged = false;
+	std::string dir; // JobView::dir
 	bool found = false;
 };
 
@@ -205,6 +206,7 @@ struct Rig {
 				o.state = v.state;
 				o.error = v.error;
 				o.cardMaybeChanged = v.cardMaybeChanged;
+				o.dir = v.dir;
 				o.found = true;
 			}
 		return o;
@@ -595,6 +597,7 @@ static void testFullInstall() {
 	const std::string zb = buildZipBytes(scratch, kApp);
 	const Outcome o = rig.run(fullSpec(rig, srv, zb));
 	CHECK(o.found && o.state == JobState::Done && o.error.empty());
+	CHECK(o.dir == "fullapp"); // the job reports the folder it installed (the toast names it)
 	const std::string app = rig.root + "/apps/fullapp";
 	CHECK(fileText(app + "/boot.dol") == patternBody(150000));
 	CHECK(fileText(app + "/data/a.bin") == patternBody(70000));
@@ -613,12 +616,29 @@ static void testFullInstall() {
 	CHECK(spit(app + "/save.dat", "my save"));
 	CHECK(spit(app + "/boot.dol", "stale"));
 	const Outcome o2 = rig.run(fullSpec(rig, srv, zb));
-	CHECK(o2.state == JobState::Done);
+	CHECK(o2.state == JobState::Done && o2.dir == "fullapp");
 	CHECK(fileText(app + "/save.dat") == "my save" && fileText(app + "/boot.dol") == patternBody(150000));
 	const ManifestLoad m2 = loadManifest(rig.root, "fullapp", "sd");
 	CHECK(m2.status == LoadStatus::Ok && m2.manifest.dirs.size() == 1 && m2.manifest.dirs[0].files.size() == 3);
 	CHECK(m2.manifest.dirs[0].created); // the old value is kept on update
 	CHECK(!rig.anyStaging() && !rig.journal());
+}
+
+// The reported folder is the archive's, not the slug: an app "fullapp" whose archive ships apps/Odd Name/ reports "Odd Name"; a failed
+// job reports none.
+static void testReportedDir() {
+	LoopbackServer srv;
+	Temp scratch;
+	Rig rig(true, true, 20, true);
+	const std::string zb = buildZipBytes(scratch, {zdir("apps/"), zdir("apps/OddName/"), zfile("apps/OddName/boot.dol", patternBody(2000))});
+	const Outcome o = rig.run(fullSpec(rig, srv, zb));
+	CHECK(o.found && o.state == JobState::Done && o.dir == "OddName");
+	const ManifestLoad ml = loadManifest(rig.root, "fullapp", "sd");
+	CHECK(ml.status == LoadStatus::Ok && ml.manifest.dirs.size() == 1 && ml.manifest.dirs[0].path == "apps/OddName");
+	JobSpec bad = fullSpec(rig, srv, zb);
+	bad.md5[0] = bad.md5[0] == '0' ? '1' : '0';
+	const Outcome f = rig.run(bad);
+	CHECK(f.found && f.state == JobState::Failed && f.dir.empty());
 }
 
 // A hand-made apps/<slug>/ without a manifest, holding a save file: unpacked over, no question (user decision 2026-11-25).
@@ -631,7 +651,7 @@ static void testOwnFolderWithoutManifest() {
 	CHECK(spit(rig.root + "/apps/FullApp/save.dat", "keep me"));
 	CHECK(spit(rig.root + "/apps/FullApp/boot.dol", "old"));
 	const Outcome o = rig.run(fullSpec(rig, srv, zb));
-	CHECK(o.state == JobState::Done);
+	CHECK(o.state == JobState::Done && o.dir == "FullApp"); // the real on-disk casing
 	CHECK(fileText(rig.root + "/apps/FullApp/save.dat") == "keep me" && fileText(rig.root + "/apps/FullApp/boot.dol") == patternBody(150000));
 	const ManifestLoad ml = loadManifest(rig.root, "fullapp", "sd");
 	CHECK(ml.status == LoadStatus::Ok && ml.manifest.dirs.size() == 1 && ml.manifest.dirs[0].path == "apps/FullApp");
@@ -1052,6 +1072,7 @@ int main() {
 	testCancelDuringRetryDelay();
 	testFullInstall();
 	testOwnFolderWithoutManifest();
+	testReportedDir();
 	testRefusals();
 	testSpaceAfterDownload();
 	testEnospcMidExtract();

@@ -41,6 +41,7 @@
 #     --devjobcommit                              the second half of each dev job counts as the commit phase (cannot be cancelled; quitting waits for it)
 #     --devjobfailkind <kind>                     with --devjobfail: the failing dev job shows one of the real long failure texts: restart | unreadable (the two journal texts), interrupted, commit
 #     --devjobslug <slug>                         with --devjobs: the LAST dev job belongs to that app and acts out an install (Downloading, Checking, Installing, Finishing; --devjobms is its whole length, --devjobfail makes it fail), so the app's Detail screen shows every state with no network, e.g. --screen detail:Eject_DVD --devjobs 3 --devjobslug Eject_DVD --devjobms 8000 shows "Queued - 3rd in line" and then the progress capsule
+#     --devtoast <list>                           dev-only (M3 Increment 9a): when the first catalog is in, show these toasts with no job behind them: comma-separated installed | updated | deleted | failed | notice | summary<N> (a collapsed "N apps installed") | summaryfail<N> | mixed ("3 finished, 1 failed") | longname; installed..notice take an optional :Name (underscores read as spaces). They show ONE AT A TIME (about 4.4 s each), e.g. every kind in order: --devtoast installed,updated,deleted,failed,notice,summary5,summaryfail3,mixed,longname
 #     --install <slug>                            dev-only (M3 Increments 8 and 8a): once the first catalog is in, queue an Install job for that app exactly as the Download button will (target = the "Show apps on" device; add --appsdevice usb for USB). Downloads <slug>'s archive over plain http into staging, checks its size and MD5, validates and unpacks it, and commits it into <device>/apps/<dir> with a manifest in apps/OpenShop/installed/<slug>.json (logs "installed"). Run it again on an installed app and it is an update (files the archive ships are replaced, everything else in the folder is kept). An archive that writes to a top-level folder the shop did not list fails with a message until the confirmation dialog exists (Increment 10). Works in Dolphin (devstart) and on PC. Good small test apps: TinyLoad (22 KB), Eject_DVD (77 KB), SensorMii (72 KB); with a declared extra folder: gxgeo, wii7800; a few hundred files: see the Increment 8a notes
 #     --badmd5                                    with --install, and for every job Detail's Download / Try again button queues: the job expects a wrong MD5, so it must fail with "The download was damaged. Please try again." and leave nothing behind
 #     --nettest <script>                          dev-only network self-test: GET URLs through the worker and log the results
@@ -275,6 +276,7 @@ devstart_text() {
 	(( OPT_DEVJOBCOMMIT )) && echo "devjobcommit=1"
 	[[ -n "$OPT_DEVJOBSLUG" ]] && echo "devjobslug=$OPT_DEVJOBSLUG"
 	[[ -n "$OPT_DEVJOBFAILKIND" ]] && echo "devjobfailkind=$OPT_DEVJOBFAILKIND"
+	[[ -n "$OPT_DEVTOAST" ]] && echo "devtoast=$OPT_DEVTOAST"
 	[[ -n "$OPT_INSTALL" ]] && echo "install=$OPT_INSTALL"
 	(( OPT_BADMD5 )) && echo "badmd5=1"
 	return 0
@@ -360,7 +362,7 @@ launch_pc() {
 		OPENSHOP_MOCKDELAY="$OPT_MOCKDELAY" OPENSHOP_RATELIMIT="$OPT_RATELIMIT" OPENSHOP_CACHETTL="$OPT_CACHETTL" OPENSHOP_API="$OPT_API" OPENSHOP_ICONS="$OPT_ICONS" OPENSHOP_AUTOREFRESH="$OPT_AUTOREFRESH" OPENSHOP_PERF="$OPT_PERF" OPENSHOP_HEAPPROBE="$OPT_HEAPPROBE" OPENSHOP_STACKPROBE="$OPT_STACKPROBE" \
 		OPENSHOP_COMMITPROBE="$OPT_COMMITPROBE" OPENSHOP_COMMITPROBE_FILES="$OPT_COMMITPROBE_FILES" OPENSHOP_COMMITPROBE_STACK="$OPT_COMMITPROBE_STACK" OPENSHOP_CLAIMPROBE="$OPT_CLAIMPROBE" \
 		OPENSHOP_NETTEST="$OPT_NETTEST" OPENSHOP_NETTESTBG="$OPT_NETTESTBG" OPENSHOP_NETTESTQUIT="$OPT_NETTESTQUIT" \
-		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" ./build-pc/openshop &
+		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" ./build-pc/openshop &
 	echo $! > build-pc/.pid
 }
 
@@ -429,7 +431,7 @@ headers() {
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 
 cmd="${1:-}"; shift || true
-START_SCREEN=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_MOCKDELAY=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0
+START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_MOCKDELAY=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--screen)
@@ -462,6 +464,10 @@ while [[ $# -gt 0 ]]; do
 		--devjobslug)
 			OPT_DEVJOBSLUG="${2:-}"
 			[[ "$OPT_DEVJOBSLUG" =~ ^[A-Za-z0-9._-]{1,64}$ && "$OPT_DEVJOBSLUG" != .* && "$OPT_DEVJOBSLUG" != *. ]] || { err "--devjobslug: needs an app slug (letters, digits, . _ -)"; exit 1; }
+			shift 2 ;;
+		--devtoast)
+			OPT_DEVTOAST="${2:-}"
+			[[ "$OPT_DEVTOAST" =~ ^[A-Za-z0-9_.:,-]{1,300}$ ]] || { err "--devtoast: a comma-separated list of installed, updated, deleted, failed, notice, summary<N>, summaryfail<N>, mixed, longname (installed..notice may end in :Name)"; exit 1; }
 			shift 2 ;;
 		--devjobfailkind)
 			OPT_DEVJOBFAILKIND="${2:-}"

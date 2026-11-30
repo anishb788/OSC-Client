@@ -1,6 +1,7 @@
 #include "App.h"
 #include "core/DebugLog.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <ctime>
 #include <set>
@@ -261,6 +262,7 @@ bool App::installCatalog(Catalog&& c, uint32_t token, bool fetchedFromNetwork) {
 	LOG("installCatalog accepted, generation %u: %d apps%s", loads.generation(), (int)catalog_.apps.size(),
 	    fetchedFromNetwork ? "" : " (not a network fetch)");
 	devInstallTick();
+	devToastTick();
 	return true;
 }
 
@@ -282,6 +284,89 @@ void App::devInstallTick() {
 	LOG("Dev install: queueing %s%s", slug.c_str(), opts.testBadMd5 ? " with a wrong expected MD5 (badmd5=1)" : "");
 	std::string why;
 	if (!queueInstall(*app, &why, opts.testBadMd5)) LOG("Dev install: %s was refused: %s", slug.c_str(), why.c_str());
+}
+
+// Dev trigger (devtoast= / --devtoast): when the first catalog is in, the listed toasts are fed to the model ONE AT A TIME (each when
+// the previous one is gone, so a long list is not collapsed into a summary): installed, updated, deleted, failed, notice; each may
+// carry a name after a colon ("installed:Some_Long_Name", underscores read as spaces); summary<N> = a collapsed "N apps installed"
+// summary, summaryfail<N> = "N apps couldn't be installed", mixed = "3 finished, 1 failed", longname = an install with a very long name.
+// No job runs. Delete jobs only exist from Increment 12, so this is how the "deleted" toast is seen until then.
+void App::devToastTick() {
+	if (devToastDone_ || opts.devToast.empty()) return;
+	devToastDone_ = true;
+	size_t pos = 0;
+	while (pos <= opts.devToast.size()) {
+		size_t comma = opts.devToast.find(',', pos);
+		if (comma == std::string::npos) comma = opts.devToast.size();
+		if (comma > pos) devToastItems_.push_back(opts.devToast.substr(pos, comma - pos));
+		pos = comma + 1;
+	}
+	LOG("Dev toast: %zu toast(s) queued: '%s'", devToastItems_.size(), opts.devToast.c_str());
+}
+
+void App::devToastFeed() {
+	if (devToastItems_.empty() || !toasts_.idle()) return;
+	const std::string item = devToastItems_.front();
+	devToastItems_.pop_front();
+	std::string kind = item, name;
+	if (size_t c = item.find(':'); c != std::string::npos) { kind = item.substr(0, c); name = item.substr(c + 1); }
+	for (char& ch : name) if (ch == '_') ch = ' ';
+	std::string slug;
+	for (char ch : name) if (ch != ' ') slug += (char)std::tolower((unsigned char)ch);
+	const std::string dev = install::deviceId(appsDevice());
+	using install::JobKind;
+	auto result = [&](JobKind k, bool failed, const char* nm, const char* ver, const char* dir) {
+		return toasts::resultToast(k, failed, name.empty() ? nm : name, ver, dev, slug.empty() ? dir : slug, slug.empty() ? dir : slug);
+	};
+	auto summary = [&](int n, bool failed) {
+		std::deque<toasts::Toast> d;
+		for (int i = 0; i < n; i++) d.push_back(toasts::resultToast(JobKind::Install, failed, "App", "", dev, "app", "app"));
+		return toasts::summarize(d);
+	};
+	if (kind == "notice") toasts_.push(toasts::noticeToast(name.empty() ? "No USB drive found" : name, "Showing apps on the SD card"));
+	else if (kind == "installed") toasts_.push(result(JobKind::Install, false, "Snes9x GX", "", "snes9xgx"));
+	else if (kind == "updated") toasts_.push(result(JobKind::Update, false, "CavEX", "0.3.0", "cavex"));
+	else if (kind == "deleted") toasts_.push(result(JobKind::Delete, false, "WiiMC", "", "wiimc"));
+	else if (kind == "failed") toasts_.push(result(JobKind::Install, true, "Flapwii Bird", "", "flapwiibird"));
+	else if (kind == "longname")
+		toasts_.push(toasts::resultToast(JobKind::Install, false, "The Extraordinarily Long Homebrew Application Name That Cannot Possibly Fit In A Toast", "", dev, "long", "long"));
+	else if (kind == "mixed") {
+		std::deque<toasts::Toast> d;
+		for (int i = 0; i < 3; i++) d.push_back(toasts::resultToast(JobKind::Install, false, "App", "", dev, "app", "app"));
+		d.push_back(toasts::resultToast(JobKind::Install, true, "App", "", dev, "app", "app"));
+		toasts_.push(toasts::summarize(d));
+	} else if (kind.rfind("summaryfail", 0) == 0 || kind.rfind("summary", 0) == 0) {
+		const bool f = kind.rfind("summaryfail", 0) == 0;
+		const std::string num = kind.substr(f ? 11 : 7);
+		const int n = num.empty() ? 5 : std::clamp(std::atoi(num.c_str()), 2, 99);
+		toasts_.push(summary(n, f));
+	} else LOG("Dev toast: unknown kind '%s' (installed, updated, deleted, failed, notice, summary<N>, summaryfail<N>, mixed, longname)", kind.c_str());
+}
+
+// Once per frame, after Jobs::update(): the snapshot's history is newest first; announce the results this session has not announced yet,
+// oldest first. Only Done and Failed user jobs are in the history (a cancelled job leaves none, an internal one never), so a
+// cancellation makes no toast and no sound. Reads the snapshot only: no cell, no lock.
+void App::pollJobToasts() {
+	const install::JobSnapshot& snap = jobs_.snapshot();
+	for (auto it = snap.history.rbegin(); it != snap.history.rend(); ++it) {
+		const install::JobView& v = *it;
+		if (v.internal || (v.state != install::JobState::Done && v.state != install::JobState::Failed)) continue;
+		const std::string dev = v.device.empty() ? std::string(install::deviceId(appsDevice())) : v.device;
+		if (toasts_.addResult(v.id, v.kind, v.state == install::JobState::Failed, v.name, v.version, dev, v.slug, v.dir))
+			LOG("Toast: job %u (%s) %s", (unsigned)v.id, v.slug.c_str(), v.state == install::JobState::Failed ? "failed" : "finished");
+	}
+}
+
+// The apps-device fallback notice (Increment 2b's fallback, user decision 2026-11-25): one info toast on the first Home frame, never
+// repeated in the session, no sound.
+void App::homeShown() {
+	if (fallbackToastDone_) return;
+	fallbackToastDone_ = true;
+	switch (appsDeviceFallback()) {
+	case install::Fallback::UsbMissing: toasts_.push(toasts::noticeToast("No USB drive found", "Showing apps on the SD card")); break;
+	case install::Fallback::NoSd: toasts_.push(toasts::noticeToast("No SD card found", "Showing apps on the USB drive")); break;
+	case install::Fallback::None: break;
+	}
 }
 
 bool App::queueInstall(const AppEntry& app, std::string* why, bool devBadMd5) { return queueInstallImpl(app, 0, why, devBadMd5); }
@@ -455,6 +540,8 @@ void App::run() {
 		if (in.quit) break;
 		worker_.drainResults();
 		jobs_.update(); // applies what the install worker reported, starts the next job, rebuilds the snapshot
+		pollJobToasts();
+		devToastFeed();
 		if (opts.autoRefreshMs >= 0) autoRefreshTick();
 #ifdef OPENSHOP_DEBUGTOOLS
 		debuglog::pump();
@@ -501,7 +588,17 @@ void App::run() {
 		Uint64 drawStart = SDL_GetPerformanceCounter();
 		gfx.beginFrame();
 		gfx.background();
-		stack.back()->draw(*this, ui);
+		stack.back()->draw(*this, ui); // input is handled while the screen draws, so a dialog it opens exists from here on
+		// Toasts: after the screen, UNDER the dialog (its dim covers the toast) and under the white screen fade (the toast washes out with
+		// the page it belongs to, rather than floating over a blank white frame). The timers stand still while a dialog is open, read
+		// AFTER this frame's input, so a toast cannot start in the very frame a dialog opens.
+		toasts_.update(dt, dialog.has_value());
+		switch (toasts_.takeSound()) { // one sound per toast that starts showing; none for a notice
+		case toasts::Sound::Select: audio::play(audio::Sfx::Select); break;
+		case toasts::Sound::Error: audio::play(audio::Sfx::Error); break;
+		case toasts::Sound::None: break;
+		}
+		if (toasts_.showing()) drawToast(ui, toasts_.current(), toasts_.presence()); // no item, no layer: never takes focus or input
 		if (dialog) drawDialog();
 		if (fade > 0) gfx.fillRect({0, 0, (float)gfx.width(), (float)gfx.height()}, theme::white.withAlpha(fade));
 		if (in.pointerValid) gfx.cursor(in.px, in.py);

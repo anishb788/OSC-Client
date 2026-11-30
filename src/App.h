@@ -1,4 +1,5 @@
 #pragma once
+#include <deque>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -18,6 +19,7 @@
 #include "install/Jobs.h"
 #include "net/NetSelfTest.h"
 #include "net/Worker.h"
+#include "ui/Toasts.h"
 #include "ui/Ui.h"
 #include "ui/Widgets.h"
 
@@ -146,6 +148,11 @@ public:
 	// re-resolved from `app` (the caller looked the slug up in the catalog again). If `failedId` is no longer a Failed history entry
 	// (Clear finished) it simply queues a new job.
 	bool retryInstall(install::JobId failedId, const AppEntry& app, std::string* why = nullptr, bool devBadMd5 = false);
+	// Toasts (Increment 9a): App-owned, fed from the Jobs snapshot once per frame, drawn after the screen, under the dialog and the white fade. They
+	// outlive screens and Refresh. Main thread only.
+	toasts::Toasts& toasts() { return toasts_; }
+	// HomeScreen calls this on every frame it draws; the first one raises the apps-device fallback notice (once per session).
+	void homeShown();
 	void quit() { quitRequested = true; }
 	// A dialog opened while the LoadingScreen is on top (App's HOME menu) must never capture `AppEntry` pointers or
 	// references: the catalog may be replaced underneath it, and the handover to Home waits for the dialog.
@@ -183,6 +190,13 @@ private:
 	std::unique_ptr<install::Installer> installer_;
 	bool devInstallDone_ = false; // the install=<slug> dev trigger fires once per launch
 	void devInstallTick();
+	void devToastTick(); // devtoast=<list>: queues the listed toasts once, when the first catalog is in
+	void devToastFeed(); // and feeds them to the model one at a time
+	std::deque<std::string> devToastItems_;
+	void pollJobToasts(); // one toast per Done / Failed user job the snapshot's history shows for the first time
+	toasts::Toasts toasts_;
+	bool fallbackToastDone_ = false;
+	bool devToastDone_ = false;
 	bool queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::string* why, bool devBadMd5);
 	// Declared after the worker: its jobs only hold shared state, but it is destroyed (textures freed) first anyway.
 	std::unique_ptr<IconCache> icons_;

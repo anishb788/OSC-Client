@@ -133,6 +133,7 @@ struct JobEntry {
 	JobSpec spec;
 	JobState state = JobState::Queued;
 	std::string error; // Failed: UI-ready text
+	std::string dir; // Done: the installed app folder (TaskOutcome::dir)
 	bool cardMaybeChanged = false; // Failed: the card may not be settled (TaskOutcome::cardMaybeChanged)
 	std::shared_ptr<ProgressCell> cell;
 	bool running = false; // handed to the worker and not finished yet (a cancelled running job stays here until the worker is done)
@@ -153,7 +154,7 @@ public:
 	void syncRunning();
 	// The worker finished `id` with `outcome` (Done, Failed or Cancelled). A job that was cancelled meanwhile stays Cancelled whatever
 	// the worker says. User jobs that end Done or Failed go to the history; every finished job leaves the line. False for an unknown id.
-	bool finish(JobId id, JobState outcome, const std::string& error, bool cardMaybeChanged = false);
+	bool finish(JobId id, JobState outcome, const std::string& error, bool cardMaybeChanged = false, const std::string& dir = {});
 
 	// Queued: removed, no history entry, true. Running and not committing: flagged (the worker notices within a chunk), state
 	// Cancelled now, the entry stays until finish() (so the next job waits for it), true. Running in commit, already cancelled,

@@ -7,6 +7,7 @@
 #include "gfx/Gfx.h"
 #include "gfx/Theme.h"
 #include "ui/TopBarLayout.h"
+#include "ui/Toasts.h"
 #include "ui/Ui.h"
 
 struct AppEntry;
@@ -38,6 +39,11 @@ bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& s
 // segment sweeps to and fro (the app is working but there is no measure). Takes focus and activates like any pill; the caller decides
 // what activation does.
 bool progressCapsule(Ui& ui, Id id, Rect r, std::string_view label, float fraction, std::string_view chip = {}, int fontSize = 16);
+// A toast (M3 Increment 9a), `presence` 0..1 from toasts::Toasts::presence(): slides up from just under its place and fades in, and back.
+// A 48 px card capsule centred 14 px above the bottom bar: a glossy rounded-square badge (a tick on the accent blue for success, a
+// warning mark on orange for a failure, an "i" for a notice), a bold title and a muted detail line. It registers NO ui.item and
+// pushes no layer, so it never takes focus and never blocks a click: call it after the screen, the dialog and the fade, before the cursor.
+void drawToast(Ui& ui, const toasts::Toast& t, float presence);
 // Paging / scrolling arrow: a capsule filling `r` (radius = the shorter side / 2) with the chevron centred in it.
 // iconFontSize sizes the chevron (about 1.15x). Use rects of at least 36 px on the short side for a pointer target.
 bool arrowButton(Ui& ui, Id id, Rect r, Icon dir, int iconFontSize = 18);

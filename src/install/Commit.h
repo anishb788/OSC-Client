@@ -114,6 +114,7 @@ struct CommitResult {
 		std::string from, to; // e.g. "apps/Foo/data" -> "apps/Foo/data.old"
 	};
 	std::vector<Kept> kept;
+	std::string dir; // ok: the first app folder the manifest records, its last segment in the real on-disk casing (the toast names it)
 };
 CommitResult commit(const CommitInput& in);
 

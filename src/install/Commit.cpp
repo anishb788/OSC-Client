@@ -675,6 +675,11 @@ CommitResult commit(const CommitInput& in) {
 	// ---- finish -----------------------------------------------------------------------------------------------------
 	r.ok = true;
 	r.kept = std::move(kept);
+	if (!finalM.dirs.empty()) {
+		const std::string& p = finalM.dirs[0].path;
+		const size_t sl = p.find_last_of('/');
+		r.dir = sl == std::string::npos ? p : p.substr(sl + 1);
+	}
 	if (!removeJournal(in.root, ops)) {
 		LOG("commit: the journal could not be removed; recovery will find everything done");
 		return r;

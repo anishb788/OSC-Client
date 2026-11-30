@@ -8,7 +8,9 @@
 
 enum class Icon { ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Search, Download, Warning, Note, Close, Refresh, Gear,
 	// Package is a stroke icon (My apps); the rest are filled category pictograms drawn in the accent blue on Home.
-	Package, Gamepad, Cartridge, Wrench, Play, Sparkle, Grid };
+	Package, Gamepad, Cartridge, Wrench, Play, Sparkle, Grid,
+	// Toast badges (M3 Increment 9a): white glyphs on a glossy rounded square.
+	Check, Info };
 
 class Gfx {
 public:

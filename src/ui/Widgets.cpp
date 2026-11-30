@@ -109,6 +109,54 @@ bool progressCapsule(Ui& ui, Id id, Rect r, std::string_view label, float fracti
 	return clicked;
 }
 
+namespace {
+// `g` with every alpha scaled by `a`, so a glossy badge fades with its toast.
+theme::Gloss fadedGloss(const theme::Gloss& g, float a) {
+	auto f = [a](Color c) { c.a = (Uint8)std::lround(c.a * a); return c; };
+	theme::Gloss r = g;
+	r.top = f(g.top); r.mid = f(g.mid); r.bottom = f(g.bottom); r.border = f(g.border);
+	r.shineTop = (Uint8)std::lround(g.shineTop * a); r.shineBottom = (Uint8)std::lround(g.shineBottom * a);
+	r.textShadow = f(g.textShadow);
+	return r;
+}
+} // namespace
+
+void drawToast(Ui& ui, const toasts::Toast& t, float presence) {
+	const float a = std::clamp(presence, 0.0f, 1.0f);
+	if (a <= 0.0f) return;
+	const float W = (float)ui.g.width(), H = (float)ui.g.height();
+	constexpr float kH = 48, kBadge = 32, kPadL = 8, kGap = 12, kPadR = 18;
+	const float textX0 = kPadL + kBadge + kGap;
+	const float maxW = std::min(W - 2.0f * theme::margin, 600.0f);
+	const int textMax = std::max(40, (int)(maxW - textX0 - kPadR));
+	const int titleSize = 16, detailSize = 13;
+	const std::string title = ui.t.ellipsize(Font::Bold, titleSize, t.title, textMax);
+	const std::string detail = ui.t.ellipsize(Font::Medium, detailSize, t.detail, textMax);
+	const float tw = (float)std::max(ui.t.width(Font::Bold, titleSize, title), detail.empty() ? 0 : ui.t.width(Font::Medium, detailSize, detail));
+	const float w = std::min(maxW, std::max(200.0f, textX0 + tw + kPadR));
+	const float e = easeOutCubic(a);
+	const Rect r{std::round(W / 2 - w / 2), std::round(H - theme::bottomBarH - 14 - kH + (1 - e) * 18), w, kH};
+
+	ui.g.softShadow(r, kH / 2, 1.1f * a);
+	ui.g.roundRectBorder(r, kH / 2, 1.5f, theme::border.withAlpha(a), theme::card.withAlpha(a));
+
+	const Rect badge{r.x + kPadL, r.y + (kH - kBadge) / 2, kBadge, kBadge};
+	const theme::Gloss& base = t.tone == toasts::Tone::Failure ? theme::glossWarning
+	                           : t.tone == toasts::Tone::Success ? theme::glossPrimary : theme::glossNormal;
+	ui.g.glossyRoundRect(badge, 10, fadedGloss(base, a), 0.0f); // a rounded square, not a circle
+	const Icon ic = t.tone == toasts::Tone::Failure ? Icon::Warning : t.tone == toasts::Tone::Success ? Icon::Check : Icon::Info;
+	const Color glyph = t.tone == toasts::Tone::Info ? theme::accentDark : theme::white;
+	ui.g.icon(ic, badge.inset(6.5f), glyph.withAlpha(a));
+
+	const float tx = r.x + textX0;
+	if (detail.empty()) {
+		ui.t.drawIn(Font::Bold, titleSize, title, {tx, r.y, tw + 2, kH}, theme::text.withAlpha(a));
+	} else {
+		ui.t.drawIn(Font::Bold, titleSize, title, {tx, r.y + 4, tw + 2, 22}, theme::text.withAlpha(a));
+		ui.t.drawIn(Font::Medium, detailSize, detail, {tx, r.y + 25, tw + 2, 18}, theme::textMuted.withAlpha(a));
+	}
+}
+
 bool arrowButton(Ui& ui, Id id, Rect r, Icon dir, int iconFontSize) {
 	// A capsule like every other button (same hover growth, focus ring and, from Increment 4e, gloss).
 	return pillButton(ui, id, r, {}, {.icon = dir, .fontSize = iconFontSize, .iconColor = theme::accentDark});

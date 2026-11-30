@@ -62,6 +62,9 @@ struct TaskOutcome {
 	// journal an earlier install left behind, a runner that threw). The UI then never says "Nothing was changed on your SD card."
 	// (Increment 9 review 2026-11-28: a field, not a comparison of texts).
 	bool cardMaybeChanged = false;
+	// Done only (Increment 9a review): the app folder the install created or updated under <device>/apps (the manifest's first dir),
+	// "" when unknown (dev Sleep jobs, a Delete). The toast names it.
+	std::string dir = {};
 };
 
 // What a runner may use. Worker thread only.
@@ -82,6 +85,8 @@ struct JobView {
 	JobKind kind = JobKind::Sleep;
 	JobState state = JobState::Queued;
 	std::string slug, name, version;
+	std::string dir;        // Done: the real folder under apps/ ("" when unknown); the toasts name it
+	std::string device;     // "sd" | "usb" the job acts on ("" for the dev Sleep jobs); the toasts name it
 	Stage stageId = Stage::Waiting; // the raw stage a running job reports (Waiting while Queued or finished)
 	const char* stage = ""; // UI-ready label of what the worker reports ("" while Queued or finished)
 	std::string error;      // Failed

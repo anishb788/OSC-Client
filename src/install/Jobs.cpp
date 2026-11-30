@@ -47,6 +47,7 @@ struct Jobs::Shared {
 		JobState state = JobState::Done;
 		std::string error;
 		bool cardMaybeChanged = false;
+		std::string dir;
 	};
 	struct Claim {
 		JobId owner = 0;
@@ -272,7 +273,7 @@ void Jobs::startHead() {
 			Lock l(sh->mutex);
 			sh->claims.erase(std::remove_if(sh->claims.begin(), sh->claims.end(), [id](const Shared::Claim& c) { return c.owner == id; }),
 			                 sh->claims.end());
-			sh->results.push_back({id, out.state, out.error, out.cardMaybeChanged});
+			sh->results.push_back({id, out.state, out.error, out.cardMaybeChanged, out.dir});
 		}
 	};
 	q_.markStarted(id);
@@ -290,7 +291,7 @@ void Jobs::applyResults() {
 		const JobKind kind = e ? e->kind : JobKind::Sleep;
 		const std::string name = e ? e->spec.name : std::string();
 		const bool wasCancelled = e && e->state == JobState::Cancelled;
-		q_.finish(r.id, r.state, r.error, r.cardMaybeChanged);
+		q_.finish(r.id, r.state, r.error, r.cardMaybeChanged, r.dir);
 		const JobState final = wasCancelled ? JobState::Cancelled : r.state;
 		// Internal jobs that go well stay quiet (a Cleanup that found nothing is not news).
 		if (!(isInternal(kind) && final == JobState::Done))
@@ -308,6 +309,8 @@ JobView Jobs::view(const JobEntry& e) const {
 	v.slug = e.spec.slug;
 	v.name = e.spec.name;
 	v.version = e.spec.version;
+	v.device = e.spec.device;
+	v.dir = e.dir;
 	v.error = e.error;
 	v.cardMaybeChanged = e.cardMaybeChanged;
 	v.position = q_.position(e.id); // user jobs only; -1 for internal jobs and history entries (not in the line)

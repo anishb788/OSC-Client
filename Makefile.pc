@@ -101,7 +101,7 @@ $(BUILD)/tobj/%.o: %.c $(STAMP)
 
 # name -> sources (tests/<name>.cpp is added automatically) and extra link libraries.
 TESTS := catalog_test core_test topbar_test layout_test http_parse_test http_transfer_test http_posix_test worker_test \
-         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey
+         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey toasts_test
 SRCS_catalog_test        := src/catalog/Catalog.cpp src/core/NameRules.cpp src/install/Rules.cpp src/catalog/ArchiveUrl.cpp src/catalog/MockCatalog.cpp
 SRCS_core_test           := src/core/DevOptions.cpp
 SRCS_topbar_test         :=
@@ -144,6 +144,8 @@ SRCS_commit_test         := src/install/Commit.cpp src/install/Recovery.cpp src/
 LIBS_commit_test         := $(shell pkg-config --libs libzip) $(JANSSONLIBS)
 
 # M3 Increment 7: the install worker, Jobs and the Cleanup job on real threads (SDL threads, no SDL_Init), plus the AppsDevice busy guard.
+SRCS_toasts_test         := src/ui/Toasts.cpp src/install/JobQueue.cpp
+LIBS_toasts_test         :=
 SRCS_jobs_test           := src/install/Jobs.cpp src/install/Messages.cpp src/catalog/Catalog.cpp src/catalog/ArchiveUrl.cpp src/install/InstallWorker.cpp src/install/JobQueue.cpp src/install/AppsDevice.cpp src/install/Commit.cpp src/install/Recovery.cpp src/install/ZipExtract.cpp src/install/Manifest.cpp src/install/Journal.cpp src/install/RecordIo.cpp src/install/Rules.cpp src/core/NameRules.cpp src/core/FileUtil.cpp
 LIBS_jobs_test           := $(SDLLIBS) $(shell pkg-config --libs libzip) $(JANSSONLIBS)
 

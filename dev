@@ -42,8 +42,9 @@
 #     --devjobfailkind <kind>                     with --devjobfail: the failing dev job shows one of the real long failure texts: restart | unreadable (the two journal texts), interrupted, commit
 #     --devjobslug <slug>                         with --devjobs: the LAST dev job belongs to that app and acts out an install (Downloading, Checking, Installing, Finishing; --devjobms is its whole length, --devjobfail makes it fail), so the app's Detail screen shows every state with no network, e.g. --screen detail:Eject_DVD --devjobs 3 --devjobslug Eject_DVD --devjobms 8000 shows "Queued - 3rd in line" and then the progress capsule
 #     --devtoast <list>                           dev-only (M3 Increment 9a): when the first catalog is in, show these toasts with no job behind them: comma-separated installed | updated | deleted | failed | notice | summary<N> (a collapsed "N apps installed") | summaryfail<N> | mixed ("3 finished, 1 failed") | longname; installed..notice take an optional :Name (underscores read as spaces). They show ONE AT A TIME (about 4.4 s each), e.g. every kind in order: --devtoast installed,updated,deleted,failed,notice,summary5,summaryfail3,mixed,longname
-#     --install <slug>                            dev-only (M3 Increments 8 and 8a): once the first catalog is in, queue an Install job for that app exactly as the Download button will (target = the "Show apps on" device; add --appsdevice usb for USB). Downloads <slug>'s archive over plain http into staging, checks its size and MD5, validates and unpacks it, and commits it into <device>/apps/<dir> with a manifest in apps/OpenShop/installed/<slug>.json (logs "installed"). Run it again on an installed app and it is an update (files the archive ships are replaced, everything else in the folder is kept). An archive that writes to a top-level folder the shop did not list fails with a message until the confirmation dialog exists (Increment 10). Works in Dolphin (devstart) and on PC. Good small test apps: TinyLoad (22 KB), Eject_DVD (77 KB), SensorMii (72 KB); with a declared extra folder: gxgeo, wii7800; a few hundred files: see the Increment 8a notes
+#     --install <slug>                            dev-only (M3 Increments 8 and 8a): once the first catalog is in, queue an Install job for that app exactly as the Download button will (target = the "Show apps on" device; add --appsdevice usb for USB). Downloads <slug>'s archive over plain http into staging, checks its size and MD5, validates and unpacks it, and commits it into <device>/apps/<dir> with a manifest in apps/OpenShop/installed/<slug>.json (logs "installed"). Run it again on an installed app and it is an update (files the archive ships are replaced, everything else in the folder is kept). An archive that writes to a top-level folder the shop did not list (or into an app folder that is already on the card and is not this app's) pauses for a confirmation dialog first; see --undeclared to try it. Works in Dolphin (devstart) and on PC. Good small test apps: TinyLoad (22 KB), Eject_DVD (77 KB), SensorMii (72 KB); with a declared extra folder: gxgeo, wii7800; a few hundred files: see the Increment 8a notes
 #     --badmd5                                    with --install, and for every job Detail's Download / Try again button queues: the job expects a wrong MD5, so it must fail with "The download was damaged. Please try again." and leave nothing behind
+#     --undeclared <folder>                       dev-only (M3 Increment 10, builds the DEBUGTOOLS variant by itself): the installer treats that one top-level folder as NOT listed by the shop, so an archive that really ships it (gxgeo and wii7800 ship /gxgeo and /wii7800) pauses in AwaitingConfirmation and the "Add a new folder?" dialog opens, e.g. --install gxgeo --undeclared gxgeo --screen home
 #     --nettest <script>                          dev-only network self-test: GET URLs through the worker and log the results
 #     --nettestbg <url>                           ... plus a Background download alongside (shorthand for bg:<url> first)
 #     --nettestquit                               quit by itself when the script ends (a bg job still running tests stop())
@@ -68,6 +69,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
 TARGET=OpenShop
+PC_BIN=./build-pc/openshop # the binary launch_pc starts; pc_build switches it to build-pc-debug/openshop for a DEBUGTOOLS build
 DKP_IMAGE="${DKP_IMAGE:-docker.io/devkitpro/devkitppc:latest}"
 DOLPHIN_APP=org.DolphinEmu.dolphin-emu
 WATCH_INTERVAL="${WATCH_INTERVAL:-1}"
@@ -115,14 +117,14 @@ dkp() {
 # when DEBUGTOOLS changes, so the next plain ./dev run builds the normal variant again.
 probe_make_args() {
 	PROBE_ARGS=()
-	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )); then
+	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]]; then
 		case " $* " in *" DEBUGTOOLS="*) ;; *) PROBE_ARGS=(DEBUGTOOLS=1) ;; esac
 	fi
 }
 
 build() {
 	probe_make_args "$@"
-	[[ ${#PROBE_ARGS[@]} -eq 0 ]] || info "--commitprobe / --claimprobe: building the DEBUGTOOLS variant"
+	[[ ${#PROBE_ARGS[@]} -eq 0 ]] || info "--commitprobe / --claimprobe / --undeclared: building the DEBUGTOOLS variant"
 	info "Building $TARGET"
 	if dkp make -j"$(nproc)" ${PROBE_ARGS[@]+"${PROBE_ARGS[@]}"} "$@"; then
 		ok "Built $TARGET.dol"
@@ -279,6 +281,7 @@ devstart_text() {
 	[[ -n "$OPT_DEVTOAST" ]] && echo "devtoast=$OPT_DEVTOAST"
 	[[ -n "$OPT_INSTALL" ]] && echo "install=$OPT_INSTALL"
 	(( OPT_BADMD5 )) && echo "badmd5=1"
+	[[ -n "$OPT_UNDECLARED" ]] && echo "undeclared=$OPT_UNDECLARED"
 	return 0
 }
 
@@ -335,8 +338,13 @@ pc_build() {
 		return 1
 	fi
 	probe_make_args "$@"
+	# The DEBUGTOOLS variant (--undeclared, the probes, or a hand-passed DEBUGTOOLS=1) builds into build-pc-debug, so launch_pc must start that one.
+	local built=build-pc/openshop
+	PC_BIN=./build-pc/openshop
+	if [[ ${#PROBE_ARGS[@]} -ne 0 ]] || [[ " $* " == *" DEBUGTOOLS=1 "* ]]; then built=build-pc-debug/openshop; PC_BIN=./build-pc-debug/openshop; fi
+	[[ $built == build-pc/openshop ]] || info "Building the DEBUGTOOLS variant (--undeclared and the probes need it) into build-pc-debug"
 	info "Building $TARGET (Linux)"
-	if make -f Makefile.pc -j"$(nproc)" ${PROBE_ARGS[@]+"${PROBE_ARGS[@]}"} "$@"; then ok "Built build-pc/openshop"
+	if make -f Makefile.pc -j"$(nproc)" ${PROBE_ARGS[@]+"${PROBE_ARGS[@]}"} "$@"; then ok "Built $built"
 	else err "Build failed"; return 1; fi
 }
 
@@ -362,7 +370,7 @@ launch_pc() {
 		OPENSHOP_MOCKDELAY="$OPT_MOCKDELAY" OPENSHOP_RATELIMIT="$OPT_RATELIMIT" OPENSHOP_CACHETTL="$OPT_CACHETTL" OPENSHOP_API="$OPT_API" OPENSHOP_ICONS="$OPT_ICONS" OPENSHOP_AUTOREFRESH="$OPT_AUTOREFRESH" OPENSHOP_PERF="$OPT_PERF" OPENSHOP_HEAPPROBE="$OPT_HEAPPROBE" OPENSHOP_STACKPROBE="$OPT_STACKPROBE" \
 		OPENSHOP_COMMITPROBE="$OPT_COMMITPROBE" OPENSHOP_COMMITPROBE_FILES="$OPT_COMMITPROBE_FILES" OPENSHOP_COMMITPROBE_STACK="$OPT_COMMITPROBE_STACK" OPENSHOP_CLAIMPROBE="$OPT_CLAIMPROBE" \
 		OPENSHOP_NETTEST="$OPT_NETTEST" OPENSHOP_NETTESTBG="$OPT_NETTESTBG" OPENSHOP_NETTESTQUIT="$OPT_NETTESTQUIT" \
-		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" ./build-pc/openshop &
+		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" "$PC_BIN" &
 	echo $! > build-pc/.pid
 }
 
@@ -431,7 +439,7 @@ headers() {
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 
 cmd="${1:-}"; shift || true
-START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_MOCKDELAY=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0
+START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_MOCKDELAY=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--screen)
@@ -475,6 +483,10 @@ while [[ $# -gt 0 ]]; do
 			shift 2 ;;
 		--devjobcommit) OPT_DEVJOBCOMMIT=1; shift ;;
 		--badmd5) OPT_BADMD5=1; shift ;;
+		--undeclared)
+			OPT_UNDECLARED="${2:-}"
+			[[ "$OPT_UNDECLARED" =~ ^[A-Za-z0-9._-]{1,64}$ && "$OPT_UNDECLARED" != .* && "$OPT_UNDECLARED" != *. ]] || { err "--undeclared: needs a top-level folder name (letters, digits, . _ -), e.g. --undeclared gxgeo"; exit 1; }
+			shift 2 ;;
 		--install|--install=*)
 			if [[ "$1" == --install=* ]]; then OPT_INSTALL="${1#--install=}"; shift; else OPT_INSTALL="${2:-}"; shift $(( $# > 1 ? 2 : 1 )); fi
 			[[ "$OPT_INSTALL" =~ ^[A-Za-z0-9._-]{1,64}$ && "$OPT_INSTALL" != .* && "$OPT_INSTALL" != *. ]] || { err "--install: needs an app slug (letters, digits, . _ -), e.g. --install TinyLoad"; exit 1; } ;;

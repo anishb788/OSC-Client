@@ -828,6 +828,71 @@ static void testBusyGuard() {
 	j.shutdown();
 }
 
+// A runner that pauses for a question (Increment 10): the state is AwaitingConfirmation with a COPY of the request in the snapshot, the main
+// thread never waits, a yes continues, a no ends it Cancelled, the answer is taken once, a cancel and the shutdown end the wait, and the
+// device cannot be switched while the question is open (busy).
+static void testConfirmationChannel() {
+	for (int how = 0; how < 4; how++) { // 0 yes, 1 no, 2 cancel, 3 shutdown
+		Temp t;
+		Jobs j;
+		CHECK(j.start(cfgFor(t.path)));
+		std::atomic<int> result{0}; // 1 continued after a yes, 2 saw a no, 3 saw the cancel
+		j.setRunner(JobKind::Install, [&](const JobSpec&, RunCtx& ctx) {
+			ConfirmRequest r;
+			r.undeclared = {"gxgeo"};
+			r.replaceDirs = {"wiimc"};
+			ctx.cell.requestConfirmation(r);
+			ctx.cell.setStage(Stage::Confirming);
+			for (;;) {
+				if (ctx.cell.cancelled()) { result = 3; return TaskOutcome{JobState::Cancelled, {}}; }
+				const ProgressCell::Answer a = ctx.cell.confirmAnswer();
+				if (a == ProgressCell::Answer::No) { result = 2; return TaskOutcome{JobState::Cancelled, {}}; }
+				if (a == ProgressCell::Answer::Yes) { result = 1; return TaskOutcome{}; }
+				SDL_Delay(2);
+			}
+		});
+		JobSpec s;
+		s.slug = "gxgeo";
+		s.name = "GXGeo";
+		const JobId id = j.add(JobKind::Install, s), second = j.add(JobKind::Install, s);
+		CHECK(!j.answerConfirmation(id, true) && !j.answerConfirmation(9999, true)); // nothing asked yet
+		CHECK(pump(j, [&] { return !j.snapshot().line.empty() && j.snapshot().line[0].confirmPending; }));
+		const JobView v = j.snapshot().line[0];
+		CHECK(v.id == id && v.state == JobState::AwaitingConfirmation && std::string(v.stage) == "Waiting for your OK" && v.position == 0);
+		CHECK(v.confirm.undeclared.size() == 1 && v.confirm.undeclared[0] == "gxgeo" && v.confirm.replaceDirs.size() == 1 && v.confirm.replaceDirs[0] == "wiimc");
+		CHECK(j.busy() && j.snapshot().line.size() == 2 && j.snapshot().line[1].id == second && !j.snapshot().line[1].confirmPending); // the next job waits
+		uint32_t worst = 0;
+		for (int i = 0; i < 100; i++) { // the main thread is never held up by the wait
+			const uint32_t t0 = now();
+			j.update();
+			worst = std::max(worst, now() - t0);
+			SDL_Delay(1);
+		}
+		CHECK(worst < 50 && j.snapshot().line[0].confirmPending && result == 0);
+		if (how == 0 || how == 1) {
+			CHECK(j.answerConfirmation(id, how == 0));
+			CHECK(!j.answerConfirmation(id, how != 0)); // taken once
+			j.update();
+			CHECK(!j.snapshot().line[0].confirmPending); // never raised twice
+			CHECK(pump(j, [&] { return !j.snapshot().line.empty() && j.snapshot().line[0].id == second && j.snapshot().line[0].confirmPending; }));
+			CHECK(result == (how == 0 ? 1 : 2)); // the next job then started and asks in its turn (it is ended by the shutdown below)
+		} else if (how == 2) {
+			CHECK(j.cancel(id));
+			CHECK(j.snapshot().line.size() == 2);
+			CHECK(pump(j, [&] { return !j.snapshot().line.empty() && j.snapshot().line[0].id == second && j.snapshot().line[0].confirmPending; }));
+			CHECK(result == 3);
+		} else {
+			const uint32_t t0 = now();
+			j.beginShutdown();
+			j.shutdown();
+			CHECK(now() - t0 < 2000 && result == 3);
+			continue;
+		}
+		j.beginShutdown(); // the second job asks too: the shutdown ends its wait
+		j.shutdown();
+	}
+}
+
 int main() {
 	testWorkerBasics();
 	testSequentialSleeps();
@@ -846,5 +911,6 @@ int main() {
 	testCancelCommitRace();
 	testNotRunning();
 	testBusyGuard();
+	testConfirmationChannel();
 	return checkReport("jobs_test");
 }

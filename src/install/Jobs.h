@@ -37,6 +37,12 @@
 //     journal check for as long as it runs, so a Cleanup job can never run concurrently on the install worker. The claim is the
 //     second line of defence (and what the probe `claimprobe=1` exercises on the device): ctx.cleanup() runs the Cleanup routine
 //     inside a runner, while that runner holds a claim.
+//   * Questions (Increment 10). A runner may PAUSE for the user after it has validated its input and before it changes anything outside
+//     staging: ProgressCell::requestConfirmation(request), Stage::Confirming (state AwaitingConfirmation), then poll confirmAnswer() and
+//     cancelled() on its own thread (SDL_Delay between polls; the main thread never waits). It stays the RUNNING HEAD with its staging
+//     claim, its start journal and its scrub guard the whole time, so Cleanup cannot run and nothing is half-written; a cancel (the
+//     user's or the shutdown's) ends the pause like any other. App raises the dialog from JobView::confirmPending and answers through
+//     Jobs::answerConfirmation. A runner must not call enterCommit() before the answer.
 //   * add() refuses (returns 0) once the job system is not running (never started, start() failed, or shutting down). Callers
 //     (Increments 8, 9, 12) answer with "not available" and queue nothing.
 #include <atomic>
@@ -97,6 +103,10 @@ struct JobView {
 	                        // internal jobs and in the history
 	bool internal = false;  // Cleanup / Scan: the UI does not list these
 	bool cancelling = false; // cancelled, the worker has not stopped yet
+	// AwaitingConfirmation with the question still open (Increment 10): a COPY of the worker's request. `pending` goes false the moment
+	// the user answers (before the worker moves on), so App never raises the same question twice.
+	bool confirmPending = false;
+	ConfirmRequest confirm;
 };
 struct JobSnapshot {
 	std::vector<JobView> line;    // running first, then queued
@@ -155,6 +165,9 @@ public:
 	JobId queueCleanup(const std::string& root, const std::string& device);
 	bool cancel(JobId id) { return q_.cancel(id); }
 	bool remove(JobId id) { return q_.remove(id); }
+	// Answers the open question of AwaitingConfirmation job `id` (Increment 10): yes continues (the worker unpacks and commits), no ends the
+	// job as Cancelled (the worker removes its staging and the start journal). False when that job has no open question. Never blocks.
+	bool answerConfirmation(JobId id, bool yes);
 	JobId retry(JobId id, JobSpec spec); // 0 when `id` is not a Failed history entry or the job system is not running
 	void clearFinished() { q_.clearFinished(); }
 	// The sum of: any queued or running job but Cleanup. Backs AppsDeviceSetting::setBusy (user decision 2026-11-25).

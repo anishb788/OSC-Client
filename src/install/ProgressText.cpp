@@ -173,8 +173,9 @@ PrimaryView workingView(const PrimaryInput& in, const ActiveJob& a) {
 		v.caption.push_back({keepPoweredText(in.device)});
 		break;
 	case JobState::AwaitingConfirmation:
-		v.label = "Waiting…";
-		v.caption.push_back({"Waiting for your answer"});
+		v.label = "Waiting for your OK"; // the question is on screen (App raises it); Downloads uses the same words (stageLabel)
+		v.fraction = 0;                  // an empty, still capsule: nothing is moving, the user is the one being waited for
+		v.caption.push_back({"Nothing has been added yet"});
 		break;
 	case JobState::Installing:
 	default:
@@ -189,7 +190,7 @@ PrimaryView workingView(const PrimaryInput& in, const ActiveJob& a) {
 		v.caption.push_back({keepPoweredText(in.device)});
 		break;
 	}
-	v.chip = percentChip(v.fraction);
+	v.chip = a.state == JobState::AwaitingConfirmation ? std::string() : percentChip(v.fraction);
 	return v;
 }
 } // namespace
@@ -211,15 +212,6 @@ PrimaryView primaryView(const PrimaryInput& in) {
 		v.label = "Can't be installed";
 		v.enabled = false;
 		v.caption.push_back({refusalText(in.refusal, in.archiveSize)});
-		return v;
-	}
-	if (!in.flagRefusal.empty()) {
-		// (user decision 2026-11-28) Until Increment 10's confirmations a flagged app is shown up front as not installable, never as an
-		// enabled Download that answers with a dialog.
-		v.kind = PrimaryKind::CantInstall;
-		v.label = "Can't be installed";
-		v.enabled = false;
-		v.caption.push_back({in.flagRefusal});
 		return v;
 	}
 	if (in.last == PrimaryInput::Last::Failed) {

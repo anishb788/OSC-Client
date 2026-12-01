@@ -202,7 +202,6 @@ private:
 		const install::SnapshotPick pick = install::pickFromSnapshot(app.jobs().snapshot(), a.slug);
 		install::PrimaryInput in = pick.in;
 		in.refusal = a.installRefusal();
-		in.flagRefusal = install::flagRefusalText(a);
 		in.archiveSize = a.archiveSize;
 		in.uncompressedSize = a.uncompressedSize;
 		in.device = app.appsDevice();
@@ -330,7 +329,7 @@ private:
 		app.showDialog(std::move(d));
 	}
 
-	// Download (retryOf 0) and Try again (the Failed entry's id). App::queueInstallImpl is the one gate (flags, pre-flight); a refusal
+	// Download (retryOf 0) and Try again (the Failed entry's id). App::queueInstallImpl is the one gate (pre-flight, then the flag confirm dialog); a refusal
 	// opens a notice titled for the app.
 	void queue(App& app, const AppEntry& a, install::JobId retryOf) {
 		std::string why;

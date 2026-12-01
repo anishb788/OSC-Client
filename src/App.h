@@ -42,6 +42,20 @@ struct Dialog {
 	int cancelIndex = 0;                 // Message dialogs: the button B / Back chooses
 	int primaryIndex = -1;               // drawn as the blue button
 	int destructiveIndex = -1;           // drawn as the red button (confirming a deletion); wins over primaryIndex
+	// Message dialogs (Increment 10's confirm dialogs): `warning` is a second paragraph in the warn colour below `message`, `footnote` a small
+	// muted last line ("Installs to: SD card"). `focusIndex` >= 0 is the button focused for D-pad / keyboard users at once (Cancel, so a
+	// warning is never confirmed by an A press that was meant for something else); it wins over primaryIndex, which then only colours.
+	// `maxBodyLines` caps the wrapped `message`.
+	std::string warning, footnote;
+	int focusIndex = -1;
+	int maxBodyLines = 6;
+	// Dialogs raised for a job's question (App::raiseConfirmDialog) only: `ownerJob` is the job they belong to (pollConfirmation closes
+	// only a dialog it owns, never a user-opened one) and `armDelayMs` makes the dialog ignore Confirm and pointer clicks for that long
+	// after its first drawn frame (install::confirmArmed), so a press meant for the screen underneath cannot answer it. B / Back still
+	// cancels. User-opened dialogs keep both at 0 and answer at once.
+	install::JobId ownerJob = 0;
+	uint32_t armDelayMs = 0;
+	uint32_t armAtMs = 0; // set by drawDialog on the first frame
 	// Called with the chosen button's index when a Message dialog closes. Never called for a cancel; see onCancel.
 	std::function<void(int)> onChoose;
 	// Progress dialogs: the bar's fill (0..1), set by whoever owns the work (nothing advances it by itself). Nothing opens one today;
@@ -143,6 +157,9 @@ public:
 	// entry into a JobSpec, runs the queue-time pre-flight (the job runs it again when it starts) and adds the job. False with a
 	// UI-ready `why` when it was refused (can't be installed, no SD card or USB drive, not enough space, network known down, job
 	// system not running). `devBadMd5` is the OPENSHOP_TEST_BAD_MD5 hook. Main thread only.
+	// (Increment 10) An app with WRITES_TO_NAND or DEPRECATED is not queued yet: ONE confirm dialog opens (Cancel focused) and true is
+	// returned; the job is queued only if the user confirms (from copied values: the app is looked up again by slug). A refusal found
+	// then is shown as a notice titled "Can't download <name>". False while another dialog is open.
 	bool queueInstall(const AppEntry& app, std::string* why = nullptr, bool devBadMd5 = false);
 	// Detail's "Try again" (Increment 9): like queueInstall, but the new job replaces the Failed history entry `failedId` (Jobs::retry),
 	// re-resolved from `app` (the caller looked the slug up in the catalog again). If `failedId` is no longer a Failed history entry
@@ -197,7 +214,10 @@ private:
 	toasts::Toasts toasts_;
 	bool fallbackToastDone_ = false;
 	bool devToastDone_ = false;
-	bool queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::string* why, bool devBadMd5);
+	bool queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::string* why, bool devBadMd5, uint32_t confirmedFlags = 0);
+	// The post-validation question (Increment 10): the worker's AwaitingConfirmation job, from the snapshot, once per frame.
+	void pollConfirmation();
+	void raiseConfirmDialog(const install::JobView& v);
 	// Declared after the worker: its jobs only hold shared state, but it is destroyed (textures freed) first anyway.
 	std::unique_ptr<IconCache> icons_;
 	bool iconsPruned_ = false; // the startup prune of icons of apps that left the catalog was started

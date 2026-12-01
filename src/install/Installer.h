@@ -36,6 +36,16 @@
 // staging and journal). Nothing else may disarm it. A commit that refuses at PLAN time (nothing changed) leaves staging and the start
 // journal behind, so the runner scrubs them itself then; a rolled-back or journal-left commit has dealt with them already.
 //
+// CONFIRMATION (Increment 10): after the archive is validated (ZipExtract::open) and before begin() writes a byte, the runner asks when
+// it must: a top-level folder the shop did not list, or an app folder that exists on the device, has no manifest and is not this app's.
+// It publishes ONE ConfirmRequest on the job's ProgressCell, sets Stage::Confirming (state AwaitingConfirmation) and polls the answer and
+// the cancel flag every confirmPollMs, on the install worker (the main thread never waits). While it waits it is still the RUNNING HEAD:
+// the staging claim, the start journal and the ScrubGuard are all held, nothing outside staging has changed (no enterCommit), so a
+// Cleanup job cannot run and a cancel or the shutdown simply ends the wait (guard scrubs staging and the journal). Yes continues
+// (confirmUndeclared(), the update path), No ends the job as Cancelled with everything scrubbed. A folder is "not this app's" when
+// no readable manifest of this app lists it and its name is not the slug; a record this runner could not read counts against the
+// folder too (owner cannot be ruled out), so it asks instead of adopting.
+//
 // NET WORKER REFUSAL: Worker::submit() returning 0 (not started or stopping) fails the job at once with InstallError::Unavailable: no
 // retry, and the shared NetState is not touched (it is not a network result).
 //
@@ -77,6 +87,7 @@ public:
 		uint32_t retryDelayMs = 1000;           // the pause before the automatic retry
 		uint32_t stepBudgetMs = 30;             // how long one ZipExtract::step() works before the runner looks at cancel and reports progress
 		uint32_t cancelWaitMs = 5000;           // how long a cancelled job waits for the net worker to let go of the transfer
+		uint32_t confirmPollMs = 50;            // while AwaitingConfirmation: how often the paused job looks at the answer and at cancel
 #if OPENSHOP_INSTALLER_TESTHOOKS
 		// Tests: called on the install worker with the absolute staging dir after the start journal is written and before the
 		// download is submitted (a test plants a symlink to /dev/full there to get a real ENOSPC).
@@ -87,6 +98,9 @@ public:
 		bool verifyOnly = false;
 		// Tests: after ZipExtract::begin() and before the first step / after the extraction and before enterCommit(); the absolute staging dir.
 		std::function<void(const std::string& stagingDir)> beforeExtract, beforeCommit;
+		// Tests and the DEBUGTOOLS dev option undeclared=<folder> (Increment 10): the shop's subdirectory hint is treated as NOT listing this
+		// top-level folder (case-insensitive), so an archive that really ships it reaches AwaitingConfirmation with it as undeclared.
+		std::string devUndeclared;
 		// Tests: replaces fwrite for the extracted data (an injected ENOSPC).
 		size_t (*zipWriteFn)(const void*, size_t, size_t, std::FILE*) = nullptr;
 #endif

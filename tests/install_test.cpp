@@ -27,6 +27,7 @@
 #include "install/Journal.h"
 #include "install/Manifest.h"
 #include "install/Md5Sink.h"
+#include "install/ConfirmFlow.h"
 #include "install/Messages.h"
 #include "install/MetaXml.h"
 #include "install/ProgressText.h"
@@ -2693,15 +2694,23 @@ static void testProgressText() {
 		f.lastError.clear();
 		CHECK(primaryView(f).caption[0].text == "Something went wrong.");
 	}
-	{ // a flagged app: up front the disabled capsule with the reason (user decision 2026-11-28)
+	{ // (Increment 10) a flagged app is a normal Download: the question comes from App's confirm dialog, not from this capsule
 		PrimaryInput f = in;
-		f.flagRefusal = "This app is marked as deprecated, so it can't be installed from OpenShop yet.";
 		PrimaryView v = primaryView(f);
-		CHECK(v.kind == PrimaryKind::CantInstall && v.label == "Can't be installed" && !v.enabled && captionOf(v) == f.flagRefusal);
-		f.refusal = InstallRefusal::NoArchiveUrl; // the catalog's own refusal wins
-		CHECK(captionOf(primaryView(f)) == refusalText(InstallRefusal::NoArchiveUrl));
+		CHECK(v.kind == PrimaryKind::Download && v.enabled && v.label == "Download");
+		f.refusal = InstallRefusal::NoArchiveUrl; // the catalog's own refusal still wins
+		CHECK(primaryView(f).kind == PrimaryKind::CantInstall && captionOf(primaryView(f)) == refusalText(InstallRefusal::NoArchiveUrl));
 		f.refusal = InstallRefusal::None;
-		f.hasActive = true; // a job already in the line is shown as it is
+		f.hasActive = true; // a job waiting for the user's OK
+		f.active.state = JobState::AwaitingConfirmation;
+		f.active.stage = Stage::Confirming;
+		v = primaryView(f);
+		CHECK(v.kind == PrimaryKind::Working && v.label == "Waiting for your OK" && v.fraction == 0 && v.chip.empty()); // still, no percentage
+		CHECK(captionOf(v) == "Nothing has been added yet");
+		CHECK(std::string(stageLabel(Stage::Confirming)) == "Waiting for your OK" && stateForStage(Stage::Confirming) == JobState::AwaitingConfirmation);
+		f.active.cancelling = true; // cancelled while waiting: the usual "Cancelling" wording wins
+		CHECK(primaryView(f).label == "Cancelling…");
+		f.active.cancelling = false;
 		f.active.state = JobState::Queued;
 		CHECK(primaryView(f).kind == PrimaryKind::Queued);
 	}
@@ -2734,19 +2743,6 @@ static void testProgressText() {
 		const PrimaryView v = primaryView(w);
 		CHECK(cleanWording(v.label + " " + captionOf(v)));
 	}
-	// flags: until Increment 10 these apps are not installed from the UI
-	{
-		AppEntry a;
-		CHECK(flagRefusalText(a).empty());
-		a.flags = {"WRITES_TO_NAND"};
-		CHECK(!flagRefusalText(a).empty() && cleanWording(flagRefusalText(a)));
-		CHECK(flagRefusalText(a) == "This app can change your console's system memory, so it can't be installed from OpenShop yet.");
-		a.flags = {"DEPRECATED"};
-		CHECK(!flagRefusalText(a).empty() && cleanWording(flagRefusalText(a)));
-		CHECK(flagRefusalText(a) == "This app is marked as deprecated, so it can't be installed from OpenShop yet.");
-		a.flags = {"AI_ASSISTED"};
-		CHECK(flagRefusalText(a).empty());
-	}
 	// the dev option that lets Detail show a whole dev job
 	{
 		DevOptions o;
@@ -2777,12 +2773,205 @@ static void testProgressText() {
 	}
 }
 
+// App::pollConfirmation's decision and the dialog's arming delay (Increment 10 review).
+static void testConfirmFlow() {
+	auto view = [](JobId id, bool pending, bool internal = false) {
+		JobView v;
+		v.id = id;
+		v.confirmPending = pending;
+		v.internal = internal;
+		return v;
+	};
+	JobSnapshot snap;
+	// nothing waiting: nothing happens, whatever is open
+	CHECK(decideConfirmation(snap, false, 0, false).action == ConfirmAction::None);
+	snap.line = {view(1, false), view(2, false)};
+	CHECK(decideConfirmation(snap, false, 0, false).action == ConfirmAction::None);
+	// a question appears: raised (the first waiting job in line order), but not mid-transition and not over another dialog
+	snap.line = {view(1, false), view(2, true), view(3, true)};
+	ConfirmDecision d = decideConfirmation(snap, false, 0, false);
+	CHECK(d.action == ConfirmAction::Raise && d.id == 2);
+	CHECK(decideConfirmation(snap, false, 0, true).action == ConfirmAction::None);  // fading
+	CHECK(decideConfirmation(snap, true, 0, false).action == ConfirmAction::None);  // a user dialog is open (never touched, never closed)
+	CHECK(decideConfirmation(snap, true, 0, true).action == ConfirmAction::None);
+	// an internal job never raises
+	snap.line = {view(4, true, /*internal=*/true)};
+	CHECK(decideConfirmation(snap, false, 0, false).action == ConfirmAction::None);
+	// keep: the dialog owned by a job whose question is still open
+	snap.line = {view(5, true), view(6, true)};
+	CHECK(decideConfirmation(snap, true, 5, false).action == ConfirmAction::None);
+	CHECK(decideConfirmation(snap, true, 5, true).action == ConfirmAction::None);
+	// close: its job answered / was cancelled / left the line; only that dialog is closed, a user's is not
+	snap.line = {view(5, false), view(6, true)};
+	d = decideConfirmation(snap, true, 5, false);
+	CHECK(d.action == ConfirmAction::Close && d.id == 5);
+	CHECK(decideConfirmation(snap, true, 0, false).action == ConfirmAction::None);
+	CHECK(decideConfirmation(snap, true, 6, false).action == ConfirmAction::None);  // job 6's own dialog stays when job 5's is gone
+	snap.line.clear();
+	CHECK(decideConfirmation(snap, true, 5, true).action == ConfirmAction::Close);  // closes even mid-transition
+	// re-raise: a dialog dropped by resetTo / a Refresh while the job still waits comes back, once nothing runs
+	snap.line = {view(5, true)};
+	CHECK(decideConfirmation(snap, false, 0, true).action == ConfirmAction::None);
+	d = decideConfirmation(snap, false, 0, false);
+	CHECK(d.action == ConfirmAction::Raise && d.id == 5);
+
+	// arming: 0 = armed at once; otherwise armed from armAtMs on (wrap-safe)
+	CHECK(confirmArmed(0, 0) && confirmArmed(123456, 0));
+	CHECK(!confirmArmed(1000, 1250) && !confirmArmed(1249, 1250) && confirmArmed(1250, 1250) && confirmArmed(5000, 1250));
+	CHECK(!confirmArmed(0xFFFFFF00u, 0x00000050u) && confirmArmed(0x00000060u, 0x00000050u)); // across the 32-bit wrap
+}
+
+// The confirm dialogs' wording and the question channel on a ProgressCell (Increment 10).
+static void testConfirmTexts() {
+	AppEntry a;
+	CHECK(confirmFlags(a) == 0);
+	a.flags = {"AI_ASSISTED"};
+	CHECK(confirmFlags(a) == 0); // an information chip only, never a dialog
+	a.flags = {"WRITES_TO_NAND"};
+	CHECK(confirmFlags(a) == kFlagNand);
+	a.flags = {"DEPRECATED", "AI_ASSISTED"};
+	CHECK(confirmFlags(a) == kFlagDeprecated);
+	a.flags = {"WRITES_TO_NAND", "DEPRECATED", "AI_ASSISTED"};
+	CHECK(confirmFlags(a) == (kFlagNand | kFlagDeprecated));
+
+	const char* kNandWarning = "This app can change your console's system memory. Using it incorrectly can make your Wii stop working.";
+	ConfirmText t = flagConfirmText(kFlagNand, "PairMyDS3", Device::Sd);
+	CHECK(t.title == "Install PairMyDS3?" && t.warning == kNandWarning && t.message.empty());
+	CHECK(t.footnote == "Installs to: SD card" && t.confirmLabel == "Install");
+	t = flagConfirmText(kFlagDeprecated, "TBCT", Device::Usb);
+	CHECK(t.warning.empty() && t.message == "This app is marked as deprecated. It may be out of date or no longer work." && t.footnote == "Installs to: USB drive");
+	t = flagConfirmText(kFlagNand | kFlagDeprecated, "WiiModLite", Device::Sd); // ONE dialog with both
+	CHECK(t.warning == kNandWarning && !t.message.empty() && t.title == "Install WiiModLite?");
+	CHECK(installsToLine(Device::None) == "Installs to: SD card or USB drive");
+	// a long name is cut in the title, never trusted for the layout; control bytes can't get in
+	t = flagConfirmText(kFlagNand, std::string(100, 'x'), Device::Sd);
+	CHECK(t.title.size() <= 34 && t.title.find("...") != std::string::npos); // "Install " + 24 + "?"
+	t = flagConfirmText(kFlagNand, "A\nB\x01", Device::Sd);
+	CHECK(t.title.find('\n') == std::string::npos && t.title.find('\x01') == std::string::npos);
+
+	// the post-validation question
+	ConfirmRequest r;
+	r.replaceDirs = {"wiimc"};
+	t = folderConfirmText(r, "WiiMC-SS", Device::Sd, "sd");
+	CHECK(t.title == "Replace the existing wiimc folder?");
+	CHECK(t.message == "sd:/apps/wiimc is already on your SD card and doesn't look like part of WiiMC-SS. Files that WiiMC-SS also has will be replaced. Other files in the folder are kept.");
+	CHECK(t.confirmLabel == "Replace" && t.footnote == "Installs to: SD card" && t.warning.empty());
+	t = folderConfirmText(r, "WiiMC-SS", Device::Usb, "usb");
+	CHECK(t.message.find("usb:/apps/wiimc is already on your USB drive") == 0 && t.footnote == "Installs to: USB drive");
+	r.replaceDirs = {"wiimc", "Other"};
+	t = folderConfirmText(r, "X", Device::Sd, "sd");
+	CHECK(t.title == "Replace existing folders?" && t.message.find("sd:/apps/wiimc, sd:/apps/Other") != std::string::npos);
+	r.replaceDirs.clear();
+	r.undeclared = {"config"};
+	t = folderConfirmText(r, "Foo", Device::Sd, "sd");
+	CHECK(t.title == "Add a new folder?" && t.confirmLabel == "Continue");
+	CHECK(t.message == "Foo wants to add a folder the shop didn't list: /config. Files already there with the same names will be replaced.");
+	r.undeclared = {"config", "foo"};
+	t = folderConfirmText(r, "Foo", Device::Sd, "sd");
+	CHECK(t.title == "Add new folders?" && t.message.find("folders the shop didn't list: /config, /foo.") != std::string::npos);
+	r.replaceDirs = {"wiimc"};
+	t = folderConfirmText(r, "Foo", Device::Sd, "sd"); // both questions in one dialog
+	CHECK(t.title == "Replace the existing wiimc folder?" && t.confirmLabel == "Replace" && t.message.find("\n\n") != std::string::npos &&
+	      t.message.find("sd:/apps/wiimc") != std::string::npos && t.message.find("/config") != std::string::npos);
+	// name == slug but another app's record was unreadable: the "can't tell" wording (never claims another app owns it)
+	{
+		ConfirmRequest u;
+		u.unsureDirs = {"fullapp"};
+		ConfirmText ut = folderConfirmText(u, "Full App", Device::Sd, "sd");
+		CHECK(ut.title == "Use the existing fullapp folder?" && ut.confirmLabel == "Continue" && ut.footnote == "Installs to: SD card");
+		CHECK(ut.message == "OpenShop can't tell whether sd:/apps/fullapp belongs to another app, because some app records couldn't be read. "
+		                    "Files that Full App also has will be replaced. Other files in the folder are kept.");
+		CHECK(ut.message.find("doesn't look like") == std::string::npos);
+		u.undeclared = {"cfg"};
+		ut = folderConfirmText(u, "Full App", Device::Usb, "usb"); // plus an undeclared folder: two paragraphs, same title
+		CHECK(ut.title == "Use the existing fullapp folder?" && ut.message.find("\n\nFull App wants to add a folder") != std::string::npos);
+		u.replaceDirs = {"other"}; // a foreign folder as well: the plural title, the foreign one decides the label
+		ut = folderConfirmText(u, "Full App", Device::Sd, "sd");
+		CHECK(ut.title == "Replace existing folders?" && ut.confirmLabel == "Replace" && ut.message.find("sd:/apps/other is already") == 0);
+		for (const ConfirmText* c : {&ut}) CHECK(cleanWording(c->title + " " + c->message + " " + c->footnote + " " + c->confirmLabel));
+		CHECK(ConfirmRequest{}.empty() && !u.empty());
+		ConfirmRequest only;
+		only.unsureDirs = {"x"};
+		CHECK(!only.empty());
+	}
+	// Long lists are capped: three names, then "and N more", every name cut; each paragraph stays short enough to show whole at 640x480
+	// (the dialog wraps 416 px of 17 pt text, about 50 characters a line, and App::drawDialog shows paragraphs separately).
+	{
+		ConfirmRequest big;
+		for (int i = 0; i < 40; i++) big.replaceDirs.push_back(std::string(80, 'a' + i % 26));
+		for (int i = 0; i < 40; i++) big.undeclared.push_back(std::string(70, 'A' + i % 26));
+		big.unsureDirs = {std::string(90, 'u')};
+		const ConfirmText bt = folderConfirmText(big, std::string(100, 'N'), Device::Usb, "usb");
+		CHECK(bt.message.find("and 37 more") != std::string::npos && bt.message.find("aaaaaaaaaaaaaaaaaaaaaaaaa") == std::string::npos);
+		size_t paras = 0, at = 0, longest = 0;
+		for (;;) {
+			const size_t br = bt.message.find("\n\n", at);
+			const size_t len = (br == std::string::npos ? bt.message.size() : br) - at;
+			longest = std::max(longest, len);
+			paras++;
+			if (br == std::string::npos) break;
+			at = br + 2;
+		}
+		CHECK(paras == 3 && longest <= 360);
+		CHECK(bt.title == "Replace existing folders?");
+		// a long folder name would overflow the title line: the title drops the name, the body keeps it
+		ConfirmRequest longDir;
+		longDir.replaceDirs = {"priibootergui"};
+		CHECK(folderConfirmText(longDir, "postLoader", Device::Sd, "sd").title == "Replace the existing folder?");
+		CHECK(folderConfirmText(longDir, "postLoader", Device::Sd, "sd").message.find("sd:/apps/priibootergui is already") == 0);
+		longDir.replaceDirs = {"wiimc"};
+		CHECK(folderConfirmText(longDir, "X", Device::Sd, "sd").title == "Replace the existing wiimc folder?");
+		longDir.replaceDirs.clear();
+		longDir.unsureDirs = {"averyveryveryverylongname"};
+		CHECK(folderConfirmText(longDir, "X", Device::Sd, "sd").title == "Use the existing folder?");
+		ConfirmRequest few;
+		few.undeclared = {"a", "b", "c"};
+		CHECK(folderConfirmText(few, "X", Device::Sd, "sd").message.find("/a, /b, /c.") != std::string::npos); // three: all shown, no "more"
+		few.undeclared.push_back("d");
+		CHECK(folderConfirmText(few, "X", Device::Sd, "sd").message.find("/a, /b, /c and 1 more.") != std::string::npos);
+	}
+	for (const ConfirmText& c : {flagConfirmText(kFlagNand | kFlagDeprecated, "N", Device::Sd), t, folderConfirmText(r, "Foo", Device::Usb, "usb")})
+		CHECK(cleanWording(c.title + " " + c.message + " " + c.warning + " " + c.footnote + " " + c.confirmLabel));
+
+	// the question channel: published once, answered once, never re-read after the answer
+	ProgressCell cell;
+	CHECK(cell.confirmation() == nullptr && cell.confirmAnswer() == ProgressCell::Answer::None && !cell.answerConfirmation(true));
+	ConfirmRequest q;
+	q.undeclared = {"gxgeo"};
+	cell.requestConfirmation(q);
+	CHECK(cell.confirmation() && cell.confirmation()->undeclared.size() == 1 && cell.confirmation()->undeclared[0] == "gxgeo");
+	CHECK(cell.confirmAnswer() == ProgressCell::Answer::None);
+	CHECK(cell.answerConfirmation(false) && cell.confirmAnswer() == ProgressCell::Answer::No);
+	CHECK(cell.confirmation() == nullptr && !cell.answerConfirmation(true) && cell.confirmAnswer() == ProgressCell::Answer::No); // the first answer stands
+	// the queue follows the stage
+	JobQueue jq;
+	const JobId id = jq.add(JobKind::Install, specOf("a"));
+	CHECK(startHead(jq) == id);
+	jq.find(id)->cell->setStage(Stage::Confirming);
+	jq.syncRunning();
+	CHECK(jq.find(id)->state == JobState::AwaitingConfirmation && jq.busy() && jq.running()->id == id);
+	jq.find(id)->cell->setStage(Stage::Extracting); // the worker moved on after a yes
+	jq.syncRunning();
+	CHECK(jq.find(id)->state == JobState::Installing);
+	jq.find(id)->cell->setStage(Stage::Confirming);
+	jq.syncRunning();
+	CHECK(jq.cancel(id) && jq.find(id)->state == JobState::Cancelled && jq.find(id)->cell->cancelled()); // a cancel while waiting works
+	jq.syncRunning();
+	CHECK(jq.find(id)->state == JobState::Cancelled);
+}
+
 static void testInstallDevOption() {
 	DevOptions o;
 	DevOptions::parseFile("install=TinyLoad\nbadmd5=1\n", o);
 	CHECK(o.installSlug == "TinyLoad" && o.testBadMd5);
 	CHECK(o.describe().find("install=TinyLoad") != std::string::npos && o.active().find("install=TinyLoad") != std::string::npos);
 	CHECK(o.active().find("badmd5=1") != std::string::npos);
+	{ // undeclared=<folder> (Increment 10, DEBUGTOOLS builds act on it): parsed, reported, off by default
+		DevOptions u;
+		DevOptions::parseFile("install=gxgeo\nundeclared=gxgeo\n", u);
+		CHECK(u.undeclared == "gxgeo" && u.active().find("undeclared=gxgeo") != std::string::npos && u.describe().find("undeclared=gxgeo") != std::string::npos);
+		CHECK(DevOptions().undeclared.empty() && DevOptions().active().find("undeclared") == std::string::npos);
+	}
 	CHECK(DevOptions().active().find("install") == std::string::npos && DevOptions().installSlug.empty() && !DevOptions().testBadMd5);
 	setenv("OPENSHOP_DEV_INSTALL", " Eject_DVD ", 1);
 	setenv("OPENSHOP_TEST_BAD_MD5", "1", 1);
@@ -2836,6 +3025,8 @@ int main() {
 	testMessages();
 	testProgressText();
 	testPickFromSnapshot();
+	testConfirmTexts();
+	testConfirmFlow();
 	testInstallDevOption();
 	return checkReport("install_test");
 }

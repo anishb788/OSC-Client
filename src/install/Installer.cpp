@@ -187,12 +187,32 @@ TaskOutcome commitFailureOutcome(const CommitResult& r, Device device) {
 	}
 }
 
+enum class Answer { Yes, No, Cancelled };
+
+// Pauses the job for a question (Increment 10) and waits on THIS thread (the install worker). The main thread is never involved in the
+// wait: it reads the request from the job's snapshot, shows the dialog and answers through Jobs::answerConfirmation. Cancel (the user's, or
+// the shutdown's) ends the wait. The staging claim and the start journal stay held by the caller for the whole time.
+Answer waitForAnswer(const Installer::Config& c, RunCtx& ctx, ConfirmRequest req) {
+	ctx.cell.setProgress(0, 0);
+	ctx.cell.requestConfirmation(std::move(req));
+	ctx.cell.setStage(Stage::Confirming); // after the request is published: the state the UI sees never has no question behind it
+	for (;;) {
+		if (ctx.cell.cancelled()) return Answer::Cancelled;
+		switch (ctx.cell.confirmAnswer()) {
+		case ProgressCell::Answer::Yes: return Answer::Yes;
+		case ProgressCell::Answer::No: return Answer::No;
+		case ProgressCell::Answer::None: break;
+		}
+		SDL_Delay(c.confirmPollMs);
+	}
+}
+
 // Everything after a verified download: validate (ZipExtract::open), the space re-check against the zip's own declared total, stepped
 // extraction on this worker with cancel checks, then the commit hand-over. `guard` is released ONLY at the hand-over.
 //
-// UNDECLARED FOLDERS (a top-level folder the shop's `subdirectories` hint does not list) FAIL the job here, before a single byte is
-// extracted: the safe default until Increment 10 turns this failure into AwaitingConfirmation. A folder that already exists on the
-// card and is not this app's (no manifest, name != slug) fails the same way ("A folder X already exists").
+// QUESTIONS (Increment 10): an undeclared top-level folder (one the shop's `subdirectories` hint does not list), or an app folder that is
+// already on the card and is not this app's (no manifest of this app, name != slug), pauses the job in AwaitingConfirmation before a
+// single byte is extracted (waitForAnswer); No ends it Cancelled with nothing changed.
 //
 // UPDATE: decided from the card, not from the job kind. An old manifest of this slug (Increment 11's Update, or a plain re-install), or an
 // existing apps/<dir> of the archive that is not recorded anywhere but is named like the slug (user decision 2026-11-25), takes
@@ -247,6 +267,21 @@ TaskOutcome extractAndCommit(const Installer::Config& c, const JobSpec& spec, Ru
 	ZipOptions zo;
 	zo.packageType = static_cast<PackageType>(spec.packageType);
 	zo.subdirHint = filterSubdirHint(spec.dirs);
+#if OPENSHOP_INSTALLER_TESTHOOKS
+	if (!c.devUndeclared.empty()) { // dev/test: pretend the shop did not list this top-level folder
+		const size_t before = zo.subdirHint.size();
+		zo.subdirHint.erase(std::remove_if(zo.subdirHint.begin(), zo.subdirHint.end(),
+		                                   [&](const std::string& h) {
+			                                   size_t b = h.find_first_not_of('/');
+			                                   if (b == std::string::npos) return false;
+			                                   const size_t e = h.find('/', b);
+			                                   return pathroot::equalsNoCase(h.substr(b, e == std::string::npos ? e : e - b), c.devUndeclared);
+		                                   }),
+		                    zo.subdirHint.end());
+		LOG("install %s: dev option undeclared=%s dropped %zu hint entr%s", spec.slug.c_str(), c.devUndeclared.c_str(), before - zo.subdirHint.size(),
+		    before - zo.subdirHint.size() == 1 ? "y" : "ies");
+	}
+#endif
 	zo.uncompressedSize = spec.uncompressedSize; // informational: logged, never a limit
 	{
 		const std::string slug = spec.slug;
@@ -272,16 +307,14 @@ TaskOutcome extractAndCommit(const Installer::Config& c, const JobSpec& spec, Ru
 	    spec.slug.c_str(), plan.entryCount, plan.appDirs.size(), plan.otherFolders.size(), (unsigned long long)plan.declaredTotal,
 	    plan.skippedRootFiles, plan.skippedMacosx, plan.skippedMacosx == 1 ? "y" : "ies");
 
-	// Undeclared folders: refused until Increment 10 can ask.
-	if (plan.needsConfirmation()) {
-		std::string names;
-		for (const ZipPlan::Folder& f : plan.otherFolders)
-			if (f.needsConfirmation) names += (names.empty() ? "" : ", ") + f.name;
-		LOG("install %s: the archive writes to folder(s) the shop did not list (%s); refused until the confirmation exists (Increment 10)", spec.slug.c_str(), names.c_str());
-		return failed(InstallError::UndeclaredFolders, device, names);
-	}
+	// What the user must answer before a byte is extracted (Increment 10): undeclared top-level folders, and app folders that are already
+	// on the device and are not this app's.
+	ConfirmRequest ask;
+	for (const ZipPlan::Folder& f : plan.otherFolders)
+		if (f.needsConfirmation) ask.undeclared.push_back(f.name);
 
-	// An app folder that is already there: ours (recorded, or named like the slug) is updated, any other is refused.
+	// An app folder that is already there: ours (recorded in this app's manifest, or named like the slug with no doubt about the owner)
+	// is updated with no question; any other is a replace question. Either way the commit takes its update path for it.
 	std::vector<std::string> existing;
 	if (!listDir(root + "/apps", existing, c.fileOps)) {
 		LOG("install %s: cannot read %s/apps", spec.slug.c_str(), root.c_str());
@@ -298,17 +331,28 @@ TaskOutcome extractAndCommit(const Installer::Config& c, const JobSpec& spec, Ru
 			for (const ManifestDir& d : old.dirs)
 				if (foldKeyUnicode(d.path) == foldKeyUnicode("apps/" + ad.name)) recorded = true;
 		const bool ownName = pathroot::equalsNoCase(ad.name, spec.slug);
-		if (!recorded && !ownName) {
-			LOG("install %s: apps/%s already exists and is not this app's", spec.slug.c_str(), ad.name.c_str());
-			return failed(InstallError::FolderExists, device, ad.name);
-		}
-		if (!recorded && othersCorrupt) {
-			// Only the folder's name says it is ours, and a record we could not read may say otherwise: do not replace it.
-			LOG("install %s: apps/%s exists, no readable record lists it, and %zu other record(s) are unreadable; refusing to update it",
-			    spec.slug.c_str(), ad.name.c_str(), othersCorrupt);
-			return failed(InstallError::RecordsUnreadable, device);
+		if (!recorded && (!ownName || othersCorrupt)) {
+			// Not this app's by record or name; or only its name says it is ours while a record we could not read may say otherwise.
+			LOG("install %s: apps/%s already exists and is not known to be this app's%s", spec.slug.c_str(), ad.name.c_str(),
+			    ownName ? " (other records are unreadable)" : "");
+			(ownName ? ask.unsureDirs : ask.replaceDirs).push_back(ad.name);
 		}
 		update = true;
+	}
+	if (!ask.empty()) {
+		LOG("install %s: asking the user first: %zu undeclared folder(s), %zu existing app folder(s), %zu of unsure owner", spec.slug.c_str(), ask.undeclared.size(),
+		    ask.replaceDirs.size(), ask.unsureDirs.size());
+		const bool hadUndeclared = !ask.undeclared.empty();
+		switch (waitForAnswer(c, ctx, std::move(ask))) {
+		case Answer::Cancelled: return {JobState::Cancelled, {}};
+		case Answer::No:
+			LOG("install %s: the user declined; nothing was changed", spec.slug.c_str());
+			return {JobState::Cancelled, {}};
+		case Answer::Yes: break;
+		}
+		LOG("install %s: the user agreed", spec.slug.c_str());
+		if (hadUndeclared) zx->confirmUndeclared();
+		ctx.cell.setStage(Stage::Extracting);
 	}
 	LOG("install %s: %s", spec.slug.c_str(), update ? "an update of what is on the card (old files the archive does not ship are kept)" : "a new install");
 

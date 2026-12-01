@@ -56,7 +56,7 @@ private:
 // What Detail's primary area shows for one app, from one frame's snapshot.
 enum class PrimaryKind {
 	Download,    // the blue Download pill
-	CantInstall, // disabled capsule, the refusal reason (or the flag's "not yet" text) in the caption
+	CantInstall, // disabled capsule, the refusal reason in the caption
 	Queued,      // "Queued · 2nd in line"
 	Working,     // the progress capsule (downloading, checking, installing, finishing)
 	Failed,      // the blue Try again pill (or disabled when the app left the catalog), the reason in the caption
@@ -98,7 +98,6 @@ struct PrimaryInput {
 	InstallRefusal refusal = InstallRefusal::None;
 	uint64_t archiveSize = 0, uncompressedSize = 0;
 	Device device = Device::None;     // the apps device (captions say "SD card" or "USB drive")
-	std::string flagRefusal;          // flagRefusalText(app): "" or why an app with a warning flag can't be installed yet (until Increment 10)
 	bool inCatalog = true;            // Try again re-resolves by slug; false -> disabled
 	bool hasActive = false;
 	ActiveJob active;

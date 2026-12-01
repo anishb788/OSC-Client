@@ -5,11 +5,11 @@
 //
 // Sources, highest priority first:
 //   1. Environment (PC build, set by `./dev`): OPENSHOP_START, OPENSHOP_MOCK, OPENSHOP_OFFLINE,
-//      OPENSHOP_REFRESH, OPENSHOP_FAIL, OPENSHOP_TOPBAR, OPENSHOP_MOCKDELAY, OPENSHOP_RATELIMIT, OPENSHOP_CACHETTL, OPENSHOP_API, OPENSHOP_ICONS, OPENSHOP_AUTOREFRESH, OPENSHOP_PERF, OPENSHOP_HEAPPROBE, OPENSHOP_STACKPROBE, OPENSHOP_COMMITPROBE, OPENSHOP_COMMITPROBE_FILES, OPENSHOP_COMMITPROBE_STACK, OPENSHOP_CLAIMPROBE, OPENSHOP_NETTEST, OPENSHOP_NETTESTBG, OPENSHOP_NETTESTQUIT, OPENSHOP_APPS_DEVICE, OPENSHOP_APPS_DEVICE_SWAP, OPENSHOP_DEVJOBS, OPENSHOP_DEVJOBMS, OPENSHOP_DEVJOBFAIL, OPENSHOP_DEVJOBCOMMIT, OPENSHOP_DEVJOBSLUG, OPENSHOP_DEVJOBFAILKIND, OPENSHOP_DEV_INSTALL, OPENSHOP_TEST_BAD_MD5. An empty variable is ignored. On/off flags
+//      OPENSHOP_REFRESH, OPENSHOP_FAIL, OPENSHOP_TOPBAR, OPENSHOP_MOCKDELAY, OPENSHOP_RATELIMIT, OPENSHOP_CACHETTL, OPENSHOP_API, OPENSHOP_ICONS, OPENSHOP_AUTOREFRESH, OPENSHOP_PERF, OPENSHOP_HEAPPROBE, OPENSHOP_STACKPROBE, OPENSHOP_COMMITPROBE, OPENSHOP_COMMITPROBE_FILES, OPENSHOP_COMMITPROBE_STACK, OPENSHOP_CLAIMPROBE, OPENSHOP_NETTEST, OPENSHOP_NETTESTBG, OPENSHOP_NETTESTQUIT, OPENSHOP_APPS_DEVICE, OPENSHOP_APPS_DEVICE_SWAP, OPENSHOP_DEVJOBS, OPENSHOP_DEVJOBMS, OPENSHOP_DEVJOBFAIL, OPENSHOP_DEVJOBCOMMIT, OPENSHOP_DEVJOBSLUG, OPENSHOP_DEVJOBFAILKIND, OPENSHOP_DEV_INSTALL, OPENSHOP_TEST_BAD_MD5, OPENSHOP_UNDECLARED. An empty variable is ignored. On/off flags
 //      (mock, offline, refresh) are on unless the value is "0", "false", "no" or "off"; fail, topbar, mockdelay
 //      and ratelimit take the values described next to their fields.
 //   2. <dataDir>/devstart (Wii, written by `./dev`; env vars don't reach Dolphin): one key=value
-//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, ratelimit, cachettl, api, icons, autorefresh, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, devjobs, devjobms, devjobfail, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5. A line without '=' is a bare screen name
+//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, ratelimit, cachettl, api, icons, autorefresh, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, devjobs, devjobms, devjobfail, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5, undeclared. A line without '=' is a bare screen name
 //      (the old one-line format).
 struct DevOptions {
 	std::string screen; // "" = normal start; "detail:<slug>" opens that app's Detail screen (plain "detail" opens the featured app)
@@ -137,6 +137,10 @@ struct DevOptions {
 	// badmd5=1 (env OPENSHOP_TEST_BAD_MD5): the install= job, and from Increment 9 every job Detail's Download / Try again queues, expects a
 	// hash the archive cannot match, so it fails with the "damaged" text and leaves nothing behind (Detail then shows Try again).
 	bool testBadMd5 = false;
+	// undeclared=<folder> (env OPENSHOP_UNDECLARED; M3 Increment 10, DEBUGTOOLS builds only: ./dev builds that variant by itself and a release
+	// ignores it with a log line): the installer treats that one top-level folder as NOT listed by the shop, so an archive that really ships
+	// it (gxgeo, wii7800: their hint lists /gxgeo, /wii7800) reaches AwaitingConfirmation with it as an undeclared folder.
+	std::string undeclared;
 
 	static DevOptions load(const std::string& dataDir);
 	// Parses the devstart file text into `o`. Exposed separately so it can be tested without files.

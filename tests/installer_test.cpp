@@ -129,6 +129,13 @@ struct Rig {
 	std::optional<uint64_t> freeBytes; // when set, the injected free space
 	std::vector<uint64_t> freeSeq;     // when not empty: the next injected answers, one per call (the last one repeats)
 	std::function<void(const std::string&)> onBeforeExtract, onBeforeCommit;
+	// Increment 10: how run() answers a question (AwaitingConfirmation). Unset = the test expected no question, so asking fails it (and the
+	// job is declined, so the run still ends). `asked` is the last request seen, `asks` how many questions came, `whilePaused` runs on the
+	// main thread at the moment the question is open (the worker is parked in its wait).
+	std::optional<bool> answer;
+	ConfirmRequest asked;
+	int asks = 0;
+	std::function<void(const JobView&)> whilePaused;
 
 	// `full` = the whole pipeline (extract and commit); otherwise the job stops after the verify (downloads of bodies that are not archives).
 	explicit Rig(bool relaxed = true, bool startWorker = true, uint32_t retryDelayMs = 20, bool full = false) {
@@ -200,7 +207,19 @@ struct Rig {
 		Outcome o;
 		const JobId id = jobs.add(JobKind::Install, s);
 		CHECK(id != 0);
-		CHECK(pump(jobs, [&] { return jobs.queue().activeCount() == 0; }, timeoutMs));
+		CHECK(pump(jobs, [&] {
+			for (const JobView& v : jobs.snapshot().line)
+				if (v.id == id && v.confirmPending) {
+					asked = v.confirm;
+					asks++;
+					CHECK(v.state == JobState::AwaitingConfirmation && v.stageId == Stage::Confirming && std::string(v.stage) == "Waiting for your OK");
+					if (whilePaused) whilePaused(v);
+					CHECK(answer.has_value());
+					CHECK(jobs.answerConfirmation(v.id, answer.value_or(false)));
+					CHECK(!jobs.answerConfirmation(v.id, true)); // a second answer is refused
+				}
+			return jobs.queue().activeCount() == 0;
+		}, timeoutMs));
 		for (const JobView& v : jobs.snapshot().history)
 			if (v.id == id) {
 				o.state = v.state;
@@ -667,14 +686,42 @@ static void testRefusals() {
 	Rig rig(true, true, 20, true);
 	auto untouched = [&] { return !rig.anyStaging() && !rig.journal() && !there(rig.root + "/apps/fullapp") && !there(rig.root + "/config"); };
 
-	// (1) an existing apps/<dir> that is not this app's and has no manifest: "A folder <dir> already exists".
-	const std::string other = buildZipBytes(scratch, {zdir("apps/"), zdir("apps/otherdir/"), zfile("apps/otherdir/boot.dol", "x")});
+	// (1) an existing apps/<dir> that is not this app's and has no manifest: the job pauses (AwaitingConfirmation, Increment 10) with the
+	// replace question. While it waits nothing outside staging has changed, and the claim and the journal are held.
+	const std::string other = buildZipBytes(scratch, {zdir("apps/"), zdir("apps/otherdir/"), zfile("apps/otherdir/boot.dol", "x"), zfile("apps/otherdir/new.txt", "n")});
 	CHECK(makeDirs(rig.root + "/apps/OtherDir"));
 	CHECK(spit(rig.root + "/apps/OtherDir/mine.txt", "mine"));
+	CHECK(spit(rig.root + "/apps/OtherDir/boot.dol", "theirs"));
+	rig.whilePaused = [&](const JobView&) {
+		CHECK(rig.anyStaging() && rig.journal() && !there(rig.root + "/apps/fullapp") && !there(rig.root + "/apps/OpenShop/installed/fullapp.json"));
+		CHECK(fileText(rig.root + "/apps/OtherDir/boot.dol") == "theirs" && !there(rig.root + "/apps/OtherDir/new.txt"));
+	};
+	rig.answer = false; // declined: nothing is written, staging and the journal are gone, the job leaves no history entry
 	Outcome o = rig.run(fullSpec(rig, srv, other));
-	CHECK(o.state == JobState::Failed && o.error == "A folder otherdir already exists on the SD card.");
-	CHECK(fileText(rig.root + "/apps/OtherDir/mine.txt") == "mine" && !there(rig.root + "/apps/OtherDir/boot.dol"));
-	CHECK(!rig.anyStaging() && !rig.journal() && !there(rig.root + "/apps/OpenShop/installed/fullapp.json"));
+	CHECK(rig.asks == 1 && rig.asked.undeclared.empty() && rig.asked.replaceDirs.size() == 1 && rig.asked.replaceDirs[0] == "otherdir");
+	CHECK(!o.found);
+	CHECK(fileText(rig.root + "/apps/OtherDir/mine.txt") == "mine" && fileText(rig.root + "/apps/OtherDir/boot.dol") == "theirs" && !there(rig.root + "/apps/OtherDir/new.txt"));
+	CHECK(!rig.anyStaging() && !rig.journal() && !there(rig.root + "/apps/OpenShop/installed/fullapp.json") && !there(rig.root + "/apps/otherdir/new.txt"));
+	rig.answer = true; // confirmed: the archive's files replace the folder's, its other files stay, the manifest says "not created, not adopted"
+	o = rig.run(fullSpec(rig, srv, other));
+	CHECK(rig.asks == 2 && o.found && o.state == JobState::Done && o.dir == "OtherDir");
+	CHECK(fileText(rig.root + "/apps/OtherDir/mine.txt") == "mine" && fileText(rig.root + "/apps/OtherDir/boot.dol") == "x" &&
+	      fileText(rig.root + "/apps/OtherDir/new.txt") == "n");
+	{
+		const ManifestLoad ml = loadManifest(rig.root, "fullapp", "sd");
+		CHECK(ml.status == LoadStatus::Ok && ml.manifest.dirs.size() == 1 && ml.manifest.dirs[0].path == "apps/OtherDir");
+		CHECK(!ml.manifest.dirs[0].created && !ml.manifest.dirs[0].adopted && ml.manifest.dirs[0].files.size() == 2);
+		for (const ManifestPath& f : ml.manifest.dirs[0].files) CHECK(f.path.find("mine.txt") == std::string::npos);
+	}
+	CHECK(!rig.anyStaging() && !rig.journal());
+	CHECK(removeManifest(rig.root, "fullapp"));
+	{
+		std::error_code ec;
+		fs::remove_all(rig.root + "/apps/OtherDir", ec);
+	}
+	rig.answer.reset();
+	rig.whilePaused = nullptr;
+	rig.asks = 0;
 
 	// (2) an app folder that another installed app's manifest owns.
 	Manifest m;
@@ -692,15 +739,40 @@ static void testRefusals() {
 	CHECK(!rig.anyStaging() && !rig.journal() && !there(rig.root + "/apps/fullapp") && !there(rig.root + "/config"));
 	CHECK(removeManifest(rig.root, "other"));
 
-	// (3) undeclared folder (the hint lists only /config): the job fails before extracting, nothing is written.
+	// (3) undeclared folder (the hint lists only /config): the job pauses with the folder's real name before extracting anything.
 	const std::string undeclared = buildZipBytes(scratch, {zdir("apps/"), zdir("apps/fullapp/"), zfile("apps/fullapp/boot.dol", "x"), zdir("extra/"), zfile("extra/y.txt", "y")});
+	rig.whilePaused = [&](const JobView& v) {
+		CHECK(v.confirm.undeclared.size() == 1 && v.confirm.undeclared[0] == "extra" && v.confirm.replaceDirs.empty());
+		CHECK(rig.anyStaging() && rig.journal() && !there(rig.root + "/apps/fullapp") && !there(rig.root + "/extra") && !there(rig.root + "/config"));
+	};
+	rig.answer = false; // declined: nothing is written (AC 6, confirmation case)
 	o = rig.run(fullSpec(rig, srv, undeclared));
-	CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::UndeclaredFolders, Device::Sd, 0, 0, "extra"));
-	CHECK(o.error.find("(extra)") != std::string::npos);
+	CHECK(rig.asks == 1 && !o.found && rig.asked.undeclared.size() == 1);
 	CHECK(untouched() && !there(rig.root + "/extra"));
-	// ... and the same archive installs once the shop's hint lists the folder.
+	rig.answer = true;  // confirmed: the folder is written like the declared ones
+	o = rig.run(fullSpec(rig, srv, undeclared));
+	CHECK(rig.asks == 2 && o.state == JobState::Done && fileText(rig.root + "/extra/y.txt") == "y" && fileText(rig.root + "/apps/fullapp/boot.dol") == "x");
+	CHECK(!rig.anyStaging() && !rig.journal());
+	{
+		const ManifestLoad ml = loadManifest(rig.root, "fullapp", "sd");
+		CHECK(ml.status == LoadStatus::Ok && ml.manifest.files.size() == 1 && ml.manifest.files[0].path == "extra/y.txt");
+		// The confirmed folder did not exist before, so the manifest records it as created: Delete can remove it again.
+		bool createdExtra = false;
+		for (const ManifestPath& cd : ml.manifest.createdDirs) createdExtra = createdExtra || cd.path == "extra";
+		CHECK(createdExtra);
+	}
+	{
+		std::error_code ec;
+		fs::remove_all(rig.root + "/apps/fullapp", ec);
+		fs::remove_all(rig.root + "/extra", ec);
+	}
+	CHECK(removeManifest(rig.root, "fullapp"));
+	rig.answer.reset();
+	rig.whilePaused = nullptr;
+	rig.asks = 0;
+	// ... and with the hint listing the folder nothing is asked (the question channel is not used).
 	o = rig.run(fullSpec(rig, srv, undeclared, {"/extra"}));
-	CHECK(o.state == JobState::Done && fileText(rig.root + "/extra/y.txt") == "y" && fileText(rig.root + "/apps/fullapp/boot.dol") == "x");
+	CHECK(rig.asks == 0 && o.state == JobState::Done && fileText(rig.root + "/extra/y.txt") == "y" && fileText(rig.root + "/apps/fullapp/boot.dol") == "x");
 	{
 		std::error_code ec;
 		fs::remove_all(rig.root + "/apps/fullapp", ec);
@@ -855,7 +927,8 @@ static void testReinstallAfterUserDeletedFolder() {
 	CHECK(!rig.anyStaging() && !rig.journal());
 }
 
-// An archive with two app folders, one of them somebody else's: refused whole, and neither folder is touched or created.
+// An archive with two app folders, one of them somebody else's: asks once for the foreign one. Declined: neither folder is touched or
+// created. Confirmed: both are installed, the foreign folder keeps its other files.
 static void testMultiDirWithForeignFolder() {
 	LoopbackServer srv;
 	Temp scratch;
@@ -864,11 +937,107 @@ static void testMultiDirWithForeignFolder() {
 	                                                zfile("apps/foreign/boot.dol", "n"), zfile("apps/foreign/new.txt", "n")});
 	CHECK(makeDirs(rig.root + "/apps/foreign"));
 	CHECK(spit(rig.root + "/apps/foreign/boot.dol", "theirs"));
-	const Outcome o = rig.run(fullSpec(rig, srv, zb));
-	CHECK(o.state == JobState::Failed && o.error == "A folder foreign already exists on the SD card.");
+	CHECK(spit(rig.root + "/apps/foreign/save.dat", "theirs too"));
+	rig.answer = false;
+	Outcome o = rig.run(fullSpec(rig, srv, zb));
+	CHECK(rig.asks == 1 && rig.asked.replaceDirs.size() == 1 && rig.asked.replaceDirs[0] == "foreign" && !o.found);
 	CHECK(!there(rig.root + "/apps/fullapp"));                                            // the good folder was not created either
 	CHECK(fileText(rig.root + "/apps/foreign/boot.dol") == "theirs" && !there(rig.root + "/apps/foreign/new.txt"));
 	CHECK(!rig.anyStaging() && !rig.journal() && !there(rig.root + "/apps/OpenShop/installed/fullapp.json"));
+	rig.answer = true;
+	o = rig.run(fullSpec(rig, srv, zb));
+	CHECK(rig.asks == 2 && o.state == JobState::Done);
+	CHECK(fileText(rig.root + "/apps/fullapp/boot.dol") == "n" && fileText(rig.root + "/apps/foreign/boot.dol") == "n" &&
+	      fileText(rig.root + "/apps/foreign/new.txt") == "n" && fileText(rig.root + "/apps/foreign/save.dat") == "theirs too");
+	const ManifestLoad ml = loadManifest(rig.root, "fullapp", "sd");
+	CHECK(ml.status == LoadStatus::Ok && ml.manifest.dirs.size() == 2);
+	for (const ManifestDir& d : ml.manifest.dirs) {
+		if (d.path == "apps/foreign") CHECK(!d.created && !d.adopted && d.files.size() == 2);
+		else CHECK(d.path == "apps/fullapp" && d.created);
+	}
+	CHECK(!rig.anyStaging() && !rig.journal());
+}
+
+// Both questions at once (an undeclared folder and a foreign app folder): ONE request, one answer.
+static void testBothQuestions() {
+	LoopbackServer srv;
+	Temp scratch;
+	Rig rig(true, true, 20, true);
+	const std::string zb = buildZipBytes(scratch, {zdir("apps/"), zdir("apps/fullapp/"), zfile("apps/fullapp/boot.dol", "n"), zdir("apps/foreign/"),
+	                                                zfile("apps/foreign/boot.dol", "n"), zdir("extra/"), zfile("extra/y.txt", "y")});
+	CHECK(makeDirs(rig.root + "/apps/foreign"));
+	CHECK(spit(rig.root + "/apps/foreign/boot.dol", "theirs"));
+	rig.answer = true;
+	const Outcome o = rig.run(fullSpec(rig, srv, zb));
+	CHECK(rig.asks == 1 && rig.asked.replaceDirs.size() == 1 && rig.asked.undeclared.size() == 1 && o.state == JobState::Done);
+	CHECK(fileText(rig.root + "/apps/foreign/boot.dol") == "n" && fileText(rig.root + "/extra/y.txt") == "y" && fileText(rig.root + "/apps/fullapp/boot.dol") == "n");
+}
+
+// The paused job and everything around it: the job is the running head (a Cleanup job waits, the claim and journal hold), a cancel (the
+// user's, or the shutdown's) ends the wait cleanly, an unanswered question never blocks the main thread, and a dropped dialog does not answer.
+static void testPausedJob() {
+	LoopbackServer srv;
+	Temp scratch;
+	const std::string zb = buildZipBytes(scratch, {zdir("apps/"), zdir("apps/fullapp/"), zfile("apps/fullapp/boot.dol", "n"), zdir("extra/"), zfile("extra/y.txt", "y")});
+	for (int how = 0; how < 3; how++) { // 0: Jobs::cancel, 1: shutdown, 2: left waiting while Cleanup and a second job queue behind it
+		Rig rig(true, true, 20, true);
+		const JobId id = rig.jobs.add(JobKind::Install, fullSpec(rig, srv, zb));
+		CHECK(id != 0);
+		CHECK(pump(rig.jobs, [&] {
+			for (const JobView& v : rig.jobs.snapshot().line)
+				if (v.id == id && v.confirmPending) return true;
+			return false;
+		}));
+		CHECK(rig.anyStaging() && rig.journal() && !there(rig.root + "/extra") && !there(rig.root + "/apps/fullapp"));
+		// The main thread keeps running: update() is cheap and never waits on the worker, and the state stays put until somebody answers.
+		const uint32_t t0 = now();
+		for (int i = 0; i < 40; i++) {
+			rig.jobs.update();
+			SDL_Delay(5);
+		}
+		CHECK(now() - t0 < 2000);
+		const JobEntry* e = rig.jobs.queue().find(id);
+		CHECK(e && e->running && e->state == JobState::AwaitingConfirmation && !e->cell->inCommit() && rig.jobs.busy());
+		CHECK(rig.jobs.snapshot().line[0].state == JobState::AwaitingConfirmation && rig.jobs.snapshot().line[0].position == 0);
+		// While it waits a Cleanup job (and a second install) queue behind it and never touch its staging.
+		const JobId cl = rig.jobs.queueCleanup(rig.root, "sd");
+		CHECK(cl != 0);
+		for (int i = 0; i < 20; i++) {
+			rig.jobs.update();
+			SDL_Delay(10);
+		}
+		CHECK(rig.anyStaging() && rig.journal());
+		const JobEntry* ce = rig.jobs.queue().find(cl);
+		CHECK(ce && ce->state == JobState::Queued);
+		if (how == 0) {
+			CHECK(rig.jobs.cancel(id)); // Cancelled at once; the worker ends the wait within one poll and scrubs
+			CHECK(!rig.jobs.answerConfirmation(id, true)); // no question to answer any more
+			CHECK(pump(rig.jobs, [&] { return rig.jobs.queue().activeCount() == 0; }));
+			CHECK(!rig.anyStaging() && !rig.journal() && !there(rig.root + "/extra") && !there(rig.root + "/apps/fullapp"));
+			for (const JobView& v : rig.jobs.snapshot().history) CHECK(v.id != id);
+		} else if (how == 1) {
+			const uint32_t s0 = now();
+			rig.jobs.beginShutdown();
+			rig.worker.cancelAll();
+			rig.jobs.shutdown();
+			CHECK(now() - s0 < 3000);
+			CHECK(!rig.anyStaging() && !rig.journal() && !there(rig.root + "/extra") && !there(rig.root + "/apps/fullapp"));
+			CHECK(!there(rig.root + "/apps/OpenShop/installed/fullapp.json"));
+		} else {
+			// A dialog that was dropped (resetTo, Refresh) answers nothing: the snapshot still shows the open question, so App raises it again.
+			for (int i = 0; i < 10; i++) {
+				rig.jobs.update();
+				bool open = false;
+				for (const JobView& v : rig.jobs.snapshot().line) open = open || (v.id == id && v.confirmPending);
+				CHECK(open);
+				SDL_Delay(5);
+			}
+			CHECK(rig.jobs.answerConfirmation(id, true)); // answered yes later: the job carries on, Cleanup runs after it
+			CHECK(pump(rig.jobs, [&] { return rig.jobs.queue().activeCount() == 0; }));
+			CHECK(fileText(rig.root + "/extra/y.txt") == "y" && fileText(rig.root + "/apps/fullapp/boot.dol") == "n");
+			CHECK(!rig.anyStaging() && !rig.journal());
+		}
+	}
 }
 
 // A FILE where an outside folder must go: the commit refuses at plan time (nothing changed). The job fails as an unsupported layout, its
@@ -903,16 +1072,20 @@ static void testRecordsUnreadable() {
 		CHECK(makeDirs(rig.root + "/apps/fullapp"));
 		CHECK(spit(rig.root + "/apps/fullapp/boot.dol", "another app's"));
 		CHECK(spit(rig.root + "/apps/OpenShop/installed/other.json", "{ garbage"));
+		// (Increment 10) The owner cannot be ruled out, so the folder is treated as foreign: the replace question, never a silent adoption.
+		rig.answer = false;
 		Outcome o = rig.run(fullSpec(rig, srv, zb));
-		CHECK(o.state == JobState::Failed && o.error == unreadable);
-		CHECK(o.error == "Couldn't read the list of installed apps on the SD card.");
+		// It is named like the app, so it is the "can't tell" variant (unsureDirs), not a claim that it belongs to another app.
+		CHECK(rig.asks == 1 && rig.asked.replaceDirs.empty() && rig.asked.unsureDirs.size() == 1 && rig.asked.unsureDirs[0] == "fullapp" && !o.found);
 		CHECK(fileText(rig.root + "/apps/fullapp/boot.dol") == "another app's");
 		CHECK(!rig.anyStaging() && !rig.journal() && !there(rig.root + "/config") && !there(rig.root + "/apps/OpenShop/installed/fullapp.json"));
 		// (b) the same card, apps/fullapp absent: nobody's folder is at stake, a new install goes ahead.
 		std::error_code ec;
 		fs::remove_all(rig.root + "/apps/fullapp", ec);
+		rig.answer.reset();
+		rig.asks = 0;
 		o = rig.run(fullSpec(rig, srv, zb));
-		CHECK(o.state == JobState::Done && fileText(rig.root + "/apps/fullapp/boot.dol") == patternBody(150000));
+		CHECK(rig.asks == 0 && o.state == JobState::Done && fileText(rig.root + "/apps/fullapp/boot.dol") == patternBody(150000));
 		// (c) our own record now exists and lists the folder: updating it is fine although the other record is still corrupt.
 		CHECK(spit(rig.root + "/apps/fullapp/save.dat", "save"));
 		o = rig.run(fullSpec(rig, srv, zb));
@@ -1081,6 +1254,8 @@ int main() {
 	testUsbDevice();
 	testReinstallAfterUserDeletedFolder();
 	testMultiDirWithForeignFolder();
+	testBothQuestions();
+	testPausedJob();
 	testPlanTimeRefusalScrubs();
 	testRecordsUnreadable();
 	testShutdownDuringExtractAndHandOver();

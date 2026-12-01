@@ -15,6 +15,7 @@
 #include "core/NameRules.h"
 #include "core/Version.h"
 #include "gfx/Theme.h"
+#include "install/ConfirmFlow.h"
 #include "install/Recovery.h"
 #include "net/HttpWii.h"
 #include "platform/Platform.h"
@@ -108,6 +109,11 @@ bool App::init(int argc, char** argv) {
 			install::Installer::Config ic;
 			ic.worker = &worker_;
 			ic.removeRoots = jc.removeRoots;
+#if OPENSHOP_INSTALLER_TESTHOOKS
+			ic.devUndeclared = opts.undeclared; // DEBUGTOOLS builds only (Increment 10)
+#else
+			if (!opts.undeclared.empty()) LOG("Dev options: undeclared=%s only works in the DEBUGTOOLS build (./dev builds it by itself); ignored", opts.undeclared.c_str());
+#endif
 			installer_ = std::make_unique<install::Installer>(std::move(ic));
 			jobs_.setRunner(install::JobKind::Install, installer_->runner(install::JobKind::Install)); // download, verify, extract, commit (Increments 8, 8a)
 			jobs_.setRunner(install::JobKind::Update, installer_->runner(install::JobKind::Update));
@@ -375,23 +381,113 @@ bool App::retryInstall(install::JobId failedId, const AppEntry& app, std::string
 	return queueInstallImpl(app, failedId, why, devBadMd5);
 }
 
-bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::string* why, bool devBadMd5) {
+bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::string* why, bool devBadMd5, uint32_t confirmedFlags) {
 	auto refuse = [&](const std::string& msg) {
 		LOG("install: %s not queued: %s", app.slug.c_str(), msg.c_str());
 		if (why) *why = msg;
 		return false;
 	};
-	// Until Increment 10 the flagged apps (WRITES_TO_NAND, DEPRECATED) are not installable, on EVERY path that queues an install
-	// (Download, Try again, the dev install= hook). Increment 10 deletes this check, and Detail's flagRefusal input with it.
-	if (std::string why2 = install::flagRefusalText(app); !why2.empty()) return refuse(why2);
 	if (!jobs_.running()) return refuse(install::installErrorText(install::InstallError::Unavailable));
-	const install::JobSpec spec = install::makeInstallSpec(app, appsRoot(), install::deviceId(appsDevice()), devBadMd5);
+	install::JobSpec spec = install::makeInstallSpec(app, appsRoot(), install::deviceId(appsDevice()), devBadMd5);
 	const install::PreflightResult pf = install::queueTimeCheck(spec, appsDevice(), SDL_GetTicks());
 	if (!pf.ok()) return refuse(pf.message);
+	// (Increment 10) The flags that need a confirmation (WRITES_TO_NAND, DEPRECATED) are asked about in ONE dialog before anything is
+	// queued, on every path (Download, Try again, the dev install= hook). Only values are captured: the app is looked up again by slug.
+	if (const uint32_t need = install::confirmFlags(app) & ~confirmedFlags) {
+		if (dialog) return refuse("Another question is waiting for your answer.");
+		const install::ConfirmText t = install::flagConfirmText(need, app.name, appsDevice());
+		Dialog d;
+		d.title = t.title;
+		d.message = t.message;
+		d.warning = t.warning;
+		d.footnote = t.footnote;
+		d.buttons = {"Cancel", t.confirmLabel};
+		d.cancelIndex = 0;   // B cancels
+		d.focusIndex = 0;    // Cancel is focused, the answer a stray A press gives
+		d.primaryIndex = 1;
+		d.pausesMusic = false;
+		const std::string slug = app.slug, name = app.name;
+		const uint32_t flags = need | confirmedFlags;
+		const install::Device shownDevice = appsDevice(); // the "Installs to: ..." line this dialog shows
+		LOG("install: %s needs a confirmation first (flags %u)", slug.c_str(), (unsigned)flags);
+		d.onChoose = [this, slug, name, retryOf, devBadMd5, flags, confirmedFlags, shownDevice](int i) {
+			if (i != 1) {
+				LOG("install: %s was not confirmed", slug.c_str());
+				return;
+			}
+			const AppEntry* a = catalog_.find(slug);
+			std::string why2;
+			if (!a) why2 = "This app is no longer in the catalog.";
+			else if (appsDevice() != shownDevice) {
+				// "Show apps on" changed while the dialog was open: what the user agreed to named another device. Ask again with the new one
+				// (or, if that is refused now, say why), never queue on a device the dialog did not show.
+				LOG("install: %s: the apps device changed while the question was open; asking again", slug.c_str());
+				if (queueInstallImpl(*a, retryOf, &why2, devBadMd5, confirmedFlags)) return;
+			} else if (queueInstallImpl(*a, retryOf, &why2, devBadMd5, flags)) return;
+			Dialog n;
+			n.title = "Can't download " + name;
+			n.message = why2;
+			n.primaryIndex = 0;
+			showDialog(std::move(n));
+		};
+		showDialog(std::move(d));
+		return true;
+	}
+	spec.confirmedFlags = confirmedFlags;
 	install::JobId id = retryOf ? jobs_.retry(retryOf, spec) : 0;
 	if (!id) id = jobs_.add(install::JobKind::Install, spec);
 	if (!id) return refuse(install::installErrorText(install::InstallError::Unavailable)); // add() returns 0 when the job system is not running
 	return true;
+}
+
+// The job the install worker paused after validating the archive (AwaitingConfirmation, Increment 10): the question comes from the
+// snapshot's copy of its request, raised only when no transition is running and no other dialog is open, so a resetTo or Refresh that
+// drops it makes it come back (the job keeps waiting; nothing is answered by a dropped dialog). The dialog closes by itself when the job
+// no longer has an open question (cancelled from elsewhere, the app is shutting down).
+void App::pollConfirmation() {
+	const install::ConfirmDecision dec = install::decideConfirmation(jobs_.snapshot(), dialog.has_value(), dialog ? dialog->ownerJob : 0, fadeDir != 0);
+	switch (dec.action) {
+	case install::ConfirmAction::None: return;
+	case install::ConfirmAction::Close:
+		LOG("Confirm: job %u has no open question any more; closing its dialog", (unsigned)dec.id);
+		dialog.reset();
+		dialogAnim = 0;
+		return;
+	case install::ConfirmAction::Raise:
+		for (const install::JobView& v : jobs_.snapshot().line)
+			if (v.id == dec.id) {
+				raiseConfirmDialog(v);
+				return;
+			}
+		return;
+	}
+}
+
+// How long a job-question dialog ignores Confirm and pointer clicks after its first drawn frame (Dialog::armDelayMs).
+static constexpr uint32_t kConfirmArmMs = 250;
+
+void App::raiseConfirmDialog(const install::JobView& v) {
+	const install::Device dev = install::parseDeviceId(v.device).value_or(appsDevice());
+	const install::ConfirmText t = install::folderConfirmText(v.confirm, v.name, dev, v.device.empty() ? std::string(install::deviceId(dev)) : v.device);
+	Dialog d;
+	d.title = t.title;
+	d.message = t.message;
+	d.footnote = t.footnote;
+	d.buttons = {"Cancel", t.confirmLabel};
+	d.cancelIndex = 0;
+	d.focusIndex = 0;
+	d.primaryIndex = 1;
+	d.maxBodyLines = 10;
+	const install::JobId id = v.id;
+	d.ownerJob = id;
+	d.armDelayMs = kConfirmArmMs; // a press meant for the screen underneath (the Download tap, a late A) must not answer it
+	d.onChoose = [this, id](int i) {
+		LOG("Confirm: job %u answered %s", (unsigned)id, i == 1 ? "yes" : "no");
+		jobs_.answerConfirmation(id, i == 1);
+	};
+	LOG("Confirm: raising the question of job %u (%zu undeclared folder(s), %zu existing app folder(s), %zu of unsure owner)", (unsigned)id,
+	    v.confirm.undeclared.size(), v.confirm.replaceDirs.size(), v.confirm.unsureDirs.size());
+	showDialog(std::move(d));
 }
 
 bool App::refreshCatalog() {
@@ -541,6 +637,7 @@ void App::run() {
 		worker_.drainResults();
 		jobs_.update(); // applies what the install worker reported, starts the next job, rebuilds the snapshot
 		pollJobToasts();
+		pollConfirmation(); // raises / closes the AwaitingConfirmation question (never mid-transition, never over another dialog)
 		devToastFeed();
 		if (opts.autoRefreshMs >= 0) autoRefreshTick();
 #ifdef OPENSHOP_DEBUGTOOLS
@@ -626,6 +723,8 @@ void App::run() {
 
 void App::drawDialog() {
 	Dialog& d = *dialog;
+	if (d.armDelayMs && !d.armAtMs) d.armAtMs = std::max<uint32_t>(1, SDL_GetTicks() + d.armDelayMs); // starts at the first drawn frame
+	const bool armed = install::confirmArmed(SDL_GetTicks(), d.armAtMs);
 	float W = (float)gfx.width(), H = (float)gfx.height();
 	dialogAnim = approach(dialogAnim, 1.0f, 14.0f, ui.dt);
 	float a = easeOutCubic(dialogAnim);
@@ -634,9 +733,47 @@ void App::drawDialog() {
 	gfx.fillRect({0, 0, W, H}, Color{30, 50, 70, (Uint8)(110 * a)});
 
 	float pw = std::min(W - 80, 480.0f);
-	auto lines = text.wrap(Font::Medium, 17, d.message, (int)pw - 64, 6);
+	const int bodyW = (int)pw - 64;
+	// The message is wrapped paragraph by paragraph ("\n\n" separates them, with a small gap instead of a blank line). When all of them do
+	// not fit maxBodyLines, the longest paragraph gives up a line at a time (down to two), so every paragraph stays visible.
+	std::vector<std::vector<std::string>> paras;
+	{
+		std::vector<std::string> parts;
+		size_t at = 0;
+		for (;;) {
+			const size_t br = d.message.find("\n\n", at);
+			parts.push_back(d.message.substr(at, br == std::string::npos ? br : br - at));
+			if (br == std::string::npos) break;
+			at = br + 2;
+		}
+		for (const std::string& part : parts)
+			if (!part.empty()) paras.push_back(text.wrap(Font::Medium, 17, part, bodyW, 0));
+		auto total = [&] { size_t n = 0; for (auto& v : paras) n += v.size(); return n; };
+		while (total() > (size_t)std::max(1, d.maxBodyLines)) {
+			size_t big = 0;
+			for (size_t i = 1; i < paras.size(); i++) if (paras[i].size() > paras[big].size()) big = i;
+			if (paras.empty()) break;
+			const size_t keep = paras[big].size() > 2 || paras.size() == 1 ? paras[big].size() - 1 : 0;
+			if (keep == 0) break; // every paragraph is at its minimum: draw them all
+			std::string joined;
+			for (const std::string& l : paras[big]) joined += (joined.empty() ? "" : " ") + l;
+			paras[big] = text.wrap(Font::Medium, 17, joined, bodyW, (int)keep);
+		}
+	}
+	std::vector<std::string> warnLines, footLines;
+	if (d.kind == Dialog::Kind::Message) {
+		if (!d.warning.empty()) warnLines = text.wrap(Font::Medium, 17, d.warning, bodyW, 6);
+		if (!d.footnote.empty()) footLines = text.wrap(Font::Medium, 15, d.footnote, bodyW, 2);
+	}
 	float lh = (float)text.lineHeight(Font::Medium, 17);
-	float bodyH = lines.size() * lh + (d.kind == Dialog::Kind::Progress ? 56 : 0);
+	const float lhFoot = (float)text.lineHeight(Font::Medium, 15);
+	// Paragraph gaps only between paragraphs that exist.
+	size_t msgLines = 0;
+	for (auto& v : paras) msgLines += v.size();
+	const float gapParas = paras.size() > 1 ? 10.0f * (float)(paras.size() - 1) : 0.0f;
+	const float gapWarn = (!paras.empty() && !warnLines.empty()) ? 10.0f : 0.0f;
+	const float gapFoot = (!paras.empty() || !warnLines.empty()) && !footLines.empty() ? 12.0f : 0.0f;
+	float bodyH = msgLines * lh + gapParas + warnLines.size() * lh + footLines.size() * lhFoot + gapWarn + gapFoot + (d.kind == Dialog::Kind::Progress ? 56 : 0);
 	float ph = 34 + 34 + 12 + bodyH + 26 + 46 + 24;
 	if (d.kind == Dialog::Kind::Progress && !d.cancellable) ph -= 46;
 	float scale = 0.92f + 0.08f * a;
@@ -647,9 +784,22 @@ void App::drawDialog() {
 	float y = p.y + 30;
 	text.drawIn(Font::Bold, 22, d.title, {p.x + 32, y, p.w - 64, 34}, theme::text, Align::Center);
 	y += 34 + 12;
-	for (auto& l : lines) {
-		text.draw(Font::Medium, 17, l, p.cx(), y, theme::textMuted, Align::Center);
+	for (size_t pi = 0; pi < paras.size(); pi++) {
+		if (pi) y += 10;
+		for (auto& l : paras[pi]) {
+			text.draw(Font::Medium, 17, l, p.cx(), y, theme::textMuted, Align::Center);
+			y += lh;
+		}
+	}
+	y += gapWarn;
+	for (auto& l : warnLines) {
+		text.draw(Font::Medium, 17, l, p.cx(), y, theme::warn, Align::Center);
 		y += lh;
+	}
+	y += gapFoot;
+	for (auto& l : footLines) {
+		text.draw(Font::Medium, 15, l, p.cx(), y, theme::textMuted, Align::Center);
+		y += lhFoot;
 	}
 
 	if (d.kind == Dialog::Kind::Progress) {
@@ -685,7 +835,7 @@ void App::drawDialog() {
 	// destructive button: pressing A at once must not delete anything. Set explicitly so Ui's own fallback (the first
 	// item on the layer) can never land on it.
 	auto safe = [&](int i) { return i >= 0 && i < n && i != d.destructiveIndex; };
-	int start = safe(d.primaryIndex) ? d.primaryIndex : safe(d.cancelIndex) ? d.cancelIndex : -1;
+	int start = safe(d.focusIndex) ? d.focusIndex : safe(d.primaryIndex) ? d.primaryIndex : safe(d.cancelIndex) ? d.cancelIndex : -1;
 	for (int i = 0; start < 0 && i < n; i++) if (safe(i)) start = i;
 	for (int i = 0; i < n; i++) {
 		Id id = makeId("dialog:button", (uint32_t)i);
@@ -693,10 +843,11 @@ void App::drawDialog() {
 		if (pillButton(ui, id, {bx + i * (bw + 16), by, bw, 46}, d.buttons[i], {.style = style})) chosen = i;
 		if (i != start) continue;
 		ui.setDefaultFocus(id);
-		// A non-destructive primary is focused straight away for D-pad / keyboard users (A answers at once). Only
-		// when no pointer is aimed and nothing is focused yet, so it never fights the Wii Remote.
-		if (i == d.primaryIndex) ui.focusForDpad(id);
+		// A non-destructive primary (or the dialog's own focusIndex: Cancel in the confirm dialogs) is focused straight away for D-pad /
+		// keyboard users (A answers at once). Only when no pointer is aimed and nothing is focused yet, so it never fights the Wii Remote.
+		if (d.focusIndex >= 0 || i == d.primaryIndex) ui.focusForDpad(id);
 	}
+	if (!armed && chosen >= 0) chosen = -1; // a job question ignores Confirm and clicks for its first moments (Dialog::armDelayMs); B still cancels
 	if (chosen < 0 && ui.pressed(BTN_BACK)) { chosen = d.cancelIndex; audio::play(audio::Sfx::Back); }
 	ui.popLayer();
 

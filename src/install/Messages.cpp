@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "install/Messages.h"
 
+#include <algorithm>
+#include <vector>
+
 namespace install {
 
 const char* deviceName(Device d) { return deviceLabel(d); }
@@ -91,11 +94,90 @@ std::string refusalText(InstallRefusal r, uint64_t archiveSize) {
 	return "This app can't be installed.";
 }
 
-std::string flagRefusalText(const AppEntry& app) {
-	if (app.hasFlag("WRITES_TO_NAND"))
-		return "This app can change your console's system memory, so it can't be installed from OpenShop yet.";
-	if (app.hasFlag("DEPRECATED")) return "This app is marked as deprecated, so it can't be installed from OpenShop yet.";
-	return {};
+uint32_t confirmFlags(const AppEntry& app) {
+	return (app.hasFlag("WRITES_TO_NAND") ? kFlagNand : 0u) | (app.hasFlag("DEPRECATED") ? kFlagDeprecated : 0u);
+}
+
+std::string shownName(const std::string& n) { return shown(n); }
+
+std::string installsToLine(Device device) {
+	return std::string("Installs to: ") + (device == Device::None ? "SD card or USB drive" : deviceName(device));
+}
+
+namespace {
+// `s` (already made safe by shown()) cut to `limit` bytes on a character boundary, "..." appended when cut.
+std::string cutTo(std::string s, size_t limit) {
+	if (s.size() > limit) {
+		size_t cut = limit - 3;
+		while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) cut--;
+		s = s.substr(0, cut) + "...";
+	}
+	return s;
+}
+// The title's app name: short enough for one line of the dialog (also used for the app in the body).
+std::string titleName(const std::string& name) { return cutTo(shown(name), 24); }
+// "<verb> the existing <dir> folder?" when that fits the dialog's title line (about 35 characters at 640x480, the body names the folder in
+// full), else the same question without the name.
+std::string folderTitle(const char* verb, const std::string& dir) {
+	const std::string named = std::string(verb) + " the existing " + shown(dir) + " folder?";
+	return named.size() <= 35 ? named : std::string(verb) + " the existing folder?";
+}
+// Up to three names (each cut to 24 bytes, `prefix` in front), then "and N more": "a, b, c and 2 more". The list never grows with the archive.
+std::string listNames(const std::vector<std::string>& v, const std::string& prefix) {
+	constexpr size_t kMaxNames = 3;
+	std::string s;
+	const size_t n = std::min(v.size(), kMaxNames);
+	for (size_t i = 0; i < n; i++) s += (i ? ", " : "") + prefix + cutTo(shown(v[i]), 24);
+	if (v.size() > n) s += " and " + std::to_string(v.size() - n) + " more";
+	return s;
+}
+} // namespace
+
+ConfirmText flagConfirmText(uint32_t flags, const std::string& name, Device device) {
+	ConfirmText t;
+	t.title = "Install " + titleName(name) + "?";
+	if (flags & kFlagNand)
+		t.warning = "This app can change your console's system memory. Using it incorrectly can make your Wii stop working.";
+	if (flags & kFlagDeprecated) t.message = "This app is marked as deprecated. It may be out of date or no longer work.";
+	t.footnote = installsToLine(device);
+	t.confirmLabel = "Install";
+	return t;
+}
+
+ConfirmText folderConfirmText(const ConfirmRequest& req, const std::string& name, Device device, const std::string& deviceIdText) {
+	ConfirmText t;
+	const std::string app = titleName(name);
+	const std::string card = device == Device::None ? "card" : deviceName(device);
+	const std::string pre = deviceIdText + ":/apps/";
+	const size_t nRep = req.replaceDirs.size(), nUnsure = req.unsureDirs.size();
+	std::string rep, unsure, add;
+	if (nRep == 1) {
+		rep = pre + shown(req.replaceDirs[0]) + " is already on your " + card + " and doesn't look like part of " + app + ". Files that " + app +
+		      " also has will be replaced. Other files in the folder are kept.";
+	} else if (nRep > 1) {
+		rep = "These folders are already on your " + card + " and don't look like part of " + app + ": " + listNames(req.replaceDirs, pre) +
+		      ". Files that " + app + " also has will be replaced. Other files in the folders are kept.";
+	}
+	// A folder named like the app whose owner cannot be ruled out because some app records could not be read.
+	if (nUnsure == 1) {
+		unsure = "OpenShop can't tell whether " + pre + shown(req.unsureDirs[0]) +
+		         " belongs to another app, because some app records couldn't be read. Files that " + app + " also has will be replaced. Other files in the folder are kept.";
+	} else if (nUnsure > 1) {
+		unsure = "OpenShop can't tell whether these folders belong to another app, because some app records couldn't be read: " +
+		         listNames(req.unsureDirs, pre) + ". Files that " + app + " also has will be replaced. Other files in the folders are kept.";
+	}
+	if (!req.undeclared.empty())
+		add = app + " wants to add " + (req.undeclared.size() == 1 ? "a folder" : "folders") + " the shop didn't list: " + listNames(req.undeclared, "/") +
+		      ". Files already there with the same names will be replaced.";
+	if (nRep == 1 && nUnsure == 0) t.title = folderTitle("Replace", req.replaceDirs[0]);
+	else if (nRep == 0 && nUnsure == 1) t.title = folderTitle("Use", req.unsureDirs[0]);
+	else if (nRep + nUnsure > 1) t.title = "Replace existing folders?";
+	else t.title = req.undeclared.size() == 1 ? "Add a new folder?" : "Add new folders?";
+	for (const std::string* para : {&rep, &unsure, &add})
+		if (!para->empty()) t.message += (t.message.empty() ? "" : "\n\n") + *para;
+	t.footnote = installsToLine(device);
+	t.confirmLabel = nRep ? "Replace" : "Continue";
+	return t;
 }
 
 std::string downloadErrorText(HttpError e, int status) {

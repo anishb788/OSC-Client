@@ -15,6 +15,7 @@
 #include <deque>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace install {
@@ -38,7 +39,7 @@ enum class JobState {
 	Downloading,
 	Verifying,
 	Installing,
-	AwaitingConfirmation, // wired in Increment 10
+	AwaitingConfirmation, // Increment 10: the archive is validated and the user must answer a question before anything is extracted
 	Finalizing,
 	Done,
 	Failed,
@@ -56,11 +57,21 @@ enum class Stage : uint8_t {
 	Extracting,
 	Committing,
 	Finalizing,
+	Confirming, // Increment 10: paused after validation, waiting for the user's OK (nothing extracted yet, nothing outside staging changed)
 	Cleaning,   // Cleanup job
 	Sleeping,   // dev Sleep job
 };
 const char* stageLabel(Stage s); // UI-ready ("Downloading", "Installing", ...)
 JobState stateForStage(Stage s);
+
+// What the install worker asks the user after it has validated the archive and before it extracts a byte (Increment 10). Plain values (real
+// names from the archive, already validated by ZipExtract), copied into JobView for the UI.
+struct ConfirmRequest {
+	std::vector<std::string> undeclared;  // top-level folders outside apps/ that the shop's hint did not list
+	std::vector<std::string> replaceDirs; // app folders under apps/ that exist on the device and are not this app's (no manifest names them)
+	std::vector<std::string> unsureDirs;  // app folders named like the app (name == slug) with no record of it, while another app's record could not be read: the owner cannot be ruled out
+	bool empty() const { return undeclared.empty() && replaceDirs.empty() && unsureDirs.empty(); }
+};
 
 enum class DeleteScope : uint8_t { OnlyInstalled, Everything };
 
@@ -73,7 +84,7 @@ struct JobSpec {
 	std::vector<std::string> dirs;  // the catalog's subdirectories hint (never a delete list)
 	std::string targetRoot;         // the device root the job acts on ("sd:", "./sdcard", ...), copied at queue time
 	std::string device;             // "sd" | "usb": which device targetRoot is (the journal is bound to it)
-	uint32_t confirmedFlags = 0;    // the warnings the user confirmed (Increment 10)
+	uint32_t confirmedFlags = 0;    // the warnings the user confirmed before the job was queued (install::kFlagNand | kFlagDeprecated, Confirm.h)
 	DeleteScope deleteScope = DeleteScope::OnlyInstalled;
 	// Cleanup: targetRoot and device only. Sleep (dev): how long, whether the last stretch counts as a commit, whether it fails.
 	uint32_t sleepMs = 3000;
@@ -95,6 +106,18 @@ public:
 		total_.store(sat(total), std::memory_order_relaxed);
 	}
 	bool cancelled() const { return phase_.load(std::memory_order_acquire) == kCancelled; }
+	// The question channel (Increment 10). The worker publishes ONE request, then polls confirmAnswer() (and cancelled()) every few
+	// milliseconds; it never blocks the main thread and holds no lock. The request is written before the release store that publishes it
+	// and is never touched again, so the main thread may read it (after an acquire load saw it pending) without a mutex.
+	enum class Answer : uint8_t { None, Yes, No };
+	void requestConfirmation(ConfirmRequest r) {
+		req_ = std::move(r);
+		gate_.store(kAsk, std::memory_order_release);
+	}
+	Answer confirmAnswer() const {
+		const int g = gate_.load(std::memory_order_acquire);
+		return g == kYes ? Answer::Yes : g == kNo ? Answer::No : Answer::None;
+	}
 	// Call just before the first change outside staging. False: the job was cancelled first, so do not commit.
 	bool enterCommit() {
 		int expect = kRunning;
@@ -112,6 +135,13 @@ public:
 	uint64_t total() const { return total_.load(std::memory_order_relaxed); }
 	bool inCommit() const { return phase_.load(std::memory_order_acquire) == kCommit; }
 	bool finished() const { return phase_.load(std::memory_order_acquire) == kFinished; }
+	// The request while the worker waits for an answer (null before it asks and after it was answered). Main thread.
+	const ConfirmRequest* confirmation() const { return gate_.load(std::memory_order_acquire) == kAsk ? &req_ : nullptr; }
+	// Answers a pending question. False when none is pending (not asked yet, or already answered).
+	bool answerConfirmation(bool yes) {
+		int expect = kAsk;
+		return gate_.compare_exchange_strong(expect, yes ? kYes : kNo, std::memory_order_acq_rel);
+	}
 	// True when the flag is set now or was set before. False when the job is committing (enterCommit won) or its runner has already
 	// returned (markFinished): in both cases the job will end with the result it has.
 	bool requestCancel() {
@@ -122,6 +152,9 @@ public:
 private:
 	static uint32_t sat(uint64_t v) { return v > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<uint32_t>(v); }
 	enum : int { kRunning = 0, kCancelled = 1, kCommit = 2, kFinished = 3 };
+	enum : int { kNone = 0, kAsk = 1, kYes = 2, kNo = 3 };
+	std::atomic<int> gate_{kNone};
+	ConfirmRequest req_; // written by the worker before gate_ becomes kAsk, read by the main thread only while it is kAsk
 	std::atomic<uint8_t> stage_{static_cast<uint8_t>(Stage::Waiting)};
 	std::atomic<uint32_t> done_{0}, total_{0};
 	std::atomic<int> phase_{kRunning};

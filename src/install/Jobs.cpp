@@ -178,6 +178,13 @@ JobId Jobs::addWithRunner(JobKind kind, JobSpec spec, Runner r) {
 	return id;
 }
 
+bool Jobs::answerConfirmation(JobId id, bool yes) {
+	if (!started_ || stopping_) return false;
+	const JobEntry* e = q_.find(id);
+	if (!e || !e->running || e->state != JobState::AwaitingConfirmation) return false;
+	return e->cell->answerConfirmation(yes);
+}
+
 JobId Jobs::retry(JobId id, JobSpec spec) {
 	if (!started_ || stopping_) return 0;
 	return q_.retry(id, std::move(spec));
@@ -322,6 +329,11 @@ JobView Jobs::view(const JobEntry& e) const {
 		v.total = e.cell->total();
 		v.inCommit = e.cell->inCommit();
 		v.cancelling = e.state == JobState::Cancelled;
+		if (e.state == JobState::AwaitingConfirmation)
+			if (const ConfirmRequest* r = e.cell->confirmation()) {
+				v.confirmPending = true;
+				v.confirm = *r;
+			}
 	}
 	return v;
 }

@@ -41,6 +41,7 @@ const char* stageLabel(Stage s) {
 	case Stage::Extracting: return "Unpacking";
 	case Stage::Committing: return "Installing";
 	case Stage::Finalizing: return "Finishing";
+	case Stage::Confirming: return "Waiting for your OK";
 	case Stage::Cleaning: return "Cleaning up";
 	case Stage::Sleeping: return "Working";
 	}
@@ -52,6 +53,7 @@ JobState stateForStage(Stage s) {
 	case Stage::Downloading: return JobState::Downloading;
 	case Stage::Verifying: return JobState::Verifying;
 	case Stage::Finalizing: return JobState::Finalizing;
+	case Stage::Confirming: return JobState::AwaitingConfirmation;
 	case Stage::Waiting:
 	case Stage::Checking:
 	case Stage::Extracting:
@@ -96,7 +98,7 @@ bool JobQueue::markStarted(JobId id) {
 
 void JobQueue::syncRunning() {
 	for (JobEntry& e : line_)
-		if (e.running && e.state != JobState::Cancelled && e.state != JobState::AwaitingConfirmation) e.state = stateForStage(e.cell->stage());
+		if (e.running && e.state != JobState::Cancelled) e.state = stateForStage(e.cell->stage());
 }
 
 void JobQueue::pushHistory(JobEntry e) {

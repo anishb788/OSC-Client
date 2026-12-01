@@ -87,7 +87,8 @@ public:
 	// save is logged and the switch still happens for this session. Increment 11 adds the re-scan.
 	// In the UsbMissing fallback (saved usb, session on the SD card) set(Sd) overwrites the saved usb with sd: that is the
 	// user's explicit choice. M4's row shows resolved(), not saved().
-	SetResult set(Device dev, std::string* reason = nullptr);
+	// `persist` false (the dev option appsdeviceswap=1): switch for this session only, write nothing and leave saved() alone.
+	SetResult set(Device dev, std::string* reason = nullptr, bool persist = true);
 
 private:
 	std::string iniPath_;

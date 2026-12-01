@@ -76,7 +76,7 @@ public:
 			Id id = makeId("list:row", (uint32_t)i);
 			if (ui.item(id, r)) app.push(makeDetailScreen(a));
 			if (i == 0) ui.setDefaultFocus(id);
-			drawRow(ui, r, ui.hover(id), a);
+			drawRow(app, ui, r, ui.hover(id), a);
 		}
 		ui.g.popClip();
 
@@ -116,7 +116,7 @@ private:
 		Catalog::sort(apps, sort);
 	}
 
-	void drawRow(Ui& ui, Rect r, float hov, const AppEntry& a) {
+	void drawRow(App& app, Ui& ui, Rect r, float hov, const AppEntry& a) {
 		drawCard(ui, r, hov, 12);
 		Rect g = r.inset(-2.5f * hov);
 		float ih = std::min(48.0f, g.h - 12);
@@ -126,7 +126,22 @@ private:
 		float tx = icon.right() + 16;
 		float rightW = 120;
 		float textW = g.right() - tx - rightW - 12;
-		ui.t.drawIn(Font::Bold, 18, a.name, {tx, g.y + 5, textW, 24}, theme::text);
+		// "Installed" / "Update available" chip after the name (Increment 11), when the index knows the app; the name gives way to it, and the chip
+		// always ends within the text column (tx + textW): a name too long to leave 60 px beside it keeps the whole column and the chip is left out.
+		// "Update available" only for `updatable` (installable, ownership known): the same rule as the Home count; any other matched app reads
+		// "Installed" (Detail shows "Can't be installed" for a non-installable one).
+		float nameW = textW;
+		if (const install::InstalledApp* ia = app.installed().find(a.slug)) {
+			const bool upd = ia->updatable;
+			const char* label = upd ? "Update available" : "Installed";
+			const float cw = chipWidth(ui, label, !upd);
+			if (textW - cw - 8 >= 60) {
+				nameW = std::min(textW, textW - cw - 8);
+				const float cx = tx + std::min((float)ui.t.width(Font::Bold, 18, a.name), nameW) + 8;
+				drawChip(ui, cx, g.y + 6, label, upd ? theme::orange : theme::ok, upd ? std::nullopt : std::optional<Icon>(Icon::Check));
+			}
+		}
+		ui.t.drawIn(Font::Bold, 18, a.name, {tx, g.y + 5, nameW, 24}, theme::text);
 		ui.t.drawIn(Font::Medium, 14, a.author + "  ·  " + a.shortDesc, {tx, g.y + 28, textW, 20}, theme::textMuted);
 
 		float rx = g.right() - 14;

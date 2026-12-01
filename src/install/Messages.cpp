@@ -133,14 +133,14 @@ std::string listNames(const std::vector<std::string>& v, const std::string& pref
 }
 } // namespace
 
-ConfirmText flagConfirmText(uint32_t flags, const std::string& name, Device device) {
+ConfirmText flagConfirmText(uint32_t flags, const std::string& name, Device device, bool update) {
 	ConfirmText t;
-	t.title = "Install " + titleName(name) + "?";
+	t.title = std::string(update ? "Update " : "Install ") + titleName(name) + "?";
 	if (flags & kFlagNand)
 		t.warning = "This app can change your console's system memory. Using it incorrectly can make your Wii stop working.";
 	if (flags & kFlagDeprecated) t.message = "This app is marked as deprecated. It may be out of date or no longer work.";
 	t.footnote = installsToLine(device);
-	t.confirmLabel = "Install";
+	t.confirmLabel = update ? "Update" : "Install";
 	return t;
 }
 

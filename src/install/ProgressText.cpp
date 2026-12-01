@@ -207,6 +207,15 @@ PrimaryView primaryView(const PrimaryInput& in) {
 		}
 		return workingView(in, a);
 	}
+	// Installed and current: the app stays "Installed" even if the shop could not install it again today.
+	if (in.index == PrimaryInput::Index::Current && in.last != PrimaryInput::Last::Failed) {
+		v.kind = PrimaryKind::Installed;
+		const std::string ver = versionLabel(in.installedVersion);
+		v.label = ver.empty() ? "Installed" : "Installed · " + ver;
+		v.enabled = false;
+		v.caption.push_back({"On your " + cardLabel(in.device)});
+		return v;
+	}
 	if (in.refusal != InstallRefusal::None) {
 		v.kind = PrimaryKind::CantInstall;
 		v.label = "Can't be installed";
@@ -227,11 +236,25 @@ PrimaryView primaryView(const PrimaryInput& in) {
 		}
 		return v;
 	}
-	if (in.last == PrimaryInput::Last::Done) {
+	if (in.index == PrimaryInput::Index::UpdateAvailable) {
+		const std::string cat = versionLabel(in.catalogVersion), had = versionLabel(in.installedVersion);
+		v.kind = PrimaryKind::Update;
+		v.label = cat.empty() ? "Update" : "Update to " + cat;
+		v.caption.push_back({(had.empty() ? std::string("Installed version unknown") : had + " installed") + " · " + formatSize(in.archiveSize) + " download"});
+		return v;
+	}
+	if (in.last == PrimaryInput::Last::Done) { // the scan has not answered (yet): this session's own install
 		v.kind = PrimaryKind::Installed;
 		v.label = "Installed";
 		v.enabled = false;
-		v.caption.push_back({"Ready on your " + cardLabel(in.device)});
+		v.caption.push_back({"On your " + cardLabel(in.device)});
+		return v;
+	}
+	if (in.checking) { // the installed-apps scan is out: do not offer a Download that might be an Update
+		v.kind = PrimaryKind::Checking;
+		v.label = "Checking…";
+		v.enabled = false;
+		v.caption.push_back({"Looking at your " + cardLabel(in.device)});
 		return v;
 	}
 	v.kind = PrimaryKind::Download;

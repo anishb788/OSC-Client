@@ -60,6 +60,9 @@ struct CarryResult {
 		std::string from, to;
 	};
 	std::vector<Renamed> renamed;
+	// Old boot files NOT carried over (names at the top of the app folder, as the old tree spells them): the new archive ships the OTHER
+	// boot file, so the old one is replaced and goes with the parked old tree (see carryOver).
+	std::vector<std::string> droppedBoot;
 	std::string error;
 	CarryFail fail = CarryFail::None;
 };
@@ -68,6 +71,11 @@ struct CarryResult {
 // dropped with the old tree); a folder against a file of the same name (either way round): the OLD entry is kept under
 // "<name>.old", ".old2", ... (the first name that neither tree has, in the same folder) and reported in `renamed`. Names compare with foldKeyUnicode. At most `maxItems` items and 32
 // levels (more is an error: the update is refused, not truncated).
+// BOOT FILES (user decision 2026-12-01, found in Dolphin): an update keeps old files the new archive does not ship, which would leave a
+// stale `boot.dol` next to a new `boot.elf` (or the reverse) for the Homebrew Channel to launch. So when the new tree's TOP level holds
+// boot.dol or boot.elf (any case) and the old top level holds the other one as a FILE, that old file is not carried over: it is replaced,
+// and goes with the parked old tree (rollback still restores it, the journal is unchanged). Only the top of the app folder; reported in
+// `droppedBoot`. If the new archive ships neither, or the same one, nothing changes.
 CarryResult carryOver(const ListFn& oldSide, const ListFn& newSide, size_t maxItems = kMaxJournalOps);
 
 // ---- commit -------------------------------------------------------------------------------------------------------------

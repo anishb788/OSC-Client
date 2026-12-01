@@ -15,8 +15,10 @@
 #include "gfx/IconCache.h"
 #include "gfx/Text.h"
 #include "install/AppsDevice.h"
+#include "install/InstalledIndex.h"
 #include "install/Installer.h"
 #include "install/Jobs.h"
+#include "install/ScanRunner.h"
 #include "net/NetSelfTest.h"
 #include "net/Worker.h"
 #include "ui/Toasts.h"
@@ -143,12 +145,12 @@ public:
 	install::Device appsDevice() const { return appsDevice_.resolved(); }
 	install::Device savedAppsDevice() const { return appsDevice_.saved(); }
 	install::Fallback appsDeviceFallback() const { return appsDevice_.fallback(); }
-	// Saves the choice and switches to it. Refused (with a UI-ready `reason`) while a job is queued or running (Increment 7
-	// replaces the busy placeholder with Jobs::busy) or when the device is not mounted. SwitchedNotSaved: switched for this
-	// session but the save failed (UI: "Couldn't remember this choice"). Increment 11 adds the re-scan. Main thread only.
-	install::AppsDeviceSetting::SetResult setAppsDevice(install::Device dev, std::string* reason = nullptr) {
-		return appsDevice_.set(dev, reason);
-	}
+	// Saves the choice and switches to it. Refused (with a UI-ready `reason`) when the device is not mounted or while a job is queued or
+	// running (Jobs::busy: a Scan job does not count). SwitchedNotSaved: switched for this session but the save failed (UI: "Couldn't
+	// remember this choice"). A switch clears the InstalledIndex and queues a new Scan for the selected device (the Home pill reads
+	// "Checking..." again); the scan of the old device, if one is out, is cancelled and its result dropped by epoch. `persist` false (the
+	// dev option appsdeviceswap=1) switches for this session only. Main thread only.
+	install::AppsDeviceSetting::SetResult setAppsDevice(install::Device dev, std::string* reason = nullptr, bool persist = true);
 	install::AppsDeviceSetting& appsDeviceSetting() { return appsDevice_; }
 	// The job system (Increment 7). Owned here, so it outlives every screen and every Refresh (resetTo and refreshCatalog() never
 	// touch it). Main thread only; screens read jobs().snapshot() and never hold anything from it across frames.
@@ -165,6 +167,15 @@ public:
 	// re-resolved from `app` (the caller looked the slug up in the catalog again). If `failedId` is no longer a Failed history entry
 	// (Clear finished) it simply queues a new job.
 	bool retryInstall(install::JobId failedId, const AppEntry& app, std::string* why = nullptr, bool devBadMd5 = false);
+	// Updates the installed `app` on the apps device (M3 Increment 11): the same queue-time path as queueInstall (pre-flight, the combined
+	// flag confirmation, a copied JobSpec), as an Update job. Detail's "Update to v..." pill and My apps' Update (Increment 14a) call it.
+	bool queueUpdate(const AppEntry& app, std::string* why = nullptr, bool devBadMd5 = false);
+	// Which apps are on the apps device and their versions (Increment 11); ready() once the Scan job has answered. Plain values: screens
+	// ask by slug every frame and never keep the pointer. Main thread only.
+	const install::InstalledIndex& installed() const { return index_; }
+	// The Home "My apps" pill's badge: "Checking..." until the first scan of the apps device has answered, then "N update(s)" when N > 0,
+	// otherwise "". Empty too when there is no apps device.
+	std::string myAppsBadge() const;
 	// Toasts (Increment 9a): App-owned, fed from the Jobs snapshot once per frame, drawn after the screen, under the dialog and the white fade. They
 	// outlive screens and Refresh. Main thread only.
 	toasts::Toasts& toasts() { return toasts_; }
@@ -206,7 +217,9 @@ private:
 	// The Install runner (Increment 8). Only holds shared state and the worker's address; the runner is registered with jobs_.
 	std::unique_ptr<install::Installer> installer_;
 	bool devInstallDone_ = false; // the install=<slug> dev trigger fires once per launch
+	bool devInstallPending_ = false;
 	void devInstallTick();
+	void devInstallRun(); // the queueing itself, once the first scan has answered: an Update when the apps device already has the app
 	void devToastTick(); // devtoast=<list>: queues the listed toasts once, when the first catalog is in
 	void devToastFeed(); // and feeds them to the model one at a time
 	std::deque<std::string> devToastItems_;
@@ -214,7 +227,26 @@ private:
 	toasts::Toasts toasts_;
 	bool fallbackToastDone_ = false;
 	bool devToastDone_ = false;
-	bool queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::string* why, bool devBadMd5, uint32_t confirmedFlags = 0);
+	bool queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::string* why, bool devBadMd5, uint32_t confirmedFlags = 0,
+	                      install::JobKind kind = install::JobKind::Install);
+	// The installed-apps index (Increment 11), once per frame after Jobs::update(): refreshes the catalog side of the matching on a
+	// catalogGeneration() change (no rescan), starts a Scan when the apps device changed (start-up included), applies a scan result, and
+	// lets finished Install / Update jobs update the index directly.
+	void indexTick();
+	void startScan();
+	void pollScan();
+	void pollJobIndex();
+	install::CatalogRefs buildRefs() const;
+	install::InstalledIndex index_;
+	std::shared_ptr<install::ScanMailbox> scanBox_ = std::make_shared<install::ScanMailbox>();
+	install::CatalogRefs refs_;
+	uint32_t refsGeneration_ = 0;
+	bool scanStarted_ = false;       // a scan has been started for scanEpoch_
+	unsigned scanEpoch_ = 0;         // the apps-device epoch it was started under
+	install::JobId scanJob_ = 0;
+	uint32_t scanQueuedMs_ = 0;
+	install::JobId lastIndexJob_ = 0; // the newest finished job id the index has looked at
+	bool swapDone_ = false;          // appsdeviceswap=1 fires once, after the first scan
 	// The post-validation question (Increment 10): the worker's AwaitingConfirmation job, from the snapshot, once per frame.
 	void pollConfirmation();
 	void raiseConfirmDialog(const install::JobView& v);

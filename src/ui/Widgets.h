@@ -14,7 +14,8 @@ struct AppEntry;
 
 // Gloss presets in Theme.h. Destructive (red) is for confirming a deletion (M3). Disabled is greyed and does nothing when
 // activated, but still takes focus (so the D-pad can rest on it while a state changes under it): pillButton returns false for it.
-enum class Pill { Normal, Primary, Selected, Destructive, Disabled };
+// Installed (M3 Increment 11) is the green status capsule of an installed app: also inert, but green and white-on-green.
+enum class Pill { Normal, Primary, Selected, Destructive, Disabled, Installed };
 
 // White card with soft shadow; hov (0..1) grows it slightly and adds the blue focus ring.
 void drawCard(Ui& ui, Rect r, float hov, float radius = 14);

@@ -198,6 +198,24 @@ JobId Jobs::queueCleanup(const std::string& root, const std::string& device) {
 	return add(JobKind::Cleanup, std::move(s));
 }
 
+JobId Jobs::queueScan(const std::string& root, const std::string& device, uint32_t epoch) {
+	JobSpec s;
+	s.name = "Scan";
+	s.targetRoot = root;
+	s.device = device;
+	s.scanEpoch = epoch;
+	return add(JobKind::Scan, std::move(s));
+}
+
+int Jobs::cancelScans() {
+	std::vector<JobId> ids;
+	for (const JobEntry& e : q_.line())
+		if (e.kind == JobKind::Scan && e.state != JobState::Cancelled) ids.push_back(e.id);
+	int n = 0;
+	for (JobId id : ids) n += q_.cancel(id) ? 1 : 0;
+	return n;
+}
+
 void Jobs::queueDevSleeps(int n, uint32_t ms, bool failLast, bool commit, const std::string& root, const std::string& appSlug,
                           const std::string& appName, const std::string& failKind) {
 	for (int i = 1; i <= n; i++) {

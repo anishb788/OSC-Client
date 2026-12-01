@@ -43,6 +43,7 @@ const char* stageLabel(Stage s) {
 	case Stage::Finalizing: return "Finishing";
 	case Stage::Confirming: return "Waiting for your OK";
 	case Stage::Cleaning: return "Cleaning up";
+	case Stage::Scanning: return "Checking installed apps";
 	case Stage::Sleeping: return "Working";
 	}
 	return "?";
@@ -59,6 +60,7 @@ JobState stateForStage(Stage s) {
 	case Stage::Extracting:
 	case Stage::Committing:
 	case Stage::Cleaning:
+	case Stage::Scanning:
 	case Stage::Sleeping: return JobState::Installing;
 	}
 	return JobState::Installing;
@@ -210,7 +212,7 @@ JobId JobQueue::nextQueued() const {
 
 bool JobQueue::busy() const {
 	for (const JobEntry& e : line_)
-		if (e.kind != JobKind::Cleanup) return true;
+		if (e.kind != JobKind::Cleanup && e.kind != JobKind::Scan) return true;
 	return false;
 }
 

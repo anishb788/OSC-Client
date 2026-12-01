@@ -17,6 +17,7 @@
 #include "gfx/Theme.h"
 #include "install/ConfirmFlow.h"
 #include "install/Recovery.h"
+#include "install/Rules.h"
 #include "net/HttpWii.h"
 #include "platform/Platform.h"
 #ifdef OPENSHOP_DEBUGTOOLS
@@ -79,7 +80,7 @@ bool App::init(int argc, char** argv) {
 		appsDevice_.setBusy([this] { return jobs_.busy(); }); // any queued or running job but Cleanup (Increment 7)
 		appsDevice_.init(platform::dataDir() + "/appsdevice.ini", m, ov);
 		if (opts.appsDeviceSwap)
-			LOG("Apps device: appsdeviceswap=1 requested; it acts after the first scan (Increment 11), so nothing happens yet");
+			LOG("Apps device: appsdeviceswap=1 requested; it switches to the other device once, after the first scan (session only, not saved)");
 	}
 	{
 		// Journal-driven recovery (M3 Increment 6): finish or undo an install that was interrupted by a power cut or a crash, on
@@ -117,6 +118,7 @@ bool App::init(int argc, char** argv) {
 			installer_ = std::make_unique<install::Installer>(std::move(ic));
 			jobs_.setRunner(install::JobKind::Install, installer_->runner(install::JobKind::Install)); // download, verify, extract, commit (Increments 8, 8a)
 			jobs_.setRunner(install::JobKind::Update, installer_->runner(install::JobKind::Update));
+			jobs_.setRunner(install::JobKind::Scan, install::makeScanRunner(scanBox_)); // the installed-apps scan (Increment 11)
 			for (size_t i = 0; i < mounted.size(); i++) {
 				const install::RecoveryOutcome o = recovered[i].outcome;
 				if (o == install::RecoveryOutcome::LeftAlone || o == install::RecoveryOutcome::Failed) {
@@ -276,6 +278,12 @@ bool App::installCatalog(Catalog&& c, uint32_t token, bool fetchedFromNetwork) {
 // for that app the way the UI will. Works the same in Dolphin (devstart) and on the PC.
 void App::devInstallTick() {
 	if (devInstallDone_ || opts.installSlug.empty()) return;
+	devInstallPending_ = true; // runs from indexTick() once the installed-apps scan has answered, so an installed app is UPDATED (Increment 11)
+}
+
+void App::devInstallRun() {
+	if (!devInstallPending_ || index_.state() == install::InstalledIndex::State::Scanning) return;
+	devInstallPending_ = false;
 	devInstallDone_ = true;
 	const std::string& slug = opts.installSlug;
 	if (!isValidSlug(slug)) {
@@ -287,9 +295,11 @@ void App::devInstallTick() {
 		LOG("Dev install: no app '%s' in the catalog (%d apps), nothing queued", slug.c_str(), (int)catalog_.apps.size());
 		return;
 	}
-	LOG("Dev install: queueing %s%s", slug.c_str(), opts.testBadMd5 ? " with a wrong expected MD5 (badmd5=1)" : "");
+	const install::InstalledApp* have = index_.find(app->slug);
+	LOG("Dev install: queueing %s as %s%s", slug.c_str(), have ? "an UPDATE (the apps device has it)" : "an install", opts.testBadMd5 ? " with a wrong expected MD5 (badmd5=1)" : "");
 	std::string why;
-	if (!queueInstall(*app, &why, opts.testBadMd5)) LOG("Dev install: %s was refused: %s", slug.c_str(), why.c_str());
+	const bool ok = have ? queueUpdate(*app, &why, opts.testBadMd5) : queueInstall(*app, &why, opts.testBadMd5);
+	if (!ok) LOG("Dev install: %s was refused: %s", slug.c_str(), why.c_str());
 }
 
 // Dev trigger (devtoast= / --devtoast): when the first catalog is in, the listed toasts are fed to the model ONE AT A TIME (each when
@@ -377,11 +387,17 @@ void App::homeShown() {
 
 bool App::queueInstall(const AppEntry& app, std::string* why, bool devBadMd5) { return queueInstallImpl(app, 0, why, devBadMd5); }
 
+bool App::queueUpdate(const AppEntry& app, std::string* why, bool devBadMd5) {
+	return queueInstallImpl(app, 0, why, devBadMd5, 0, install::JobKind::Update);
+}
+
 bool App::retryInstall(install::JobId failedId, const AppEntry& app, std::string* why, bool devBadMd5) {
 	return queueInstallImpl(app, failedId, why, devBadMd5);
 }
 
-bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::string* why, bool devBadMd5, uint32_t confirmedFlags) {
+bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::string* why, bool devBadMd5, uint32_t confirmedFlags,
+                           install::JobKind kind) {
+	const bool isUpdate = kind == install::JobKind::Update;
 	auto refuse = [&](const std::string& msg) {
 		LOG("install: %s not queued: %s", app.slug.c_str(), msg.c_str());
 		if (why) *why = msg;
@@ -395,7 +411,7 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 	// queued, on every path (Download, Try again, the dev install= hook). Only values are captured: the app is looked up again by slug.
 	if (const uint32_t need = install::confirmFlags(app) & ~confirmedFlags) {
 		if (dialog) return refuse("Another question is waiting for your answer.");
-		const install::ConfirmText t = install::flagConfirmText(need, app.name, appsDevice());
+		const install::ConfirmText t = install::flagConfirmText(need, app.name, appsDevice(), isUpdate);
 		Dialog d;
 		d.title = t.title;
 		d.message = t.message;
@@ -410,7 +426,7 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 		const uint32_t flags = need | confirmedFlags;
 		const install::Device shownDevice = appsDevice(); // the "Installs to: ..." line this dialog shows
 		LOG("install: %s needs a confirmation first (flags %u)", slug.c_str(), (unsigned)flags);
-		d.onChoose = [this, slug, name, retryOf, devBadMd5, flags, confirmedFlags, shownDevice](int i) {
+		d.onChoose = [this, slug, name, retryOf, devBadMd5, flags, confirmedFlags, shownDevice, kind](int i) {
 			if (i != 1) {
 				LOG("install: %s was not confirmed", slug.c_str());
 				return;
@@ -422,10 +438,10 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 				// "Show apps on" changed while the dialog was open: what the user agreed to named another device. Ask again with the new one
 				// (or, if that is refused now, say why), never queue on a device the dialog did not show.
 				LOG("install: %s: the apps device changed while the question was open; asking again", slug.c_str());
-				if (queueInstallImpl(*a, retryOf, &why2, devBadMd5, confirmedFlags)) return;
-			} else if (queueInstallImpl(*a, retryOf, &why2, devBadMd5, flags)) return;
+				if (queueInstallImpl(*a, retryOf, &why2, devBadMd5, confirmedFlags, kind)) return;
+			} else if (queueInstallImpl(*a, retryOf, &why2, devBadMd5, flags, kind)) return;
 			Dialog n;
-			n.title = "Can't download " + name;
+			n.title = (kind == install::JobKind::Update ? "Can't update " : "Can't download ") + name;
 			n.message = why2;
 			n.primaryIndex = 0;
 			showDialog(std::move(n));
@@ -435,7 +451,7 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 	}
 	spec.confirmedFlags = confirmedFlags;
 	install::JobId id = retryOf ? jobs_.retry(retryOf, spec) : 0;
-	if (!id) id = jobs_.add(install::JobKind::Install, spec);
+	if (!id) id = jobs_.add(kind, spec);
 	if (!id) return refuse(install::installErrorText(install::InstallError::Unavailable)); // add() returns 0 when the job system is not running
 	return true;
 }
@@ -636,6 +652,7 @@ void App::run() {
 		if (in.quit) break;
 		worker_.drainResults();
 		jobs_.update(); // applies what the install worker reported, starts the next job, rebuilds the snapshot
+		indexTick();    // the installed-apps index: re-match, (re)start the scan, take its result, learn from finished jobs
 		pollJobToasts();
 		pollConfirmation(); // raises / closes the AwaitingConfirmation question (never mid-transition, never over another dialog)
 		devToastFeed();
@@ -856,4 +873,93 @@ void App::drawDialog() {
 		dialog.reset();
 		if (cb) cb(chosen);
 	}
+}
+
+// ---- the installed-apps index (Increment 11) ------------------------------------------------------------------------------------------
+
+install::CatalogRefs App::buildRefs() const {
+	install::CatalogRefs refs;
+	refs.reserve(catalog_.apps.size() * 2);
+	for (const AppEntry& a : catalog_.apps) refs[install::foldKey(a.slug)] = {a.slug, a.version, a.installable()};
+	return refs;
+}
+
+install::AppsDeviceSetting::SetResult App::setAppsDevice(install::Device dev, std::string* reason, bool persist) {
+	const auto r = appsDevice_.set(dev, reason, persist);
+	// A real switch bumped the epoch: drop what the old device showed NOW (Home reads "Checking..." in this very frame); the next indexTick() sees
+	// the new epoch and queues the scan. Not re-entrant: setAppsDevice() is also called from inside pollScan() (appsdeviceswap=1).
+	if (r != install::AppsDeviceSetting::SetResult::Refused && scanStarted_ && scanEpoch_ != appsDevice_.epoch()) index_.clear();
+	return r;
+}
+
+// A scan for the CURRENT apps device. A scan of a device we switched away from is cancelled (queued: removed; running: stops within
+// a folder) and, should it still deliver, its result is dropped because its epoch is stale.
+void App::startScan() {
+	if (scanStarted_) jobs_.cancelScans();
+	scanStarted_ = true;
+	scanEpoch_ = appsDevice_.epoch();
+	scanJob_ = 0;
+	if (!hasAppsDevice() || !jobs_.running()) {
+		index_.clear();
+		return;
+	}
+	index_.beginScan(scanEpoch_);
+	scanJob_ = jobs_.queueScan(appsRoot(), install::deviceId(appsDevice()), scanEpoch_);
+	scanQueuedMs_ = SDL_GetTicks();
+	if (!scanJob_) index_.clear();
+	else LOG("scan[%s]: queued (epoch %u)", install::deviceId(appsDevice()), scanEpoch_);
+}
+
+void App::pollScan() {
+	install::ScanResult r;
+	while (scanBox_->take(r)) {
+		const std::string dev = r.device;
+		const size_t n = r.apps.size();
+		if (index_.applyScan(std::move(r), appsDevice_.epoch(), refs_)) {
+			LOG("scan[%s]: applied, %zu app(s), %d match the catalog, %d with an update; %u ms from queueing to the result", dev.c_str(), n,
+			    index_.matchedCount(), index_.updateCount(), (unsigned)(SDL_GetTicks() - scanQueuedMs_));
+			// appsdeviceswap=1 (dev): once, after the first scan, switch to the other device for this session (never saved).
+			if (opts.appsDeviceSwap && !swapDone_) {
+				swapDone_ = true;
+				const install::Device other = appsDevice() == install::Device::Sd ? install::Device::Usb : install::Device::Sd;
+				std::string why;
+				LOG("Dev options: appsdeviceswap=1: switching to the %s", install::deviceLabel(other));
+				if (setAppsDevice(other, &why, false) == install::AppsDeviceSetting::SetResult::Refused)
+					LOG("Dev options: appsdeviceswap=1: refused: %s", why.c_str());
+			}
+		}
+		r = install::ScanResult();
+	}
+	// The job ended without a result (failed, cancelled for good, the worker stopped): stop saying "Checking...".
+	if (index_.state() == install::InstalledIndex::State::Scanning && scanJob_ && !scanBox_->pending() && !jobs_.queue().find(scanJob_)) {
+		LOG("scan: the scan job ended without a result; showing no installed apps");
+		index_.scanFailed();
+		scanJob_ = 0;
+	}
+}
+
+// Finished Install / Update jobs update the index directly (no rescan): the manifest the job wrote records the catalog version the job
+// carried, in the folder the job reports. Oldest first, each job once.
+void App::pollJobIndex() {
+	lastIndexJob_ = install::applyFinishedJobs(index_, jobs_.snapshot(), lastIndexJob_, install::deviceId(appsDevice()), refs_);
+}
+
+void App::indexTick() {
+	if (loads.generation() != refsGeneration_) { // a Refresh (or the first load): re-match with no rescan
+		refsGeneration_ = loads.generation();
+		refs_ = buildRefs();
+		index_.rematch(refs_);
+		LOG("index: re-matched for catalog generation %u: %d matched, %d with an update", refsGeneration_, index_.matchedCount(), index_.updateCount());
+	}
+	if (jobs_.running() && (!scanStarted_ || scanEpoch_ != appsDevice_.epoch())) startScan();
+	pollScan();
+	pollJobIndex();
+	devInstallRun();
+}
+
+std::string App::myAppsBadge() const {
+	if (!hasAppsDevice() || !jobs_.running()) return {};
+	if (!index_.ready()) return "Checking…";
+	const int n = index_.updateCount();
+	return n > 0 ? std::to_string(n) + (n == 1 ? " update" : " updates") : std::string();
 }

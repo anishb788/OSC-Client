@@ -18,6 +18,7 @@
 #include "install/AppsDevice.h"
 #include "install/JobQueue.h" // JobState, Stage
 #include "install/Jobs.h"     // JobSnapshot
+#include "install/VersionLabel.h" // versionLabel
 
 namespace install {
 
@@ -60,7 +61,9 @@ enum class PrimaryKind {
 	Queued,      // "Queued · 2nd in line"
 	Working,     // the progress capsule (downloading, checking, installing, finishing)
 	Failed,      // the blue Try again pill (or disabled when the app left the catalog), the reason in the caption
-	Installed,   // disabled "Installed" capsule (this session's history)
+	Update,      // the blue "Update to v<catalog version>" pill (Increment 11: the index says an update is available)
+	Checking,    // the disabled "Checking…" capsule while the apps device's first scan is out (no Download is offered meanwhile)
+	Installed,   // the green status capsule "Installed · v<version>" (the index, or this session's history while the scan has not answered)
 };
 
 struct CaptionLine {
@@ -105,6 +108,12 @@ struct PrimaryInput {
 	enum class Last { None, Done, Failed } last = Last::None;
 	std::string lastError;
 	bool lastCardMaybeChanged = false; // Failed: the card may not be settled (JobView::cardMaybeChanged)
+	// What the InstalledIndex says about this app on the apps device (Increment 11): not installed (or the scan has not answered yet),
+	// installed and current, or installed with a different catalog version.
+	enum class Index { None, Current, UpdateAvailable } index = Index::None;
+	std::string installedVersion; // the version found on the card ("" = unknown)
+	std::string catalogVersion;   // the catalog's version (the label of Update)
+	bool checking = false;        // the scan of the apps device is out and has not answered: the Download is replaced by a disabled "Checking…"
 };
 
 PrimaryView primaryView(const PrimaryInput& in);

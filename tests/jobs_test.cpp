@@ -22,6 +22,7 @@
 #include "install/AppsDevice.h"
 #include "install/Commit.h"
 #include "install/InstallWorker.h"
+#include "install/ScanRunner.h"
 #include "install/Jobs.h"
 #include "install/Messages.h"
 #include "install/Journal.h"
@@ -893,6 +894,114 @@ static void testConfirmationChannel() {
 	}
 }
 
+// The scan's meta.xml reads, with a gate: the g_parkAt-th read waits (on the worker thread) until g_release.
+static std::atomic<int> g_reads{0}, g_parkAt{-1};
+static std::atomic<bool> g_parked{false}, g_release{false};
+static ReadStatus hookRead(const char* path, std::string& out, size_t maxBytes) {
+	const int n = ++g_reads;
+	if (n == g_parkAt.load()) {
+		g_parked = true;
+		while (!g_release) SDL_Delay(1);
+	}
+	return readFileCapped(path, out, maxBytes);
+}
+
+// The Scan job (Increment 11): an internal job on the install worker whose result goes through the mailbox; it never counts as busy (the
+// device can be switched while it runs), cancelScans() removes queued scans, a cancelled one delivers nothing, the latest result wins.
+static void testScanJob() {
+	Temp t;
+	const std::string sd = t.path + "/sd", usb = t.path + "/usb";
+	put(sd + "/apps/Foo/meta.xml", "<app><name>Foo</name><version>1.0</version></app>");
+	put(sd + "/apps/Bar/meta.xml", "<app><name>Bar</name><version>2.0</version></app>");
+	fs::create_directories(usb + "/apps");
+	Jobs j;
+	CHECK(j.start(cfgFor(sd)));
+	auto box = std::make_shared<ScanMailbox>();
+	j.setRunner(JobKind::Scan, makeScanRunner(box));
+	AppsDeviceSetting s;
+	AppsDeviceSetting::Mounts m;
+	m.sd = m.usb = true;
+	m.sdRoot = sd;
+	m.usbRoot = usb;
+	s.init(t.path + "/appsdevice.ini", m);
+	s.setBusy([&j] { return j.busy(); });
+
+	// a gate job first, so the Scan is observably queued behind it
+	j.queueDevSleeps(1, 300, false, false, sd);
+	const JobId sc = j.queueScan(sd, "sd", 5);
+	CHECK(sc != 0);
+	CHECK(j.busy()); // the Sleep job (a user job) is busy; the Scan behind it does not change that
+	CHECK(pump(j, [&] { return allIdle(j); }));
+	ScanResult r;
+	CHECK(box->take(r) && r.epoch == 5 && r.device == "sd" && r.listed && r.apps.size() == 2 && !r.cancelled);
+	CHECK(!box->take(r) && !box->pending());
+	CHECK(j.snapshot().history.size() == 1 && j.snapshot().history[0].kind == JobKind::Sleep); // the Scan is in no history
+
+	// busy(): a queued or running Scan alone is not busy, and "Show apps on" can be switched meanwhile
+	j.queueDevSleeps(0, 0, false, false, sd);
+	const JobId sc2 = j.queueScan(sd, "sd", 6);
+	CHECK(sc2 != 0 && !j.busy() && !j.snapshot().busy);
+	std::string why;
+	CHECK(s.set(Device::Usb, &why) == AppsDeviceSetting::SetResult::Switched && s.resolved() == Device::Usb);
+	CHECK(pump(j, [&] { return allIdle(j); }));
+	CHECK(box->take(r) && r.epoch == 6); // delivered; App compares r.epoch with the setting's epoch and drops it (index_test)
+
+	// cancelScans(): a queued scan is removed and delivers nothing; no scan means 0
+	CHECK(j.cancelScans() == 0);
+	j.queueDevSleeps(1, 300, false, false, sd);
+	j.queueScan(sd, "sd", 7);
+	j.queueScan(usb, "usb", 8);
+	CHECK(j.cancelScans() == 2);
+	CHECK(pump(j, [&] { return allIdle(j); }));
+	CHECK(!box->take(r));
+
+	// a RUNNING scan that is cancelled mid-way: the meta.xml read hook parks the worker inside the scan (at the 3rd folder) until the test has
+	// cancelled; the scan must then stop at its next folder check, deliver nothing, and leave most folders unread. Deterministic: no race.
+	{
+		Jobs k;
+		CHECK(k.start(cfgFor(sd)));
+		auto kbox = std::make_shared<ScanMailbox>();
+		FileOps hooked;
+		hooked.read = hookRead;
+		k.setRunner(JobKind::Scan, makeScanRunner(kbox, hooked));
+		for (int i = 0; i < 60; i++) put(sd + "/apps/many" + std::to_string(i) + "/meta.xml", "<app><name>m</name><version>1</version></app>");
+		g_reads = 0; g_parkAt = 3; g_parked = false; g_release = false;
+		const JobId big = k.queueScan(sd, "sd", 9);
+		CHECK(pump(k, [&] { return g_parked.load(); })); // the worker is inside the scan, mid-folders
+		const JobEntry* e = k.queue().find(big);
+		CHECK(e && e->running);
+		CHECK(k.cancelScans() == 1);
+		g_release = true;
+		CHECK(pump(k, [&] { return allIdle(k); }, 20000));
+		ScanResult late;
+		CHECK(!kbox->take(late)); // a cancelled scan delivers nothing
+		CHECK(g_reads >= 3 && g_reads < 10); // it stopped at the next folder check: far fewer than the 62 folders were read
+		// a scan that is not cancelled reads them all, with the same hook
+		g_parkAt = -1;
+		g_reads = 0;
+		k.queueScan(sd, "sd", 10);
+		CHECK(pump(k, [&] { return allIdle(k); }, 20000));
+		CHECK(kbox->take(late) && late.epoch == 10 && g_reads == 62 && late.apps.size() == 62);
+		k.shutdown();
+		for (int i = 0; i < 60; i++) { std::error_code ec; fs::remove_all(sd + "/apps/many" + std::to_string(i), ec); }
+	}
+
+	// mailbox: the latest result wins, the app list is moved
+	ScanResult a1, a2;
+	a1.epoch = 1;
+	a1.apps.resize(3);
+	a2.epoch = 2;
+	box->put(std::move(a1));
+	box->put(std::move(a2));
+	CHECK(box->pending() && box->take(r) && r.epoch == 2 && r.apps.empty() && !box->pending());
+
+	// a scan on a device that has no apps/ at all: delivered, listed=false, nothing found
+	j.queueScan(t.path + "/nowhere", "sd", 10);
+	CHECK(pump(j, [&] { return allIdle(j); }));
+	CHECK(box->take(r) && !r.listed && r.apps.empty());
+	j.shutdown();
+}
+
 int main() {
 	testWorkerBasics();
 	testSequentialSleeps();
@@ -912,5 +1021,6 @@ int main() {
 	testNotRunning();
 	testBusyGuard();
 	testConfirmationChannel();
+	testScanJob();
 	return checkReport("jobs_test");
 }

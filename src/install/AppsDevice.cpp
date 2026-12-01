@@ -135,7 +135,7 @@ void AppsDeviceSetting::init(const std::string& iniPath, const Mounts& mounts, s
 	    root_.empty() ? "(none)" : root_.c_str());
 }
 
-AppsDeviceSetting::SetResult AppsDeviceSetting::set(Device dev, std::string* reason) {
+AppsDeviceSetting::SetResult AppsDeviceSetting::set(Device dev, std::string* reason, bool persist) {
 	auto refuse = [&](const char* why) {
 		if (reason) *reason = why;
 		LOG("Apps device: switch to %s refused: %s", deviceLabel(dev), why);
@@ -144,6 +144,13 @@ AppsDeviceSetting::SetResult AppsDeviceSetting::set(Device dev, std::string* rea
 	if (dev != Device::Sd && dev != Device::Usb) return refuse("Unknown device");
 	if (busy_ && busy_()) return refuse("Finish or cancel downloads first");
 	if (!(dev == Device::Sd ? mounts_.sd : mounts_.usb)) return refuse(dev == Device::Sd ? "No SD card found" : "No USB drive found");
+	if (!persist) {
+		if (dev == resolved_) return SetResult::Switched;
+		overridden_ = true; // a session-only switch, like the appsdevice= dev option
+		apply(dev);
+		LOG("Apps device: switched to %s for this session only (not saved) root=%s", deviceLabel(resolved_), root_.c_str());
+		return SetResult::Switched;
+	}
 	if (dev == resolved_ && dev == saved_ && dev == persisted_) {
 		LOG("Apps device: already %s (nothing to do)", deviceLabel(dev));
 		return SetResult::Switched;

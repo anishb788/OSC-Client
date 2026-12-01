@@ -7,7 +7,8 @@
 
 namespace platform {
 // One storage device. `root` is the prefix every path on it starts with: "sd:" / "usb:" on the Wii, the OPENSHOP_SD /
-// OPENSHOP_USB folders on the PC (defaults ./sdcard and ./usbdrive). App folders are always root + "/apps/" + dir.
+// OPENSHOP_USB folders on the PC, made ABSOLUTE and lexically normalised (defaults <cwd>/sdcard and <cwd>/usbdrive; symlinks are not resolved:
+// a "./" root would put a "." segment into the staging paths, which ZipExtract refuses). App folders are always root + "/apps/" + dir.
 struct StorageRoot {
 	std::string id;    // "sd" or "usb"
 	std::string label; // "SD card" or "USB drive"
@@ -45,7 +46,7 @@ void stackProbe();
 void poll(Input& in, float dt, int layoutW);
 bool widescreen();
 // Directory holding user files (bgm.mp3, cache, settings).
-// Wii: the app's folder on SD/USB, e.g. sd:/apps/OpenShop. PC: ./sdcard/apps/OpenShop.
+// Wii: the app's folder on SD/USB, e.g. sd:/apps/OpenShop. PC: <sd root>/apps/OpenShop by default (OPENSHOP_DATA overrides; its default is the relative sdcard/apps/OpenShop).
 const std::string& dataDir();
 const char* exitLabel();
 // The music key as the hint on Home names it: "Press 1 to toggle music" (Wii) / "Press F2 to toggle music" (PC).

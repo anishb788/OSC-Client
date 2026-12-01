@@ -24,6 +24,7 @@ const theme::Gloss& glossFor(Pill style) {
 	case Pill::Selected: return theme::glossSelected;
 	case Pill::Destructive: return theme::glossDestructive;
 	case Pill::Disabled: return theme::glossDisabled;
+	case Pill::Installed: return theme::glossInstalled;
 	case Pill::Normal: break;
 	}
 	return theme::glossNormal;
@@ -33,8 +34,9 @@ const theme::Gloss& glossFor(Pill style) {
 // Every button in the UI is drawn here (pills, top-bar capsules, arrows, keyboard keys, dialog buttons), so the
 // glossy look lives in one place: Gfx::glossyRoundRect with a preset from Theme.h.
 bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& spec) {
-	if (spec.style == Pill::Disabled) ui.silenceNextActivation(); // no click sound for something that does nothing
-	bool clicked = ui.item(id, r) && spec.style != Pill::Disabled;
+	const bool inert = spec.style == Pill::Disabled || spec.style == Pill::Installed;
+	if (inert) ui.silenceNextActivation(); // no click sound for something that does nothing
+	bool clicked = ui.item(id, r) && !inert;
 	float hov = ui.hover(id);
 	Rect g = r.inset(-2.0f * hov);
 	float rad = spec.radius >= 0 ? std::min(spec.radius, std::min(g.w, g.h) / 2) : std::min(g.w, g.h) / 2;

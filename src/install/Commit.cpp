@@ -105,8 +105,20 @@ bool carryRec(const ListFn& o, const ListFn& n, const std::string& oldRel, const
 	for (const DirEntry& e : oe) taken.insert(foldKeyUnicode(e.name));
 	std::sort(oe.begin(), oe.end(), [](const DirEntry& a, const DirEntry& b) { return a.name < b.name; });
 	auto join = [](const std::string& dir, const std::string& name) { return dir.empty() ? name : dir + "/" + name; };
+	// The top of the app folder (the recursion always passes a non-empty path below it): which boot files does the new tree ship?
+	const bool top = oldRel.empty() && newRel.empty();
+	const auto isFile = [&](const char* key) { const auto f = newByKey.find(key); return f != newByKey.end() && !f->second.isDir; };
+	const bool newDol = top && isFile("boot.dol");
+	const bool newElf = top && isFile("boot.elf");
 	for (const DirEntry& e : oe) {
 		const auto it = newByKey.find(foldKeyUnicode(e.name));
+		if (top && !e.isDir && it == newByKey.end()) {
+			const std::string k = foldKeyUnicode(e.name);
+			if ((k == "boot.dol" && newElf) || (k == "boot.elf" && newDol)) { // the other kind of boot file: replaced
+				r.droppedBoot.push_back(e.name);
+				continue;
+			}
+		}
 		auto add = [&](const std::string& dest) {
 			if (r.paths.size() >= maxItems) { r.error = "too many items to carry over"; r.fail = CarryFail::TooMany; return false; }
 			r.paths.push_back(dest);
@@ -349,7 +361,7 @@ int64_t freshJobId(const std::string& root, int64_t wanted, const FileOps& ops) 
 CarryResult carryOver(const ListFn& oldSide, const ListFn& newSide, size_t maxItems) {
 	CarryResult r;
 	r.ok = carryRec(oldSide, newSide, "", "", 0, maxItems, r);
-	if (!r.ok) { r.paths.clear(); r.renamed.clear(); }
+	if (!r.ok) { r.paths.clear(); r.renamed.clear(); r.droppedBoot.clear(); }
 	return r;
 }
 
@@ -491,6 +503,10 @@ CommitResult commit(const CommitInput& in) {
 				return fail(cr.fail == CarryFail::TooMany ? CommitError::TooMany : cr.fail == CarryFail::TooDeep ? CommitError::Unsafe : CommitError::Io,
 				            "cannot carry the old files over: " + cr.error);
 			carried = cr.paths;
+			for (const std::string& b : cr.droppedBoot) {
+				keptFrom.push_back(rel + "/" + b); // not on the device after the commit: the merged manifest must not list it
+				LOG("commit: the old %s/%s is replaced, not carried over (the new archive ships the other boot file)", rel.c_str(), b.c_str());
+			}
 			for (const CarryResult::Renamed& rn : cr.renamed) {
 				sourceOf[rn.to] = rn.from;
 				keptFrom.push_back(rel + "/" + rn.from);

@@ -59,6 +59,7 @@ enum class Stage : uint8_t {
 	Finalizing,
 	Confirming, // Increment 10: paused after validation, waiting for the user's OK (nothing extracted yet, nothing outside staging changed)
 	Cleaning,   // Cleanup job
+	Scanning,   // Scan job (Increment 11)
 	Sleeping,   // dev Sleep job
 };
 const char* stageLabel(Stage s); // UI-ready ("Downloading", "Installing", ...)
@@ -83,6 +84,7 @@ struct JobSpec {
 	uint8_t packageType = 0;        // Catalog's PackageType value
 	std::vector<std::string> dirs;  // the catalog's subdirectories hint (never a delete list)
 	std::string targetRoot;         // the device root the job acts on ("sd:", "./sdcard", ...), copied at queue time
+	uint32_t scanEpoch = 0;         // Scan only: AppsDeviceSetting::epoch() the scan started under (its result is dropped when that has moved on)
 	std::string device;             // "sd" | "usb": which device targetRoot is (the journal is bound to it)
 	uint32_t confirmedFlags = 0;    // the warnings the user confirmed before the job was queued (install::kFlagNand | kFlagDeprecated, Confirm.h)
 	DeleteScope deleteScope = DeleteScope::OnlyInstalled;
@@ -217,12 +219,12 @@ public:
 	int position(JobId id) const;
 	// The first Queued USER job (not the running one, never an internal one), or 0.
 	JobId nextQueued() const;
-	// True while anything but a Cleanup job is queued or running. Backs AppsDeviceSetting's busy guard (user decision 2026-11-25):
+	// True while anything but a Cleanup or Scan job is queued or running. Backs AppsDeviceSetting's busy guard (user decision 2026-11-25):
 	// the apps device cannot be switched under a job. Cleanup works on every mounted root regardless of the setting, so it does not
 	// count.
-	// TODO(Increment 11): decide whether Scan counts. Today it does (anything but Cleanup). The reviewer's view: leave Scan out like
-	// Cleanup and drop stale results through AppsDeviceSetting::epoch(), because the refusal text "Finish or cancel downloads first"
-	// would show with nothing to cancel (user decision 2026-11-27: decide in Increment 11).
+	// Scan does not count either (Increment 11, the reviewer's view from the Increment 7 review): the refusal text "Finish or cancel
+	// downloads first" would show with nothing to cancel. A switch while a scan runs is safe because the scan's result carries the
+	// AppsDeviceSetting::epoch() it started under and App drops it when the epoch has moved on (and cancels the stale scan).
 	bool busy() const;
 
 private:

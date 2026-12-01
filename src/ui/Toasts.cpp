@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <vector>
 
+#include "install/VersionLabel.h"
+
 namespace toasts {
 
 namespace {
@@ -40,7 +42,7 @@ Toast resultToast(install::JobKind kind, bool failed, const std::string& name, c
 	t.ok = 1;
 	t.title = who + " " + pastTense(t.verb);
 	if (t.verb == Verb::Installed) t.detail = (device.empty() ? "sd" : device) + ":/apps" + (dir.empty() ? "" : "/" + dir);
-	else if (t.verb == Verb::Updated && !version.empty()) t.detail = (version[0] == 'v' || version[0] == 'V' ? "" : "v") + version;
+	else if (t.verb == Verb::Updated && !version.empty()) t.detail = install::versionLabel(version); // the same rule as the Update label
 	return t;
 }
 

@@ -83,7 +83,8 @@ struct ConfirmText {
 	std::string confirmLabel; // the second button; the first is always "Cancel", and it is the focused one
 };
 // `name` is the app's catalog name (cut for the title, never trusted for layout), `device` the apps device.
-ConfirmText flagConfirmText(uint32_t flags, const std::string& name, Device device);
+// `update`: the question is about an Update of an installed app (title "Update <name>?", button "Update").
+ConfirmText flagConfirmText(uint32_t flags, const std::string& name, Device device, bool update = false);
 // The post-validation question. `req` must not be empty. `device` names the card; `deviceIdText` ("sd" | "usb") is the prefix shown before
 // ":/apps/<dir>". Folder names come from the archive (already validated), shown through shownName().
 ConfirmText folderConfirmText(const ConfirmRequest& req, const std::string& name, Device device, const std::string& deviceIdText);

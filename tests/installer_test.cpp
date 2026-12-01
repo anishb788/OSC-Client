@@ -679,6 +679,38 @@ static void testOwnFolderWithoutManifest() {
 	CHECK(!rig.anyStaging() && !rig.journal());
 }
 
+// An update through the whole pipeline whose archive swaps the boot file (user decision 2026-12-01): the hand install's boot.dol is replaced by the
+// archive's boot.elf and is NOT carried over; the user's save stays; the manifest lists only what the archive wrote.
+static void testUpdateSwapsBootFile() {
+	LoopbackServer srv;
+	Temp scratch;
+	Rig rig(true, true, 20, true);
+	const std::string zb = buildZipBytes(scratch, {zdir("apps/"), zdir("apps/fullapp/"), zfile("apps/fullapp/boot.elf", patternBody(3000)),
+	                                               zfile("apps/fullapp/meta.xml", "<app/>")});
+	CHECK(makeDirs(rig.root + "/apps/fullapp"));
+	CHECK(spit(rig.root + "/apps/fullapp/save.dat", "keep me"));
+	CHECK(spit(rig.root + "/apps/fullapp/boot.dol", "old program"));
+	CHECK(spit(rig.root + "/apps/fullapp/icon.png", "icon"));
+	JobSpec elfSpec = fullSpec(rig, srv, zb);
+	elfSpec.packageType = static_cast<uint8_t>(PackageType::Elf);
+	const Outcome o = rig.run(elfSpec);
+	CHECK(o.state == JobState::Done && o.dir == "fullapp");
+	CHECK(fileText(rig.root + "/apps/fullapp/boot.elf") == patternBody(3000));
+	CHECK(!there(rig.root + "/apps/fullapp/boot.dol")); // HBC must not find a stale program
+	CHECK(fileText(rig.root + "/apps/fullapp/save.dat") == "keep me" && fileText(rig.root + "/apps/fullapp/icon.png") == "icon");
+	const ManifestLoad ml = loadManifest(rig.root, "fullapp", "sd");
+	CHECK(ml.status == LoadStatus::Ok && ml.manifest.dirs.size() == 1 && ml.manifest.dirs[0].files.size() == 2);
+	for (const ManifestPath& f : ml.manifest.dirs[0].files) CHECK(f.path.find("boot.dol") == std::string::npos);
+	CHECK(!rig.anyStaging() && !rig.journal());
+	// and back: the next version ships boot.dol again, so the boot.elf of the previous version is not kept
+	const std::string zb2 = buildZipBytes(scratch, {zdir("apps/"), zdir("apps/fullapp/"), zfile("apps/fullapp/boot.dol", patternBody(2000)),
+	                                                zfile("apps/fullapp/meta.xml", "<app/>")});
+	const Outcome o2 = rig.run(fullSpec(rig, srv, zb2));
+	CHECK(o2.state == JobState::Done);
+	CHECK(fileText(rig.root + "/apps/fullapp/boot.dol") == patternBody(2000) && !there(rig.root + "/apps/fullapp/boot.elf"));
+	CHECK(fileText(rig.root + "/apps/fullapp/save.dat") == "keep me");
+}
+
 // Refusals before anything is written: another app's folder, a foreign existing folder, undeclared folders, hostile layouts.
 static void testRefusals() {
 	LoopbackServer srv;
@@ -1245,6 +1277,7 @@ int main() {
 	testCancelDuringRetryDelay();
 	testFullInstall();
 	testOwnFolderWithoutManifest();
+	testUpdateSwapsBootFile();
 	testReportedDir();
 	testRefusals();
 	testSpaceAfterDownload();

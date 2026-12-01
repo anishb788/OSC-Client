@@ -11,6 +11,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#ifndef __wii__
+#include <filesystem>
+#endif
 #include <map>
 #include <optional>
 #include <vector>
@@ -152,10 +155,19 @@ std::vector<StorageRoot> probeRoots() {
 	r.push_back({sdId, sdLabel, "sd:", false, false});
 	r.push_back({usbId, usbLabel, "usb:", false, false});
 #else
-	const char* sd = std::getenv("OPENSHOP_SD");
-	const char* usb = std::getenv("OPENSHOP_USB");
-	r.push_back({sdId, sdLabel, sd && *sd ? sd : "./sdcard", false, false});
-	StorageRoot u{usbId, usbLabel, usb && *usb ? usb : "./usbdrive", false, false};
+	// ABSOLUTE roots: a root like "./sdcard" puts a "." segment into the staging path, which ZipExtract refuses ("bad staging
+	// directory"), so no install could ever be extracted on the PC (found in Increment 11). Symlinks (./sdcard -> .dolphin/sdcard)
+	// are not resolved, only the path is made absolute and normalised.
+	auto absRoot = [](const char* env, const char* fallback) {
+		std::error_code ec;
+		std::filesystem::path p = std::filesystem::absolute(env && *env ? env : fallback, ec);
+		if (ec) return std::string(env && *env ? env : fallback);
+		std::string out = p.lexically_normal().string();
+		while (out.size() > 1 && out.back() == '/') out.pop_back();
+		return out;
+	};
+	r.push_back({sdId, sdLabel, absRoot(std::getenv("OPENSHOP_SD"), "./sdcard"), false, false});
+	StorageRoot u{usbId, usbLabel, absRoot(std::getenv("OPENSHOP_USB"), "./usbdrive"), false, false};
 	if (dirOpens(u.root)) r.push_back(u);
 #endif
 	for (StorageRoot& s : r) {

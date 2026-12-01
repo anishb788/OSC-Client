@@ -24,6 +24,7 @@
 #include "catalog/OscApi.h"
 #include "install/AppsDevice.h"
 #include "install/JobQueue.h"
+#include "install/InstalledIndex.h"
 #include "install/Journal.h"
 #include "install/Manifest.h"
 #include "install/Md5Sink.h"
@@ -2042,7 +2043,7 @@ static void testJobQueueHistoryAndCounts() {
 	const JobId cl = p.add(JobKind::Cleanup, specOf(""));
 	CHECK(p.activeCount() == 1 && p.userActiveCount() == 0 && !p.busy());
 	const JobId sc = p.add(JobKind::Scan, specOf(""));
-	CHECK(p.activeCount() == 2 && p.userActiveCount() == 0 && p.busy()); // a Scan does block switching the device
+	CHECK(p.activeCount() == 2 && p.userActiveCount() == 0 && !p.busy()); // Increment 11: a Scan does not block switching the device (stale results are dropped by epoch)
 	CHECK(startHead(p) == cl && p.finish(cl, JobState::Done, ""));
 	CHECK(startHead(p) == sc && p.finish(sc, JobState::Failed, "x"));
 	CHECK(p.history().empty() && p.activeCount() == 0);
@@ -2718,7 +2719,7 @@ static void testProgressText() {
 		PrimaryInput d = in;
 		d.last = PrimaryInput::Last::Done;
 		PrimaryView v = primaryView(d);
-		CHECK(v.kind == PrimaryKind::Installed && v.label == "Installed" && !v.enabled && captionOf(v) == "Ready on your SD card");
+		CHECK(v.kind == PrimaryKind::Installed && v.label == "Installed" && !v.enabled && captionOf(v) == "On your SD card");
 	}
 	// the interrupted/blocked texts really are the ones the runners produce
 	CHECK(cardLabel(Device::Sd) == "SD card" && cardLabel(Device::Usb) == "USB drive" && cardLabel(Device::None) == "SD card or USB drive");
@@ -2983,6 +2984,575 @@ static void testInstallDevOption() {
 	unsetenv("OPENSHOP_TEST_BAD_MD5");
 }
 
+// ---- Increment 11: the installed-apps scan, the index, and the Update / Installed views ----------------------------------------------------------------------------
+
+static void putManifest(const std::string& root, const std::string& slug, const std::string& version, const std::string& dir,
+                        const std::string& device = "sd") {
+	Manifest m = sampleManifest(slug);
+	m.version = version;
+	m.device = device;
+	m.dirs[0].path = "apps/" + dir;
+	m.dirs[0].files = {{"apps/" + dir + "/boot.dol"}};
+	m.dirs[0].createdSubdirs.clear();
+	m.files.clear();
+	m.createdDirs.clear();
+	validateManifest(m);
+	CHECK(saveManifest(root, m));
+}
+
+static std::string metaXml(const std::string& name, const std::string& version) {
+	return "<?xml version=\"1.0\"?><app><name>" + name + "</name><version>" + version + "</version></app>";
+}
+
+static const ScanApp* scanFind(const ScanResult& r, const std::string& dir) {
+	for (const ScanApp& a : r.apps)
+		if (a.dir == dir) return &a;
+	return nullptr;
+}
+
+static void testScanDevice() {
+	RecTemp t;
+	const std::string& R = t.path;
+	putManifest(R, "wiimc", "1.2.3", "WiiMC");   // an OpenShop install, folder present
+	put(R + "/apps/WiiMC/boot.dol", "x");
+	put(R + "/apps/WiiMC/meta.xml", metaXml("Should not be read", "9.9")); // a manifest-covered folder is never opened
+	putManifest(R, "ghost", "1.0", "ghostdir");  // folder gone: stale
+	putManifest(R, "foreign", "1.0", "foreigndir", "usb"); // written for the other device: unusable here
+	put(R + "/apps/foreigndir/boot.dol", "x");
+	put(R + "/apps/TinyLoad/meta.xml", metaXml("Tiny Load", "0.1"));   // a hand install
+	put(R + "/apps/TinyLoad/boot.dol", "x");
+	put(R + "/apps/nometa/boot.dol", "x");                              // a folder without meta.xml
+	put(R + "/apps/afile", "i am a file, not an app");
+	put(R + "/apps/.hidden/meta.xml", metaXml("H", "1"));
+	put(R + "/apps/__MACOSX/meta.xml", metaXml("M", "1"));
+	put(R + "/apps/openshop-case/meta.xml", metaXml("Mixed", "2"));
+	put(R + "/apps/OpenShop/bgm.mp3", "x");
+
+	ScanResult r = scanDevice(R, "sd");
+	CHECK(r.listed && !r.cancelled && !r.foldersTruncated && !r.manifestsTruncated);
+	CHECK(r.manifests == 2 && r.corrupt == 1 && r.stale == 1);
+	const ScanApp* wm = scanFind(r, "WiiMC");
+	CHECK(wm && wm->manifestSlug == "wiimc" && wm->version == "1.2.3" && !wm->hasMeta && wm->name.empty()); // the manifest's version, no open
+	const ScanApp* tl = scanFind(r, "TinyLoad");
+	CHECK(tl && tl->manifestSlug.empty() && tl->version == "0.1" && tl->name == "Tiny Load" && tl->hasMeta);
+	CHECK(scanFind(r, "nometa") && !scanFind(r, "nometa")->hasMeta);
+	CHECK(!scanFind(r, "afile"));                                        // a plain file is not an app
+	CHECK(!scanFind(r, "OpenShop") && !scanFind(r, ".hidden") && !scanFind(r, "__MACOSX") && !scanFind(r, "ghostdir"));
+	CHECK(scanFind(r, "foreigndir") && scanFind(r, "foreigndir")->manifestSlug.empty()); // its manifest is foreign: a plain folder
+	CHECK(scanFind(r, "openshop-case"));                                 // only the exact (case-folded) name OpenShop is skipped
+	// Cost: meta.xml opened once for every folder the manifests do not cover, a stat only for a miss.
+	// opened: TinyLoad, nometa, afile, foreigndir, openshop-case = 5; stat: nometa, afile, foreigndir (no meta.xml) = 3
+	CHECK(r.metaOpened == 5 && r.statCalls == 3);
+	CHECK(r.folders == 9 && r.apps.size() == 5);
+
+	// A scan never writes: the tree is unchanged.
+	size_t before = 0, after = 0;
+	for (auto& e : fs::recursive_directory_iterator(R)) { (void)e; before++; }
+	(void)scanDevice(R, "sd");
+	for (auto& e : fs::recursive_directory_iterator(R)) { (void)e; after++; }
+	CHECK(before == after);
+
+	// Cancel: polled per folder, the result says so.
+	{
+		ScanOptions o;
+		int polls = 0;
+		o.cancelled = [&] { return ++polls > 3; };
+		ScanResult c = scanDevice(R, "sd", o);
+		CHECK(c.cancelled);
+	}
+	// Caps: more folders than the cap -> truncated (ownership unknown), at most `maxApps` kept.
+	{
+		ScanOptions o;
+		o.maxFolders = 3;
+		ScanResult c = scanDevice(R, "sd", o);
+		CHECK(c.foldersTruncated && c.folders == 3);
+		ScanOptions o2;
+		o2.maxApps = 2;
+		ScanResult c2 = scanDevice(R, "sd", o2);
+		CHECK(c2.foldersTruncated && c2.apps.size() == 2);
+	}
+	// The timing hook fills the *Ms fields.
+	{
+		ScanOptions o;
+		uint32_t tick = 0;
+		o.nowMs = [&] { return tick += 5; };
+		ScanResult c = scanDevice(R, "sd", o);
+		CHECK(c.listMs == 5 && c.manifestMs == 5 && c.metaMs == 5 && c.totalMs == 20); // five clock reads, one per phase edge
+	}
+}
+
+// apps/ itself cannot be listed, every other directory can (a flaky card read at the wrong moment).
+static bool failAppsList(const std::string& dir, std::vector<std::string>& names) {
+	if (dir.size() >= 5 && dir.compare(dir.size() - 5, 5, "/apps") == 0) return false;
+	std::error_code ec;
+	names.clear();
+	for (const auto& e : fs::directory_iterator(dir, ec)) names.push_back(e.path().filename().string());
+	return !ec;
+}
+
+static void testScanEdges() {
+	{ // no apps/ at all: listed=false, nothing found, nothing thrown
+		RecTemp t;
+		ScanResult r = scanDevice(t.path, "sd");
+		CHECK(!r.listed && r.apps.empty() && !r.cancelled);
+	}
+	{ // apps/ cannot be listed (flaky card): the manifests are trusted as they are, hand installs cannot be found
+		RecTemp t;
+		putManifest(t.path, "wiimc", "1.0", "WiiMC");
+		put(t.path + "/apps/Other/meta.xml", metaXml("Other", "1"));
+		ScanOptions o;
+		o.ops.list = failAppsList;
+		ScanResult r = scanDevice(t.path, "sd", o);
+		CHECK(!r.listed);
+		const ScanApp* a = scanFind(r, "WiiMC");
+		CHECK(a && a->manifestSlug == "wiimc" && a->version == "1.0" && r.stale == 0);
+	}
+	{ // a manifest without a version falls back to meta.xml's; the folder named like the slug is the app's own among several
+		RecTemp t;
+		Manifest m = sampleManifest("wii64");
+		m.version = "x";
+		m.dirs.clear();
+		m.dirs.push_back({"apps/wii64-extra", true, false, {{"apps/wii64-extra/a"}}, {}, true});
+		m.dirs.push_back({"apps/Wii64", true, false, {{"apps/Wii64/boot.dol"}}, {}, true});
+		m.files.clear();
+		m.createdDirs.clear();
+		validateManifest(m);
+		CHECK(saveManifest(t.path, m));
+		put(t.path + "/apps/wii64-extra/a", "x");
+		put(t.path + "/apps/Wii64/boot.dol", "x");
+		ScanResult r = scanDevice(t.path, "sd");
+		CHECK(r.apps.size() == 1 && r.apps[0].dir == "Wii64" && r.apps[0].manifestSlug == "wii64" && r.apps[0].version == "x");
+	}
+	{ // a hostile meta.xml (huge, binary) does not break the scan: too large = a folder without name or version
+		RecTemp t;
+		put(t.path + "/apps/big/meta.xml", std::string(kMaxMetaXmlBytes + 10, 'a'));
+		put(t.path + "/apps/bin/meta.xml", std::string("\x00\x01\xff<name>x</name>", 17));
+		ScanResult r = scanDevice(t.path, "sd");
+		CHECK(r.apps.size() == 2 && scanFind(r, "big") && !scanFind(r, "big")->hasMeta);
+	}
+}
+
+static CatalogRefs refsOf(std::initializer_list<std::pair<const char*, const char*>> apps) {
+	CatalogRefs r;
+	for (const auto& a : apps) r[foldKey(a.first)] = {a.first, a.second};
+	return r;
+}
+
+static ScanApp sa(const std::string& dir, const std::string& version, const std::string& manifestSlug = {}) {
+	ScanApp a;
+	a.dir = dir;
+	a.version = version;
+	a.manifestSlug = manifestSlug;
+	a.hasMeta = manifestSlug.empty();
+	return a;
+}
+
+static void testInstalledIndex() {
+	// version status
+	CHECK(statusFor("1.0", "1.0") == AppStatus::Installed && statusFor("v1.0", "1.0.0") == AppStatus::Installed);
+	CHECK(statusFor("1.0", "1.1") == AppStatus::UpdateAvailable && statusFor("1.9", "1.10") == AppStatus::UpdateAvailable);
+	CHECK(statusFor("2.0", "1.9") == AppStatus::Installed); // installed is newer than the catalog: nothing to offer
+	CHECK(statusFor("4.0 r1283", "4.0 r1290") == AppStatus::UpdateAvailable);
+	CHECK(statusFor("", "1.0") == AppStatus::UpdateAvailable && statusFor("", "") == AppStatus::Installed);
+
+	const CatalogRefs refs = refsOf({{"wiimc", "1.3.0"}, {"TinyLoad", "0.2"}, {"Eject_DVD", "1.0"}, {"snes9xgx", "4.5"}});
+	InstalledIndex ix;
+	CHECK(ix.state() == InstalledIndex::State::Idle && !ix.ready() && ix.find("wiimc") == nullptr && ix.updateCount() == 0);
+
+	ix.beginScan(7);
+	CHECK(ix.state() == InstalledIndex::State::Scanning && !ix.ready());
+	ScanResult r;
+	r.epoch = 7;
+	r.device = "sd";
+	r.listed = true;
+	r.apps = {sa("WiiMC", "1.2.3", "wiimc"),  // manifest, older than the catalog 1.3.0: Update
+	          sa("tinyload", "0.2"),          // hand install, folder == slug case-insensitively, same version: Installed
+	          sa("Eject_DVD", "0.5"),         // hand install, old: Update
+	          sa("mystery", "3.0"),           // not in the catalog
+	          sa("SNES9XGX", "4.5", "snes9xgx"), // manifest, current
+	          sa("gone", "1", "retired")};    // manifest of an app no longer in the catalog
+	CHECK(ix.applyScan(std::move(r), 7, refs));
+	CHECK(ix.ready() && ix.size() == 6 && ix.matchedCount() == 4 && ix.updateCount() == 2 && ix.ownershipKnown());
+	const InstalledApp* w = ix.find("wiimc");
+	CHECK(w && w->dir == "WiiMC" && w->status == AppStatus::UpdateAvailable && w->version == "1.2.3" && w->catalogVersion == "1.3.0" && w->hasManifest());
+	const InstalledApp* tl = ix.find("TinyLoad"); // found by the catalog's own spelling
+	CHECK(tl && tl->dir == "tinyload" && tl->status == AppStatus::Installed && !tl->hasManifest());
+	const InstalledApp* ej = ix.find("Eject_DVD");
+	CHECK(ej && ej->status == AppStatus::UpdateAvailable);
+	CHECK(ix.find("snes9xgx") && ix.find("snes9xgx")->status == AppStatus::Installed);
+	CHECK(ix.find("retired") == nullptr && ix.find("mystery") == nullptr && ix.find("TINYLOAD") == nullptr);
+	int notIn = 0;
+	for (const InstalledApp& a : ix.apps()) notIn += a.slug.empty();
+	CHECK(notIn == 2);
+
+	// A manifest claims its slug before a folder named like it (two entries for one catalog app: the manifest wins).
+	{
+		InstalledIndex j;
+		j.beginScan(1);
+		ScanResult q;
+		q.epoch = 1;
+		q.apps = {sa("wiimc", "0.1"), sa("WiiMC-OS", "1.2.3", "wiimc")};
+		CHECK(j.applyScan(std::move(q), 1, refs));
+		CHECK(j.find("wiimc") && j.find("wiimc")->dir == "WiiMC-OS" && j.matchedCount() == 1);
+	}
+
+	// Re-match with a refreshed catalog (a Refresh bumped a version, dropped an app): no rescan, badges change.
+	const CatalogRefs refs2 = refsOf({{"wiimc", "1.2.3"}, {"TinyLoad", "0.3"}, {"snes9xgx", "4.5"}});
+	ix.rematch(refs2);
+	CHECK(ix.find("wiimc")->status == AppStatus::Installed && ix.find("TinyLoad")->status == AppStatus::UpdateAvailable);
+	CHECK(ix.find("Eject_DVD") == nullptr && ix.updateCount() == 1 && ix.matchedCount() == 3 && ix.size() == 6);
+	ix.rematch(CatalogRefs{});
+	CHECK(ix.matchedCount() == 0 && ix.updateCount() == 0 && ix.size() == 6);
+	ix.rematch(refs);
+	CHECK(ix.updateCount() == 2);
+
+	// Finished jobs update the index directly: an update of an OpenShop install, and of a hand install (it gains a manifest).
+	ix.jobInstalled("wiimc", "WiiMC", "1.3.0", refs);
+	CHECK(ix.find("wiimc")->status == AppStatus::Installed && ix.find("wiimc")->version == "1.3.0" && ix.updateCount() == 1 && ix.size() == 6);
+	ix.jobInstalled("Eject_DVD", "Eject_DVD", "1.0", refs);
+	CHECK(ix.find("Eject_DVD")->status == AppStatus::Installed && ix.find("Eject_DVD")->hasManifest() && ix.updateCount() == 0 && ix.size() == 6);
+	ix.jobInstalled("newapp", "newapp", "1", refsOf({{"newapp", "1"}})); // a first install adds an entry
+	CHECK(ix.size() == 7 && ix.find("newapp") && ix.find("newapp")->status == AppStatus::Installed);
+	ix.jobDeleted("newapp", "", refs);
+	CHECK(ix.size() == 6 && ix.find("newapp") == nullptr);
+
+	// A stale scan (the apps device changed meanwhile) or a cancelled one is dropped and changes nothing.
+	{
+		InstalledIndex j;
+		j.beginScan(3);
+		ScanResult q;
+		q.epoch = 3;
+		q.apps = {sa("wiimc", "1")};
+		CHECK(!j.applyScan(std::move(q), 4, refs) && j.state() == InstalledIndex::State::Scanning && j.size() == 0); // the epoch moved on
+		j.beginScan(4); // clear-and-rescan on a device switch
+		ScanResult old;
+		old.epoch = 3;
+		old.apps = {sa("wiimc", "1")};
+		CHECK(!j.applyScan(std::move(old), 4, refs) && j.size() == 0); // the old device's late result
+		ScanResult cx;
+		cx.epoch = 4;
+		cx.cancelled = true;
+		CHECK(!j.applyScan(std::move(cx), 4, refs) && !j.ready());
+		ScanResult good;
+		good.epoch = 4;
+		good.apps = {sa("TinyLoad", "0.1")};
+		CHECK(j.applyScan(std::move(good), 4, refs) && j.ready() && j.find("TinyLoad") && j.updateCount() == 1);
+		// switching again clears what the other device showed
+		j.beginScan(5);
+		CHECK(!j.ready() && j.size() == 0 && j.find("TinyLoad") == nullptr && j.updateCount() == 0);
+		// a result without a scan waiting for it (after clear) is dropped
+		j.clear();
+		ScanResult late;
+		late.epoch = 5;
+		CHECK(!j.applyScan(std::move(late), 5, refs) && j.state() == InstalledIndex::State::Idle);
+		// a failed scan ends in Ready and empty, so the badge never sticks on "Checking..."
+		j.beginScan(6);
+		j.scanFailed();
+		CHECK(j.ready() && j.size() == 0 && !j.ownershipKnown());
+	}
+	// Truncation is carried: ownership cannot be trusted.
+	{
+		InstalledIndex j;
+		j.beginScan(1);
+		ScanResult q;
+		q.epoch = 1;
+		q.manifestsTruncated = true;
+		CHECK(j.applyScan(std::move(q), 1, refs) && !j.ownershipKnown());
+		j.beginScan(2);
+		CHECK(j.ownershipKnown()); // a new scan starts clean
+	}
+	// jobInstalled while Idle (no apps device) does nothing; while Scanning it is left to the scan that is out.
+	{
+		InstalledIndex j;
+		j.jobInstalled("wiimc", "WiiMC", "1", refs);
+		CHECK(j.size() == 0);
+		j.beginScan(1);
+		j.jobInstalled("wiimc", "WiiMC", "1", refs);
+		CHECK(j.size() == 1 && j.find("wiimc") == nullptr); // recorded but not matched until the scan result re-matches
+	}
+}
+
+static void testIndexPrimaryViews() {
+	PrimaryInput in;
+	in.archiveSize = 11 * 1024 * 1024;
+	in.uncompressedSize = 34 * 1024 * 1024;
+	in.device = Device::Sd;
+	CHECK(versionLabel("1.2.3") == "v1.2.3" && versionLabel("v2.0") == "v2.0" && versionLabel("V2") == "V2" && versionLabel("r1283") == "r1283");
+	CHECK(versionLabel("") == "" && versionLabel("  0.5 ") == "v0.5" && versionLabel("Beta 3") == "Beta 3");
+	auto cap = [](const PrimaryView& v) { std::string s; for (auto& l : v.caption) s += (s.empty() ? "" : "|") + l.text; return s; };
+	{ // update available
+		PrimaryInput u = in;
+		u.index = PrimaryInput::Index::UpdateAvailable;
+		u.installedVersion = "0.2.0";
+		u.catalogVersion = "0.3.0";
+		PrimaryView v = primaryView(u);
+		CHECK(v.kind == PrimaryKind::Update && v.enabled && v.label == "Update to v0.3.0");
+		CHECK(cap(v) == "v0.2.0 installed · 11.0 MB download");
+		u.catalogVersion = "v0.3.0"; // the prefix only when it is missing
+		CHECK(primaryView(u).label == "Update to v0.3.0");
+		u.catalogVersion = "";
+		CHECK(primaryView(u).label == "Update");
+		u.catalogVersion = "1.0";
+		u.installedVersion = "";
+		CHECK(cap(primaryView(u)) == "Installed version unknown · 11.0 MB download");
+		u.refusal = InstallRefusal::NoArchiveUrl; // an update that cannot be installed today says so
+		CHECK(primaryView(u).kind == PrimaryKind::CantInstall);
+		u.refusal = InstallRefusal::None;
+		u.last = PrimaryInput::Last::Failed; // a failed update offers Try again, not the update again
+		u.lastError = "boom";
+		CHECK(primaryView(u).kind == PrimaryKind::Failed);
+		u.last = PrimaryInput::Last::None;
+		u.hasActive = true; // a running update shows its progress
+		u.active.state = JobState::Downloading;
+		u.active.stage = Stage::Downloading;
+		u.active.total = 100;
+		CHECK(primaryView(u).kind == PrimaryKind::Working);
+		u.active.state = JobState::Queued;
+		CHECK(primaryView(u).kind == PrimaryKind::Queued);
+	}
+	{ // installed and current
+		PrimaryInput c = in;
+		c.index = PrimaryInput::Index::Current;
+		c.installedVersion = "5.0.6";
+		PrimaryView v = primaryView(c);
+		CHECK(v.kind == PrimaryKind::Installed && !v.enabled && v.label == "Installed · v5.0.6" && cap(v) == "On your SD card");
+		c.device = Device::Usb;
+		CHECK(cap(primaryView(c)) == "On your USB drive");
+		c.installedVersion = "";
+		CHECK(primaryView(c).label == "Installed");
+		c.refusal = InstallRefusal::NoArchiveUrl; // still Installed
+		CHECK(primaryView(c).kind == PrimaryKind::Installed);
+		c.hasActive = true;
+		c.active.state = JobState::Queued;
+		CHECK(primaryView(c).kind == PrimaryKind::Queued);
+	}
+	{ // this session's history says Done but the scan has not answered: the old plain Installed
+		PrimaryInput d = in;
+		d.last = PrimaryInput::Last::Done;
+		CHECK(primaryView(d).kind == PrimaryKind::Installed && primaryView(d).label == "Installed");
+		d.index = PrimaryInput::Index::UpdateAvailable; // the index wins over the history
+		d.installedVersion = "1";
+		d.catalogVersion = "2";
+		CHECK(primaryView(d).kind == PrimaryKind::Update);
+	}
+	// wording: nothing here is a security claim
+	for (PrimaryInput::Index ix : {PrimaryInput::Index::Current, PrimaryInput::Index::UpdateAvailable}) {
+		PrimaryInput w = in;
+		w.index = ix;
+		w.installedVersion = "1";
+		w.catalogVersion = "2";
+		const PrimaryView v = primaryView(w);
+		CHECK(cleanWording(v.label + " " + cap(v)));
+	}
+	// jobs: a Scan job is internal, never busy, and has its own stage
+	JobQueue q;
+	q.add(JobKind::Scan, JobSpec{});
+	CHECK(!q.busy() && isInternal(JobKind::Scan) && q.userActiveCount() == 0);
+	CHECK(std::string(stageLabel(Stage::Scanning)) == "Checking installed apps" && stateForStage(Stage::Scanning) == JobState::Installing);
+	q.add(JobKind::Sleep, JobSpec{});
+	CHECK(q.busy());
+}
+
+// ---- Increment 11 review fixes (2026-12-01) -------------------------------------------------------------------------------------
+static ReadStatus ioErrOnBad(const char* p, std::string& out, size_t max) {
+	if (std::strstr(p, "/bad/")) return ReadStatus::IoError;
+	return readFileCapped(p, out, max);
+}
+
+static void testIndexReviewFixes() {
+	// L5: a meta.xml that cannot be READ (I/O error, over the cap) leaves the folder matched and "Installed", never a false update.
+	{
+		RecTemp t;
+		put(t.path + "/apps/bad/meta.xml", metaXml("Bad", "1"));
+		put(t.path + "/apps/huge/meta.xml", std::string(kMaxMetaXmlBytes + 10, 'a'));
+		put(t.path + "/apps/plain/meta.xml", metaXml("Plain", "1"));
+		put(t.path + "/apps/nover/meta.xml", "<app><name>No version</name></app>");
+		ScanOptions o;
+		o.ops.read = ioErrOnBad;
+		ScanResult r = scanDevice(t.path, "sd", o);
+		CHECK(scanFind(r, "bad") && scanFind(r, "bad")->metaUnreadable && !scanFind(r, "bad")->hasMeta);
+		CHECK(scanFind(r, "huge") && scanFind(r, "huge")->metaUnreadable);
+		CHECK(scanFind(r, "plain") && !scanFind(r, "plain")->metaUnreadable && scanFind(r, "nover") && !scanFind(r, "nover")->metaUnreadable);
+		InstalledIndex ix;
+		ix.beginScan(1);
+		r.epoch = 1;
+		CHECK(ix.applyScan(std::move(r), 1, refsOf({{"bad", "9"}, {"huge", "9"}, {"plain", "9"}, {"nover", "9"}})));
+		CHECK(ix.find("bad") && ix.find("bad")->status == AppStatus::Installed && !ix.find("bad")->updatable);
+		CHECK(ix.find("huge") && ix.find("huge")->status == AppStatus::Installed);
+		CHECK(ix.find("plain")->status == AppStatus::UpdateAvailable && ix.find("plain")->updatable);
+		CHECK(ix.find("nover")->status == AppStatus::UpdateAvailable); // a folder with a readable meta.xml but no version still offers it
+		CHECK(ix.updateCount() == 2);
+	}
+	// M3: an app that cannot be installed is never updatable (count, chip and "Update all" agree with Detail's "Can't be installed").
+	{
+		CatalogRefs refs = refsOf({{"wiimc", "2.0"}, {"tiny", "2.0"}});
+		refs[foldKey("wiimc")].installable = false;
+		InstalledIndex ix;
+		ix.beginScan(1);
+		ScanResult r;
+		r.epoch = 1;
+		r.apps = {sa("WiiMC", "1.0", "wiimc"), sa("tiny", "1.0")};
+		CHECK(ix.applyScan(std::move(r), 1, refs));
+		const InstalledApp* w = ix.find("wiimc");
+		CHECK(w && w->status == AppStatus::UpdateAvailable && !w->updatable); // the fact stays, the offer does not
+		CHECK(ix.find("tiny")->updatable && ix.updateCount() == 1 && ix.matchedCount() == 2);
+		refs[foldKey("wiimc")].installable = true; // the catalog fixes the entry: a re-match offers it
+		ix.rematch(refs);
+		CHECK(ix.find("wiimc")->updatable && ix.updateCount() == 2);
+		refs[foldKey("tiny")].installable = false; // and the other way round
+		ix.rematch(refs);
+		CHECK(!ix.find("tiny")->updatable && ix.updateCount() == 1);
+		// the updated version makes it current again whatever installable says
+		ix.jobInstalled("wiimc", "WiiMC", "2.0", refs);
+		CHECK(ix.find("wiimc")->status == AppStatus::Installed && !ix.find("wiimc")->updatable && ix.updateCount() == 0);
+	}
+	// M4: when ownership is unknown (a truncated listing, a failed scan) matched apps keep their status but nothing is offered.
+	for (int how = 0; how < 3; how++) {
+		const CatalogRefs refs = refsOf({{"wiimc", "2.0"}});
+		InstalledIndex ix;
+		ix.beginScan(1);
+		ScanResult r;
+		r.epoch = 1;
+		r.apps = {sa("WiiMC", "1.0", "wiimc")};
+		r.foldersTruncated = how == 0;
+		r.manifestsTruncated = how == 1;
+		CHECK(ix.applyScan(std::move(r), 1, refs));
+		if (how < 2) {
+			CHECK(!ix.ownershipKnown() && ix.find("wiimc") && ix.find("wiimc")->status == AppStatus::UpdateAvailable);
+			CHECK(!ix.find("wiimc")->updatable && ix.updateCount() == 0 && ix.matchedCount() == 1);
+			ix.rematch(refs); // a re-match keeps the rule
+			CHECK(ix.updateCount() == 0);
+			ix.jobInstalled("wiimc", "WiiMC", "1.0", refs);
+			CHECK(ix.updateCount() == 0 && !ix.find("wiimc")->updatable);
+		} else {
+			ix.beginScan(2);
+			ix.scanFailed();
+			CHECK(ix.ready() && !ix.ownershipKnown() && ix.updateCount() == 0 && ix.size() == 0);
+		}
+	}
+	// L7: jobDeleted removes the entries of the slug, but a folder that is still on the device stays as a hand install (no manifest, version unknown).
+	{
+		const CatalogRefs refs = refsOf({{"wiimc", "2.0"}, {"tiny", "2.0"}});
+		InstalledIndex ix;
+		ix.jobDeleted("wiimc", "", refs); // Idle: nothing happens
+		CHECK(ix.size() == 0 && ix.state() == InstalledIndex::State::Idle);
+		ix.beginScan(1);
+		ScanResult r;
+		r.epoch = 1;
+		r.apps = {sa("WiiMC", "1.0", "wiimc"), sa("tiny", "1.0", "tiny"), sa("other", "1")};
+		CHECK(ix.applyScan(std::move(r), 1, refs) && ix.size() == 3 && ix.updateCount() == 2);
+		ix.jobDeleted("tiny", "", refs); // the folder is gone too
+		CHECK(ix.size() == 2 && ix.find("tiny") == nullptr && ix.updateCount() == 1);
+		ix.jobDeleted("wiimc", "wiimc", refs); // the folder stays (case-insensitive name)
+		CHECK(ix.size() == 2 && ix.find("wiimc") && !ix.find("wiimc")->hasManifest() && ix.find("wiimc")->dir == "WiiMC" && ix.find("wiimc")->version.empty());
+		CHECK(ix.find("wiimc")->status == AppStatus::UpdateAvailable); // what a rescan would say for a folder with no version
+		ix.jobDeleted("nothing", "x", refs); // an unknown slug changes nothing
+		CHECK(ix.size() == 2);
+		ix.beginScan(2);
+		ix.jobDeleted("wiimc", "", refs); // Scanning: the scan that is out sees the card as it is
+		CHECK(ix.size() == 0 && ix.state() == InstalledIndex::State::Scanning);
+	}
+	// L8: the history -> index step, pure. Newest first in the snapshot, applied oldest first, each job once, only Done jobs of the apps device.
+	{
+		const CatalogRefs refs = refsOf({{"wiimc", "1.3.0"}, {"newapp", "1"}, {"gone", "1"}});
+		InstalledIndex ix;
+		ix.beginScan(1);
+		ScanResult r;
+		r.epoch = 1;
+		r.apps = {sa("WiiMC", "1.0.0", "wiimc"), sa("gone", "1", "gone")};
+		CHECK(ix.applyScan(std::move(r), 1, refs));
+		auto done = [&](JobId id, const char* slug, JobKind k, const char* ver, const char* dir, const char* dev = "sd") {
+			JobView v = jv(id, slug, JobState::Done, k);
+			v.version = ver;
+			v.dir = dir;
+			v.device = dev;
+			return v;
+		};
+		JobSnapshot snap;
+		JobView failed = jv(9, "wiimc", JobState::Failed, JobKind::Update);
+		failed.device = "sd";
+		JobView internal = done(8, "wiimc", JobKind::Scan, "9", "x");
+		internal.internal = true;
+		snap.history = {failed,                                              // 9 failed: ignored, but seen
+		                internal,                                            // 8 internal
+		                done(7, "wiimc", JobKind::Update, "7.7", "WiiMC", "usb"), // 7 other device
+		                done(6, "devjob1", JobKind::Install, "1", "x"),      // 6 dev job
+		                done(5, "gone", JobKind::Delete, "", "gone"),        // 5 delete: the entry goes
+		                done(4, "newapp", JobKind::Install, "1", "newapp"),  // 4 a first install
+		                done(3, "wiimc", JobKind::Update, "1.3.0", "WiiMC"), // 3 update (older than 4..: applied first)
+		                done(2, "wiimc", JobKind::Install, "1.1.0", "WiiMC")}; // 2 applied before 3
+		JobId seen = applyFinishedJobs(ix, snap, 0, "sd", refs);
+		CHECK(seen == 9);
+		CHECK(ix.find("wiimc") && ix.find("wiimc")->version == "1.3.0" && ix.find("wiimc")->status == AppStatus::Installed); // 2 then 3: the later wins
+		CHECK(ix.find("newapp") && ix.find("newapp")->version == "1" && ix.find("gone") == nullptr && ix.find("devjob1") == nullptr);
+		CHECK(ix.size() == 2 && ix.updateCount() == 0);
+		// each job once: with lastSeen at 9 nothing is applied again; a manual edit survives a second call
+		ix.jobInstalled("wiimc", "WiiMC", "0.5", refs);
+		CHECK(applyFinishedJobs(ix, snap, seen, "sd", refs) == 9 && ix.find("wiimc")->version == "0.5");
+		// a newer job is picked up on its own; the other device's jobs do not count
+		snap.history.insert(snap.history.begin(), done(11, "wiimc", JobKind::Update, "1.3.0", "WiiMC"));
+		snap.history.insert(snap.history.begin(), done(12, "newapp", JobKind::Update, "5", "newapp", "usb"));
+		seen = applyFinishedJobs(ix, snap, seen, "sd", refs);
+		CHECK(seen == 12 && ix.find("wiimc")->version == "1.3.0" && ix.find("newapp")->version == "1");
+		// a job without a device (older entries) counts for the apps device
+		snap.history.insert(snap.history.begin(), done(13, "newapp", JobKind::Update, "2", "newapp", ""));
+		CHECK(applyFinishedJobs(ix, snap, seen, "sd", refs) == 13 && ix.find("newapp")->version == "2");
+	}
+	// L8: AppsDeviceSetting::set(..., persist=false): a session-only switch writes nothing, leaves saved() alone, bumps the epoch once.
+	{
+		using S = AppsDeviceSetting;
+		const std::string dir = tmpDir(), ini = dir + "/appsdevice.ini";
+		S::Mounts both{true, true, "./sdcard", "./usbdrive"};
+		S a;
+		a.init(ini, both); // no file yet
+		CHECK(a.resolved() == Device::Sd && a.saved() == Device::Sd);
+		const unsigned e0 = a.epoch();
+		std::string why;
+		CHECK(a.set(Device::Usb, &why, false) == S::SetResult::Switched);
+		CHECK(a.resolved() == Device::Usb && a.root() == "./usbdrive" && a.saved() == Device::Sd && a.epoch() == e0 + 1);
+		CHECK(!fs::exists(ini)); // nothing was written
+		CHECK(a.set(Device::Usb, &why, false) == S::SetResult::Switched && a.epoch() == e0 + 1 && !fs::exists(ini)); // the same device: no bump
+		CHECK(a.set(Device::Sd, &why, false) == S::SetResult::Switched && a.resolved() == Device::Sd && a.epoch() == e0 + 2 && !fs::exists(ini));
+		// a file that exists is left byte for byte
+		writeFileAtomic(ini, "appsDevice=sd\n");
+		CHECK(a.set(Device::Usb, &why, false) == S::SetResult::Switched && slurp(ini) == "appsDevice=sd\n" && a.saved() == Device::Sd);
+		// a refusal bumps nothing (unmounted device)
+		S sdOnly;
+		sdOnly.init(ini, S::Mounts{true, false, "./sdcard", ""});
+		const unsigned e1 = sdOnly.epoch();
+		CHECK(sdOnly.set(Device::Usb, &why, false) == S::SetResult::Refused && sdOnly.epoch() == e1);
+		// a persisted switch afterwards still saves
+		CHECK(a.set(Device::Usb, &why, true) == S::SetResult::Switched && slurp(ini) == "appsDevice=usb\n" && a.saved() == Device::Usb);
+		removeTree(ini, dir, {"/tmp"});
+		removeDirIfEmpty(dir);
+	}
+	// L9 (data side) and the Checking state of the primary area
+	{
+		PrimaryInput c;
+		c.archiveSize = 5 * 1024 * 1024;
+		c.device = Device::Usb;
+		c.checking = true;
+		const PrimaryView v = primaryView(c);
+		CHECK(v.kind == PrimaryKind::Checking && !v.enabled && v.label == "Checking…" && !v.caption.empty());
+		c.last = PrimaryInput::Last::Failed; // a failure offers Try again even while the scan is out
+		c.lastError = "boom";
+		CHECK(primaryView(c).kind == PrimaryKind::Failed);
+		c.last = PrimaryInput::Last::None;
+		c.refusal = InstallRefusal::NoArchiveUrl;
+		CHECK(primaryView(c).kind == PrimaryKind::CantInstall);
+		c.refusal = InstallRefusal::None;
+		c.index = PrimaryInput::Index::Current;
+		c.installedVersion = "1";
+		CHECK(primaryView(c).kind == PrimaryKind::Installed);
+		c.index = PrimaryInput::Index::None;
+		c.checking = false;
+		CHECK(primaryView(c).kind == PrimaryKind::Download);
+	}
+	// L13: the one version rule (Detail label, toast): "v" only before a digit, blanks trimmed.
+	CHECK(versionLabel("1.0") == "v1.0" && versionLabel(" 2 ") == "v2" && versionLabel("v1") == "v1" && versionLabel("Alpha 0.3.0") == "Alpha 0.3.0");
+	CHECK(versionLabel("V1") == "V1" && versionLabel("") == "" && versionLabel("  ") == "");
+}
+
 int main() {
 	testMd5Vectors();
 	testMd5Chunked();
@@ -3028,5 +3598,10 @@ int main() {
 	testConfirmTexts();
 	testConfirmFlow();
 	testInstallDevOption();
+	testScanDevice();
+	testScanEdges();
+	testInstalledIndex();
+	testIndexPrimaryViews();
+	testIndexReviewFixes();
 	return checkReport("install_test");
 }

@@ -59,9 +59,8 @@ public:
 			app.push(makeListScreen("Popular", app.catalog.inCategory(""), kAllSorts, SortMode::Popular));
 		if (pillButton(ui, makeId("home:newest"), R(L.newest), "Newest", {.fontSize = 17}))
 			app.push(makeListScreen("Newest", app.catalog.inCategory(""), kAllSorts, SortMode::Newest));
-		// M3 passes the number of apps with updates; "N updates" shows only above 0 (M2 doesn't know, so no badge).
-		const int updates = 0;
-		std::string updatesText = updates > 0 ? std::to_string(updates) + (updates == 1 ? " update" : " updates") : "";
+		// "Checking..." until the apps device's first scan has answered, then "N updates" when N > 0 (Increment 11; the index is App's).
+		const std::string updatesText = app.myAppsBadge();
 		if (pillButton(ui, makeId("home:myapps"), R(L.myApps), "My apps",
 		               {.icon = Icon::Package, .fontSize = 17, .iconColor = theme::accentDark, .leftAlign = true,
 		                .padLeft = 18, .badge = updatesText}))

@@ -37,10 +37,11 @@ public:
 
 		// The primary action area. ONE item id for every state (Download, Can't be installed, Queued, the progress capsule, Try again,
 		// Installed), so D-pad focus stays on it however the job changes underneath. It reads only Jobs::snapshot() (plain values).
-		const install::PrimaryView pv = buildView(app, a);
+		install::PrimaryView pv = buildView(app, a);
 		const Rect pr{m, iconCard.bottom() + 16, lw, 54};
 		const Id dlId = makeId("detail:download");
-		const bool activated = drawPrimary(ui, dlId, pr, pv, app.jobs().snapshot().seq);
+		const int updateFont = pv.kind == install::PrimaryKind::Update ? fitUpdateLabel(ui, pv, pr.w) : 17;
+		const bool activated = drawPrimary(ui, dlId, pr, pv, app.jobs().snapshot().seq, updateFont);
 		ui.setDefaultFocus(dlId);
 		if (activated) onPrimary(app, a, pv.kind);
 		drawCaption(ui, pv, m, pr.bottom() + 6, lw);
@@ -206,6 +207,19 @@ private:
 		in.uncompressedSize = a.uncompressedSize;
 		in.device = app.appsDevice();
 		in.inCatalog = app.catalog.find(a.slug) != nullptr;
+		// What the InstalledIndex says about this app on the apps device (Increment 11). A matched app is "Installed" (Current) unless it has a
+		// different catalog version AND the card's ownership is known: after a truncated or failed scan the index may be incomplete, so no update
+		// is offered (the same rule as InstalledApp::updatable). An app that cannot be installed keeps primaryView's "Can't be installed" over
+		// an Update, the same precedence the list chip and the Home count follow (they use `updatable`, which is false for it).
+		const install::InstalledIndex& ix = app.installed();
+		if (const install::InstalledApp* ia = ix.find(a.slug)) {
+			in.index = ia->status == install::AppStatus::UpdateAvailable && ix.ownershipKnown() ? install::PrimaryInput::Index::UpdateAvailable
+			                                                                                    : install::PrimaryInput::Index::Current;
+			in.installedVersion = ia->version;
+			in.catalogVersion = a.version;
+		} else {
+			in.checking = ix.state() == install::InstalledIndex::State::Scanning; // the first answer is still out: no Download yet
+		}
 		failedId_ = pick.failedId;
 		if (pick.activeId) {
 			if (rateJob_ != pick.activeId) { rateJob_ = pick.activeId; rate_.reset(); }
@@ -220,7 +234,7 @@ private:
 	}
 
 	// Draws the capsule for the state; true when it was activated (and the click was not swallowed by the same-frame guard).
-	bool drawPrimary(Ui& ui, Id id, Rect r, const install::PrimaryView& pv, uint32_t snapSeq) {
+	bool drawPrimary(Ui& ui, Id id, Rect r, const install::PrimaryView& pv, uint32_t snapSeq, int updateFont = 17) {
 		bool clicked = false;
 		switch (pv.kind) {
 		case install::PrimaryKind::Download:
@@ -233,8 +247,14 @@ private:
 			break;
 		case install::PrimaryKind::Queued: clicked = pillButton(ui, id, r, pv.label, {.fontSize = 18}); break;
 		case install::PrimaryKind::Working: clicked = progressCapsule(ui, id, r, pv.label, pv.fraction, pv.chip, 16); break;
+		case install::PrimaryKind::Update:
+			clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Primary, .icon = Icon::Download, .fontSize = updateFont});
+			break;
+		case install::PrimaryKind::Installed:
+			clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Installed, .icon = Icon::Check, .fontSize = 18});
+			break;
 		case install::PrimaryKind::CantInstall:
-		case install::PrimaryKind::Installed: clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Disabled, .fontSize = 18}); break;
+		case install::PrimaryKind::Checking: clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Disabled, .fontSize = 18}); break;
 		}
 		if (!clicked) return false;
 		// A click queues a job, and the snapshot only shows it from the next frame on; ignore a second activation until then.
@@ -244,12 +264,25 @@ private:
 	void onPrimary(App& app, const AppEntry& a, install::PrimaryKind kind) {
 		switch (kind) {
 		case install::PrimaryKind::Download: queue(app, a, 0); break;
+		case install::PrimaryKind::Update: queue(app, a, 0, /*update=*/true); break;
 		case install::PrimaryKind::Failed: queue(app, a, failedId_); break; // Try again replaces the Failed entry shown
 		case install::PrimaryKind::Queued:
 		case install::PrimaryKind::Working: app.openDownloads(); break; // the Downloads screen (Increment 13) shows the line
 		case install::PrimaryKind::CantInstall:
+		case install::PrimaryKind::Checking:
 		case install::PrimaryKind::Installed: break;
 		}
+	}
+
+	// The Update label ("Update to v1.2.3-long-name") at the usual 17 px; when it does not fit the pill, one step smaller (15 px) before the
+	// pill would ellipsise it, and if it still does not fit the FULL label goes on top of the caption (the pill then shows it cut). Returns
+	// the font size. The text is measured the way pillButton lays it out (icon, gap, label, 12 px padding each side).
+	static int fitUpdateLabel(Ui& ui, install::PrimaryView& pv, float pillW) {
+		auto fits = [&](int fs) { return ui.t.width(Font::Bold, fs, pv.label) + fs * 1.15f + 8 <= pillW - 24 - 6; };
+		if (fits(17)) return 17;
+		if (fits(15)) return 15;
+		pv.caption.insert(pv.caption.begin(), install::CaptionLine{pv.label});
+		return 15;
 	}
 
 	// The font's line height at 13 px is generous (about 20 px with the descender room); the caption sets lines 2 px tighter so five of
@@ -331,11 +364,12 @@ private:
 
 	// Download (retryOf 0) and Try again (the Failed entry's id). App::queueInstallImpl is the one gate (pre-flight, then the flag confirm dialog); a refusal
 	// opens a notice titled for the app.
-	void queue(App& app, const AppEntry& a, install::JobId retryOf) {
+	void queue(App& app, const AppEntry& a, install::JobId retryOf, bool update = false) {
 		std::string why;
-		const bool ok = retryOf ? app.retryInstall(retryOf, a, &why, app.opts.testBadMd5) : app.queueInstall(a, &why, app.opts.testBadMd5);
+		const bool ok = retryOf ? app.retryInstall(retryOf, a, &why, app.opts.testBadMd5)
+		                        : update ? app.queueUpdate(a, &why, app.opts.testBadMd5) : app.queueInstall(a, &why, app.opts.testBadMd5);
 		if (!ok) {
-			notice(app, "Can't download " + a.name, why);
+			notice(app, std::string(update ? "Can't update " : "Can't download ") + a.name, why);
 			return;
 		}
 		guardSeq_ = app.jobs().snapshot().seq;

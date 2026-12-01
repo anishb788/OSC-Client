@@ -18,7 +18,7 @@
 // that, so no screen touches a cell, an entry or a lock. Valid until the next update().
 //
 // RUNNERS: what a job kind DOES lives in a Runner: a function run on the install worker. Increment 7 provides Cleanup and the dev
-// Sleep; Increments 8 and 8a install the Install/Update runner (download hand-off, verify, extract, commit), 12 Delete, 11 Scan.
+// Sleep; Increments 8 and 8a install the Install/Update runner (download hand-off, verify, extract, commit), 12 Delete, 11 Scan (ScanRunner.h).
 // A kind without a runner fails at start with "not available yet". Before an Install, Update or Delete runner runs, the wrapper
 // checks that no journal is present on the job's root (an interrupted job must be recovered first; writeStartJournal would
 // overwrite it) and fails the job with the reason otherwise.
@@ -163,6 +163,11 @@ public:
 	// Internal housekeeping: removes abandoned staging dirs under <root>/apps/OpenShop/staging (cleanStaging with its guard).
 	// Queued per mounted root at start-up after recovery, never for a root whose recovery was LeftAlone or Failed.
 	JobId queueCleanup(const std::string& root, const std::string& device);
+	// Internal: the installed-apps scan of the apps device (Increment 11). `epoch` is AppsDeviceSetting::epoch() now; the result (ScanRunner.h)
+	// carries it so a result that outlived a device switch is dropped. Scan jobs do not count for busy(). 0 when the system is not running.
+	JobId queueScan(const std::string& root, const std::string& device, uint32_t epoch);
+	// Cancels every queued and running Scan job (a device switch: their result is of no use). Returns how many were asked.
+	int cancelScans();
 	bool cancel(JobId id) { return q_.cancel(id); }
 	bool remove(JobId id) { return q_.remove(id); }
 	// Answers the open question of AwaitingConfirmation job `id` (Increment 10): yes continues (the worker unpacks and commits), no ends the

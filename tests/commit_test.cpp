@@ -202,6 +202,29 @@ static CommitInput keepInput(Dev& d, const Manifest* old) {
 	in.oldManifest = old;
 	return in;
 }
+// An update whose archive swaps the boot file (user decision 2026-12-01): v1 ships boot.dol, v2 ships boot.elf (or the reverse). The old
+// boot file must not be carried over (HBC would launch a stale program), a nested bin/boot.dol is not a boot file of the app and stays,
+// the user's files stay, and a rollback or a power cut still ends with the old tree whole.
+static void setupBoot(Dev& d, const char* oldBoot) {
+	ZipPlan p1 = stage(d.sd, 1, {{std::string("apps/Foo/") + oldBoot, "oldboot"}, {"apps/Foo/readme.txt", "r1"}, {"apps/Foo/bin/boot.dol", "oldbin"}});
+	CHECK(commit(mkInput(d, d.sd, 1, "foo", false, p1, "1.0")).ok);
+	put(d.sd + "/apps/Foo/user.cfg", "mine");
+	put(d.sd + "/apps/Foo/notes.txt", "n");
+	put(d.sd + "/apps/Foo/saves/a.sav", "save");
+	put(d.sd + "/apps/Foo/themes/b.txt", "b");
+	writeStartJournal(d.sd, "sd", 2, JournalKind::Update, "foo");
+}
+static void setupBootDolToElf(Dev& d) { setupBoot(d, "boot.dol"); }
+static void setupBootElfToDol(Dev& d) { setupBoot(d, "Boot.ELF"); }
+static CommitInput bootInput(Dev& d, const Manifest* old, const char* newBoot) {
+	ZipPlan p2 = stage(d.sd, 2, {{std::string("apps/Foo/") + newBoot, "newboot"}, {"apps/Foo/readme.txt", "r2"}});
+	CommitInput in = mkInput(d, d.sd, 2, "foo", true, p2, "2.0");
+	in.oldManifest = old;
+	return in;
+}
+static CommitInput bootDolToElfInput(Dev& d, const Manifest* old) { return bootInput(d, old, "boot.elf"); }
+static CommitInput bootElfToDolInput(Dev& d, const Manifest* old) { return bootInput(d, old, "BOOT.DOL"); }
+
 static CommitInput installInput(Dev& d) {
 	ZipPlan p = stage(d.sd, 5, {{"apps/Bar2/boot.dol", "b"}, {"apps/Bar2/skins/a.png", "p"}, {"config/bar/x.ini", "i"}, {"extra/n/z", "z"}},
 	                  {"apps/Bar2/emptysub"});
@@ -319,7 +342,9 @@ static const Scenario kScenarios[] = {{"install", setupInstall, installIn, false
                                       {"update", setupUpdate, updateInput, true, 2, "foo"},
                                       {"install-preexisting", setupInstallPre, installIn, false, 5, "bar"},
                                       {"install-case", setupInstallCase, installIn, false, 5, "bar"},
-                                      {"update-keep", setupKeep, keepInput, true, 2, "foo"}};
+                                      {"update-keep", setupKeep, keepInput, true, 2, "foo"},
+                                      {"update-boot-dol-to-elf", setupBootDolToElf, bootDolToElfInput, true, 2, "foo"},
+                                      {"update-boot-elf-to-dol", setupBootElfToDol, bootElfToDolInput, true, 2, "foo"}};
 
 static void loadOld(Dev& d, Manifest& m, bool& have) {
 	ManifestLoad ml = loadManifest(d.sd, "foo", "sd");
@@ -383,6 +408,48 @@ static void testCarryOver() {
 		p = p.empty() ? "d" : p + "/d";
 	}
 	CHECK(!carryOver(lister(deepO), lister(deepN)).ok);
+}
+
+// The boot-file rule of carryOver (pure): only the top level, only a file against the OTHER boot file, any case.
+static void testCarryBootFiles() {
+	using T = std::map<std::string, std::vector<DirEntry>>;
+	auto lister = [](T& t) {
+		return [&t](const std::string& d, std::vector<DirEntry>& o) {
+			auto it = t.find(d);
+			if (it == t.end()) return false;
+			o = it->second;
+			return true;
+		};
+	};
+	// dol -> elf: the old boot.dol is dropped (and reported), user.cfg and bin/boot.dol stay
+	T o1 = {{"", {{"Boot.DOL", false}, {"user.cfg", false}, {"bin", true}}}, {"bin", {{"boot.dol", false}}}};
+	T n1 = {{"", {{"boot.elf", false}, {"bin", true}}}, {"bin", {{"x", false}}}};
+	CarryResult r = carryOver(lister(o1), lister(n1));
+	CHECK(r.ok && (r.paths == std::vector<std::string>{"bin/boot.dol", "user.cfg"}));
+	CHECK(r.droppedBoot == std::vector<std::string>{"Boot.DOL"});
+	// elf -> dol
+	T o2 = {{"", {{"boot.elf", false}}}};
+	T n2 = {{"", {{"BOOT.DOL", false}}}};
+	r = carryOver(lister(o2), lister(n2));
+	CHECK(r.ok && r.paths.empty() && r.droppedBoot == std::vector<std::string>{"boot.elf"});
+	// the new archive ships one: the old other one goes; both or none shipped: nothing is dropped (the old ones stay when none is shipped)
+	T n3 = {{"", {{"boot.dol", false}}}}, n4 = {{"", {{"boot.dol", false}, {"boot.elf", false}}}}, n5 = {{"", {{"x", false}}}};
+	T o3 = {{"", {{"boot.dol", false}, {"boot.elf", false}}}};
+	r = carryOver(lister(o3), lister(n3));
+	CHECK(r.ok && r.paths.empty() && r.droppedBoot == std::vector<std::string>{"boot.elf"}); // the new dol replaces the old one, the old elf goes
+	r = carryOver(lister(o3), lister(n4));
+	CHECK(r.ok && r.paths.empty() && r.droppedBoot.empty());
+	r = carryOver(lister(o3), lister(n5));
+	CHECK(r.ok && (r.paths == std::vector<std::string>{"boot.dol", "boot.elf"}) && r.droppedBoot.empty());
+	// a folder named boot.elf in the old tree is not a boot file; a folder boot.dol in the NEW tree does not count as shipping one
+	T o6 = {{"", {{"boot.elf", true}}}, {"boot.elf", {{"a", false}}}};
+	T n6 = {{"", {{"boot.dol", false}}}};
+	r = carryOver(lister(o6), lister(n6));
+	CHECK(r.ok && r.paths == std::vector<std::string>{"boot.elf"} && r.droppedBoot.empty());
+	T o7 = {{"", {{"boot.elf", false}}}};
+	T n7 = {{"", {{"boot.dol", true}}}, {"boot.dol", {{"a", false}}}};
+	r = carryOver(lister(o7), lister(n7));
+	CHECK(r.ok && r.paths == std::vector<std::string>{"boot.elf"} && r.droppedBoot.empty());
 }
 
 static void testNewInstall() {
@@ -480,6 +547,63 @@ static void testUpdateCarryOver() {
 	for (const ManifestFile& f : m.files) if (f.path == "config/foo/x.ini") CHECK(!f.preexisting); // old value kept
 	// the old Foo/boot.dol went away with the staging
 	CHECK(kids(stagingBase(d.sd)) == 0);
+}
+
+// The boot swap through commit(): the old boot file is gone (it went with the parked tree), everything else the user has stays, and the
+// manifest no longer lists it. Both directions, with and without an old manifest.
+static void testBootSwap() {
+	for (int dir = 0; dir < 2; dir++) {
+		for (int withManifest = 0; withManifest < 2; withManifest++) {
+			Dev d;
+			dir == 0 ? setupBootDolToElf(d) : setupBootElfToDol(d);
+			Manifest old;
+			bool have = false;
+			if (withManifest) loadOld(d, old, have);
+			if (!withManifest) { // an old install OpenShop knows nothing about: no manifest at all
+				std::error_code ec;
+				fs::remove(d.sd + "/apps/OpenShop/installed/foo.json", ec);
+			}
+			CHECK(have == (withManifest != 0));
+			CommitInput in = dir == 0 ? bootDolToElfInput(d, have ? &old : nullptr) : bootElfToDolInput(d, have ? &old : nullptr);
+			const CommitResult r = commit(in);
+			CHECK(r.ok && r.stagingRemoved);
+			const std::string foo = d.sd + "/apps/Foo";
+			const char* shipped = dir == 0 ? "boot.elf" : "BOOT.DOL";
+			const char* stale = dir == 0 ? "boot.dol" : "Boot.ELF";
+			CHECK(get(foo + "/" + shipped) == "newboot");
+			CHECK(!there(foo + "/" + stale));                  // the stale boot file is not carried over
+			CHECK(get(foo + "/user.cfg") == "mine");           // the user's file is
+			CHECK(get(foo + "/bin/boot.dol") == "oldbin");     // a nested boot.dol is not the app's boot file
+			CHECK(get(foo + "/readme.txt") == "r2");
+			ManifestLoad ml = loadManifest(d.sd, "foo", "sd");
+			CHECK(ml.status == LoadStatus::Ok);
+			CHECK(hasFile(ml.manifest, std::string("apps/Foo/") + shipped));
+			CHECK(!hasFile(ml.manifest, std::string("apps/Foo/") + stale)); // not listed: it is not on the device
+			CHECK(settled(d, d.sd));
+		}
+	}
+	// an in-process rollback (the n-th rename fails) restores the old boot file: the parked tree comes back whole
+	int rolled = 0;
+	for (int dir = 0; dir < 2; dir++) {
+		for (int n = 0; n < 40; n++) {
+			Dev d;
+			dir == 0 ? setupBootDolToElf(d) : setupBootElfToDol(d);
+			Manifest old;
+			bool have = false;
+			loadOld(d, old, have);
+			CommitInput in = dir == 0 ? bootDolToElfInput(d, &old) : bootElfToDolInput(d, &old);
+			in.fileOps.rename = hFailOnce;
+			g_count = 0; g_cut = n;
+			const CommitResult r = commit(in);
+			if (r.ok || !r.rolledBack) continue;
+			rolled++;
+			CHECK(get(d.sd + "/apps/Foo/" + (dir == 0 ? "boot.dol" : "Boot.ELF")) == "oldboot");
+			CHECK(!there(d.sd + "/apps/Foo/" + (dir == 0 ? "boot.elf" : "BOOT.DOL")));
+			CHECK(get(d.sd + "/apps/Foo/user.cfg") == "mine" && get(d.sd + "/apps/Foo/readme.txt") == "r1" &&
+			      get(d.sd + "/apps/Foo/bin/boot.dol") == "oldbin" && get(d.sd + "/apps/Foo/saves/a.sav") == "save");
+		}
+	}
+	CHECK(rolled >= 4);
 }
 
 static void testUpdateUnmanifested() {
@@ -1353,11 +1477,13 @@ int main(int argc, char** argv) {
 	if (argc >= 2 && !std::strcmp(argv[1], "--install-local")) return installLocal(argc, argv);
 	std::printf("carry-over\n");
 	testCarryOver();
+	testCarryBootFiles();
 	std::printf("new install\n");
 	testNewInstall();
 	testExistsRefused();
 	std::printf("update\n");
 	testUpdateCarryOver();
+	testBootSwap();
 	testUpdateUnmanifested();
 	testCaseInPlace();
 	testPlanRefusals();

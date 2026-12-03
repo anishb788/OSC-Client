@@ -41,6 +41,14 @@ enum class InstallError {
 	Interrupted,        // a step failed and could not be undone completely: recovery finishes it at the next start
 };
 
+// ONE-LINE SUMMARIES (user decision 2026-12-03): what a Failed row on Downloads says after "Failed: ", a few lowercase words that never wrap (the
+// full reason, above, is in the dialog a click on the row opens). One per case; nothing in them calls anything secure, verified or safe.
+std::string installErrorSummary(InstallError e);
+// The summary for a journal blocker's text (kJournalRestartText / kJournalUnreadableText); "" for any other text.
+std::string journalBlockerSummary(const std::string& reasonText);
+// For what Preflight refuses with: "not enough space", "no internet connection", ... (Refused: the catalog entry's own wording is the reason).
+inline constexpr const char* kSummaryGeneric = "something went wrong";
+
 // "SD card" / "USB drive" (AppsDevice's labels; "no device" for None).
 const char* deviceName(Device d);
 
@@ -135,6 +143,7 @@ std::string damageText(const DeleteDamage& d);
 // them name up to three.
 std::string deleteErrorText(DeleteError e, Device device, const DeleteDamage& damage);
 std::string deleteErrorText(DeleteError e, Device device = Device::None, const std::vector<std::string>& records = {});
+std::string deleteErrorSummary(DeleteError e);
 // "apps/OpenShop/installed/foo.json" or "... foo.json, bar.json and 2 more" (at most three names, each cut short).
 std::string unreadableRecordsText(const std::vector<std::string>& records);
 
@@ -174,6 +183,8 @@ std::string deleteFolderLine(const std::vector<std::string>& dirs, const std::st
 // The text for a failed download. `status` is HttpResult::status (used for HttpStatus). Cancelled -> "Cancelled." (the queue shows
 // cancelled jobs as such and never displays it as an error). Never mentions the transport, TLS or checksums.
 std::string downloadErrorText(HttpError e, int status = 0);
+// The one-line summary of the same ("no internet connection", "server too slow", ...).
+std::string downloadErrorSummary(HttpError e);
 
 // True for the failures one automatic retry from zero may fix (the Increment 8 retry rule): NoNetwork, Dns, Connect, Timeout and a
 // 5xx answer. Never Io, TooLarge, Redirects, Cancelled, 4xx or anything else.

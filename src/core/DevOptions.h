@@ -9,7 +9,7 @@
 //      (mock, offline, refresh) are on unless the value is "0", "false", "no" or "off"; fail, topbar, mockdelay
 //      and ratelimit take the values described next to their fields.
 //   2. <dataDir>/devstart (Wii, written by `./dev`; env vars don't reach Dolphin): one key=value
-//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, ratelimit, cachettl, api, icons, autorefresh, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, devjobs, devjobms, devjobfail, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5, undeclared, delete, deletestepms, deleteabort. A line without '=' is a bare screen name
+//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, ratelimit, cachettl, api, icons, autorefresh, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, devjobs, devjobms, devjobfail, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort. A line without '=' is a bare screen name
 //      (the old one-line format).
 struct DevOptions {
 	std::string screen; // "" = normal start; "detail:<slug>" opens that app's Detail screen (plain "detail" opens the featured app)
@@ -113,6 +113,9 @@ struct DevOptions {
 	int devJobs = 0;
 	int devJobMs = -1; // -1 = 3000
 	bool devJobFail = false;
+	// devjobfailfirst=1 (env OPENSHOP_DEVJOBFAILFIRST; Increment 13): the FIRST dev job fails (the last one too, with devjobfail=1), so the Downloads screen can
+	// show a failed row while other jobs still run and wait.
+	bool devJobFailFirst = false;
 	bool devJobCommit = false;
 	// devjobslug=<slug> (env OPENSHOP_DEVJOBSLUG; Increment 9): the LAST dev job carries this app slug (and walks through the install
 	// stages: downloading, checking, unpacking, finishing, instead of one "sleeping" stage), so that app's Detail screen shows
@@ -141,6 +144,12 @@ struct DevOptions {
 	// ignores it with a log line): the installer treats that one top-level folder as NOT listed by the shop, so an archive that really ships
 	// it (gxgeo, wii7800: their hint lists /gxgeo, /wii7800) reaches AwaitingConfirmation with it as an undeclared folder.
 	std::string undeclared;
+	// stalemd5=<slug>[:<old version>] (env OPENSHOP_STALEMD5; M3 Increment 13, DEBUGTOOLS builds only, ./dev builds that variant by itself): every time a catalog is installed,
+	// that app's MD5 in memory gets its first digit changed, as if the catalog (or the SD cache) were out of date. A real Download of it then does not match,
+	// the job asks the shop for the app's current data, finds it different, downloads again and installs (log "catalog changed for <slug>: ..."), and the
+	// in-memory entry takes the new value. Unlike badmd5=1 (a hash that can never match, so "damaged"), this one heals.
+	// With ":<old version>" the app's in-memory VERSION is replaced too (the round 2 check that the refreshed version is what the job, the toast and the index say).
+	std::string staleMd5;
 	// delete=<slug>[:installed|everything|whole] (env OPENSHOP_DEV_DELETE; M3 Increment 12, DEBUGTOOLS builds only: ./dev builds that variant by itself
 	// and a release ignores it with a log line): once the installed-apps scan has answered, queue a Delete job for that app the way the dialogs would
 	// after the user said yes: `installed` (the default) = only what OpenShop installed, `everything` = the whole app folder (asked for, the job

@@ -11,6 +11,7 @@
 
 #include "audio/Audio.h"
 #include "catalog/InstallGuard.h"
+#include "catalog/OscApi.h"
 #include "catalog/RefreshPolicy.h"
 #include "core/Log.h"
 #include "core/NameRules.h"
@@ -113,6 +114,10 @@ bool App::init(int argc, char** argv) {
 			install::Installer::Config ic;
 			ic.worker = &worker_;
 			ic.removeRoots = jc.removeRoots;
+			// The stale-catalog refresh (user decision 2026-12-03): the same server and cache the catalog loader uses.
+			ic.catalogBaseUrl = opts.apiBase.empty() ? oscapi::kBaseUrl : opts.apiBase;
+			ic.catalogCacheDir = platform::dataDir() + "/cache";
+			ic.fresh = fresh_;
 #if OPENSHOP_INSTALLER_TESTHOOKS
 			ic.devUndeclared = opts.undeclared; // DEBUGTOOLS builds only (Increment 10)
 #else
@@ -148,7 +153,7 @@ bool App::init(int argc, char** argv) {
 				LOG("Dev jobs: queueing %d Sleep job(s) of %u ms%s%s", opts.devJobs, ms, opts.devJobFail ? ", the last one fails" : "",
 				    opts.devJobCommit ? ", second half counts as the commit phase" : "");
 				if (!opts.devJobSlug.empty()) LOG("Dev jobs: the last one belongs to app '%s' and acts out an install", opts.devJobSlug.c_str());
-				jobs_.queueDevSleeps(opts.devJobs, ms, opts.devJobFail, opts.devJobCommit, appsRoot(), opts.devJobSlug, {}, opts.devJobFailKind);
+				jobs_.queueDevSleeps(opts.devJobs, ms, opts.devJobFail, opts.devJobCommit, appsRoot(), opts.devJobSlug, {}, opts.devJobFailKind, opts.devJobFailFirst);
 			}
 		}
 	}
@@ -215,8 +220,9 @@ void App::openDevStartScreen() {
 		if (!a) a = catalog.featured();
 		if (a) stack.push_back(makeDetailScreen(*a));
 	}
+	else if (which == "downloads") stack.push_back(makeDownloadsScreen());
 	else if (which == "dialog") quitPrompt();
-	else LOG("Unknown start screen '%s' (home, search, list, detail, detail:<slug>, dialog)", which.c_str());
+	else LOG("Unknown start screen '%s' (home, search, list, detail, detail:<slug>, downloads, dialog)", which.c_str());
 }
 
 void App::shutdown() {
@@ -285,6 +291,25 @@ bool App::installCatalog(Catalog&& c, uint32_t token, bool fetchedFromNetwork) {
 	loads.accepted(SDL_GetTicks(), fetchedFromNetwork);
 	LOG("installCatalog accepted, generation %u: %d apps%s", loads.generation(), (int)catalog_.apps.size(),
 	    fetchedFromNetwork ? "" : " (not a network fetch)");
+	if (!opts.staleMd5.empty()) {
+#if OPENSHOP_INSTALLER_TESTHOOKS
+		// DEBUGTOOLS: pretend this app's data is out of date (a first digit that cannot match); the install job's refresh heals it.
+		const size_t colon = opts.staleMd5.find(':');
+		const std::string staleSlug = opts.staleMd5.substr(0, colon);
+		const std::string staleVersion = colon == std::string::npos ? std::string() : opts.staleMd5.substr(colon + 1);
+		for (AppEntry& a : catalog_.apps)
+			if (a.slug == staleSlug && !a.archiveMd5.empty()) {
+				a.archiveMd5[0] = a.archiveMd5[0] == '0' ? '1' : '0';
+				LOG("Dev stalemd5: %s now carries the out-of-date md5 %s in memory", a.slug.c_str(), a.archiveMd5.c_str());
+				if (!staleVersion.empty()) {
+					LOG("Dev stalemd5: %s now carries the out-of-date version %s in memory (was %s)", a.slug.c_str(), staleVersion.c_str(), a.version.c_str());
+					a.version = staleVersion;
+				}
+			}
+#else
+		LOG("Dev options: stalemd5=%s only works in the DEBUGTOOLS build (./dev builds it by itself); ignored", opts.staleMd5.c_str());
+#endif
+	}
 	devInstallTick();
 	devToastTick();
 	return true;
@@ -379,14 +404,10 @@ void App::devToastFeed() {
 // oldest first. Only Done and Failed user jobs are in the history (a cancelled job leaves none, an internal one never), so a
 // cancellation makes no toast and no sound. Reads the snapshot only: no cell, no lock.
 void App::pollJobToasts() {
-	const install::JobSnapshot& snap = jobs_.snapshot();
-	for (auto it = snap.history.rbegin(); it != snap.history.rend(); ++it) {
-		const install::JobView& v = *it;
-		if (v.internal || (v.state != install::JobState::Done && v.state != install::JobState::Failed)) continue;
-		const std::string dev = v.device.empty() ? std::string(install::deviceId(appsDevice())) : v.device;
-		if (toasts_.addResult(v.id, v.kind, v.state == install::JobState::Failed, v.name, v.version, dev, v.slug, v.dir))
-			LOG("Toast: job %u (%s) %s", (unsigned)v.id, v.slug.c_str(), v.state == install::JobState::Failed ? "failed" : "finished");
-	}
+	// While the Downloads screen is on top it lists every result itself: they are marked as announced, with no toast and no sound (review M3).
+	const bool onDownloads = !stack.empty() && stack.back()->isDownloads();
+	for (install::JobId id : toasts::feedJobResults(toasts_, jobs_.snapshot(), onDownloads, install::deviceId(appsDevice())))
+		LOG("Toast: job %u announced", (unsigned)id);
 }
 
 // The apps-device fallback notice (Increment 2b's fallback, user decision 2026-11-25): one info toast on the first Home frame, never
@@ -407,8 +428,14 @@ bool App::queueUpdate(const AppEntry& app, std::string* why, bool devBadMd5) {
 	return queueInstallImpl(app, 0, why, devBadMd5, 0, install::JobKind::Update);
 }
 
-bool App::retryInstall(install::JobId failedId, const AppEntry& app, std::string* why, bool devBadMd5) {
-	return queueInstallImpl(app, failedId, why, devBadMd5);
+bool App::retryInstall(install::JobId failedId, const AppEntry& app, std::string* why, bool devBadMd5, install::JobKind kind) {
+	// A second job of the same app in the line would only fail or duplicate (review L4): the Failed row stays and says so.
+	if (install::retryAlreadyInLine(jobs_.snapshot(), kind, app.slug, {})) {
+		LOG("install: retry of %s refused: it is already in line", app.slug.c_str());
+		if (why) *why = "This app is already in line.";
+		return false;
+	}
+	return queueInstallImpl(app, failedId, why, devBadMd5, 0, kind);
 }
 
 bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::string* why, bool devBadMd5, uint32_t confirmedFlags,
@@ -493,7 +520,7 @@ void showNotice(App& app, std::string title, std::string message) {
 
 // Queues the Delete job from copied values, after the dialogs. The card is not touched here; the job re-reads everything.
 bool App::queueDeleteJob(const std::string& slug, const std::string& name, const std::string& dir, install::DeleteScope scope, bool whole,
-                         const std::vector<std::string>& everythingDirs, install::Device shown, std::string* why) {
+                         const std::vector<std::string>& everythingDirs, install::Device shown, std::string* why, install::JobId replaces) {
 	auto refuse = [&](install::DeleteError e) {
 		const std::string msg = install::deleteErrorText(e, appsDevice());
 		LOG("delete: %s not queued: %s", slug.empty() ? dir.c_str() : slug.c_str(), msg.c_str());
@@ -515,7 +542,8 @@ bool App::queueDeleteJob(const std::string& slug, const std::string& name, const
 	spec.deleteDir = ia->dir;
 	spec.deleteWhole = whole;
 	if (scope == install::DeleteScope::Everything) spec.deleteEverythingDirs = everythingDirs; // exactly the folders the dialog offered it for (review M3)
-	const install::JobId id = jobs_.add(install::JobKind::Delete, spec);
+	// Downloads' Retry: the Failed entry it replaces leaves the history, but only once the new job is queued (a refused add keeps it).
+	const install::JobId id = jobs_.addReplacing(install::JobKind::Delete, spec, replaces);
 	if (!id) return refuse(install::DeleteError::Unavailable);
 	LOG("delete: queued job %u for %s (%s, folder %s)", (unsigned)id, spec.slug.empty() ? ia->dir.c_str() : spec.slug.c_str(),
 	    whole ? "the whole folder, as confirmed" : scope == install::DeleteScope::Everything ? "everything in the app's folder" : "only what OpenShop installed",
@@ -542,6 +570,12 @@ bool App::requestDelete(const DeleteTarget& t, std::string* why) {
 		return false;
 	};
 	if (dialog) return refuse(install::DeleteError::Busy, false);
+	if (t.replaces && install::retryAlreadyInLine(jobs_.snapshot(), install::JobKind::Delete, t.slug, t.dir)) { // a Retry of a Failed row (review L4)
+		LOG("delete: retry of %s refused: it is already in line", t.slug.empty() ? t.dir.c_str() : t.slug.c_str());
+		if (why) *why = "This app is already in line.";
+		showNotice(*this, "Can't delete " + install::shownName(shownName), "This app is already in line.");
+		return false;
+	}
 	if (!jobs_.running() || !hasAppsDevice()) return refuse(install::DeleteError::Unavailable);
 	if (!index_.ready()) return refuse(install::DeleteError::NotReady);
 	const install::InstalledApp* ia = t.slug.empty() ? index_.findByDir(t.dir) : index_.find(t.slug);
@@ -593,10 +627,11 @@ bool App::requestDelete(const DeleteTarget& t, std::string* why) {
 	d.maxBodyLines = 10;
 	d.armDelayMs = kConfirmArmMs; // the press that opened the dialog must not answer it
 	const std::string slug = t.slug, name = shownName, dir = ia->dir;
+	const install::JobId replaces = t.replaces;
 	const install::Device shown = appsDevice();
 	const bool whole = !in.hasManifest;
 	const bool offerEverything = in.hasManifest && !in.everythingDirs.empty();
-	d.onChoose = [this, slug, name, dir, shown, whole, offerEverything, in](int i) {
+	d.onChoose = [this, slug, name, dir, shown, whole, offerEverything, in, replaces](int i) {
 		if (i != 1) {
 			LOG("delete: %s was not confirmed", name.c_str());
 			deleteCancelled_ = true;
@@ -604,7 +639,7 @@ bool App::requestDelete(const DeleteTarget& t, std::string* why) {
 		}
 		std::string why2;
 		if (!offerEverything) {
-			if (!queueDeleteJob(slug, name, dir, install::DeleteScope::OnlyInstalled, whole, {}, shown, &why2)) {
+			if (!queueDeleteJob(slug, name, dir, install::DeleteScope::OnlyInstalled, whole, {}, shown, &why2, replaces)) {
 				showNotice(*this, "Can't delete " + install::shownName(name), why2);
 				return;
 			}
@@ -626,14 +661,14 @@ bool App::requestDelete(const DeleteTarget& t, std::string* why) {
 		s2.needPointerMove = true;  // review M1
 		s2.idBase = kScopeIdBase;
 		const std::vector<std::string> offered = in.everythingDirs; // the folders this dialog names: all "Everything" may ever touch
-		s2.onChoose = [this, slug, name, dir, shown, offered](int j) {
+		s2.onChoose = [this, slug, name, dir, shown, offered, replaces](int j) {
 			if (j != 0 && j != 1) {
 				LOG("delete: %s: the scope question was cancelled", name.c_str());
 				deleteCancelled_ = true;
 				return;
 			}
 			std::string why3;
-			if (!queueDeleteJob(slug, name, dir, j == 1 ? install::DeleteScope::Everything : install::DeleteScope::OnlyInstalled, false, offered, shown, &why3))
+			if (!queueDeleteJob(slug, name, dir, j == 1 ? install::DeleteScope::Everything : install::DeleteScope::OnlyInstalled, false, offered, shown, &why3, replaces))
 				showNotice(*this, "Can't delete " + install::shownName(name), why3);
 		};
 		showDialog(std::move(s2));
@@ -820,7 +855,10 @@ void App::comingSoon(const char* what) {
 	showDialog(std::move(d));
 }
 
-void App::openDownloads() { comingSoon("Downloads"); }
+void App::openDownloads() {
+	if (fadeDir == 1 || pendingPush || stack.empty() || stack.back()->isDownloads()) return; // a transition is running, or it is open already
+	push(makeDownloadsScreen());
+}
 void App::openSettings() { comingSoon("Settings"); }
 
 void App::openMyApps() {
@@ -834,13 +872,27 @@ void App::openMyApps() {
 void App::topBar(Ui& ui, std::string_view title, std::string_view subtitle,
                  std::initializer_list<TopBarAction> hide) {
 	TopBarButtons buttons;
-	buttons[TopBarAction::Refresh].visible = true; // Downloads (M3) and Settings (M4) stay hidden until they exist
+	buttons[TopBarAction::Refresh].visible = true; // Settings (M4) stays hidden until it exists
+	// The Downloads capsule (Increment 13a): the plain icon when nothing is in line (it still opens the screen), otherwise the accent border, the
+	// 4 px strip of the running job and the count; a failure the user has not seen yet makes the badge warn-coloured ("!" when nothing runs).
+	{
+		TopBarButton& d = buttons[TopBarAction::Downloads];
+		d.visible = true;
+		const install::CapsuleState cs = install::capsuleState(jobs_.snapshot(), downloadsSeenFailed_);
+		d.active = cs.active;
+		if (cs.active) {
+			d.progress = std::max(0.0f, cs.fraction);
+			d.progressSweeps = cs.fraction < 0;
+		}
+		if (!cs.badge.empty()) d.badge = Badge{cs.badge, cs.failure};
+	}
 	if (opts.topbarAll) {
 		for (auto& b : buttons.b) b.visible = true;
 		// Fake state so the preview shows the active outline, progress strip and count badge.
 		buttons[TopBarAction::Downloads].active = true;
 		buttons[TopBarAction::Downloads].progress = 0.42f;
-		buttons[TopBarAction::Downloads].badge = Badge{"2", theme::accent};
+		buttons[TopBarAction::Downloads].progressSweeps = false;
+		buttons[TopBarAction::Downloads].badge = Badge{"2"};
 	}
 	for (TopBarAction a : hide) buttons[a].visible = false;
 	auto act = drawTopBar(ui, title, subtitle, &buttons);
@@ -871,6 +923,7 @@ void App::run() {
 		if (in.quit) break;
 		worker_.drainResults();
 		jobs_.update(); // applies what the install worker reported, starts the next job, rebuilds the snapshot
+		pollFreshApps(); // the stale-catalog refresh's facts, before the index re-matches
 		indexTick();    // the installed-apps index: re-match, (re)start the scan, take its result, learn from finished jobs
 		pollJobToasts();
 		pollConfirmation(); // raises / closes the AwaitingConfirmation question (never mid-transition, never over another dialog)
@@ -1192,9 +1245,33 @@ void App::pollJobIndex() {
 	if (applied > 0) refreshWanted_ = true; // the manifests changed on the card: a quiet re-scan refreshes what Delete's dialogs say (Increment 12)
 }
 
+void App::pollFreshApps() {
+	for (install::FreshApp& f : fresh_->take()) {
+		AppEntry* a = nullptr;
+		for (AppEntry& e : catalog_.apps)
+			if (e.slug == f.slug) {
+				a = &e;
+				break;
+			}
+		if (!a) continue; // a Refresh replaced the catalog and the app is gone
+		const bool versionChanged = !f.version.empty() && a->version != f.version;
+		LOG("catalog: %s updated from the shop's current data: md5 %s->%s, %llu->%llu bytes%s", a->slug.c_str(), a->archiveMd5.c_str(), f.archiveMd5.c_str(),
+		    (unsigned long long)a->archiveSize, (unsigned long long)f.archiveSize, versionChanged ? ", new version" : "");
+		a->archiveUrl = f.archiveUrl;
+		a->archiveMd5 = f.archiveMd5;
+		a->archiveSize = f.archiveSize;
+		a->uncompressedSize = f.uncompressedSize;
+		if (versionChanged) {
+			a->version = f.version;
+			refsDirty_ = true; // "update available" compares versions
+		}
+	}
+}
+
 void App::indexTick() {
-	if (loads.generation() != refsGeneration_) { // a Refresh (or the first load): re-match with no rescan
+	if (loads.generation() != refsGeneration_ || refsDirty_) { // a Refresh (or the first load), or a version an install job found newer: re-match with no rescan
 		refsGeneration_ = loads.generation();
+		refsDirty_ = false;
 		refs_ = buildRefs();
 		index_.rematch(refs_);
 		LOG("index: re-matched for catalog generation %u: %d matched, %d with an update", refsGeneration_, index_.matchedCount(), index_.updateCount());

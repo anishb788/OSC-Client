@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <deque>
 #include <functional>
 #include <initializer_list>
@@ -16,12 +17,15 @@
 #include "gfx/Text.h"
 #include "install/AppsDevice.h"
 #include "install/InstalledIndex.h"
+#include "install/FreshApps.h"
 #include "install/Installer.h"
 #include "install/Jobs.h"
 #include "install/Messages.h"
+#include "install/ProgressText.h"
 #include "install/ScanRunner.h"
 #include "net/NetSelfTest.h"
 #include "net/Worker.h"
+#include "ui/ToastFeed.h"
 #include "ui/Toasts.h"
 #include "ui/Ui.h"
 #include "ui/Widgets.h"
@@ -35,6 +39,8 @@ public:
 	// HOME was pressed while this screen is on top and no dialog is open. Return true if the screen handled it;
 	// otherwise App opens the exit menu.
 	virtual bool handleHome(App&) { return false; }
+	// The Downloads screen (Increment 13): openDownloads() does nothing while it is already the top screen.
+	virtual bool isDownloads() const { return false; }
 };
 
 struct Dialog {
@@ -178,7 +184,9 @@ public:
 	// Detail's "Try again" (Increment 9): like queueInstall, but the new job replaces the Failed history entry `failedId` (Jobs::retry),
 	// re-resolved from `app` (the caller looked the slug up in the catalog again). If `failedId` is no longer a Failed history entry
 	// (Clear finished) it simply queues a new job.
-	bool retryInstall(install::JobId failedId, const AppEntry& app, std::string* why = nullptr, bool devBadMd5 = false);
+	// `kind` is the failed job's kind (an Update that failed is retried as an Update).
+	bool retryInstall(install::JobId failedId, const AppEntry& app, std::string* why = nullptr, bool devBadMd5 = false,
+	                  install::JobKind kind = install::JobKind::Install);
 	// Updates the installed `app` on the apps device (M3 Increment 11): the same queue-time path as queueInstall (pre-flight, the combined
 	// flag confirmation, a copied JobSpec), as an Update job. Detail's "Update to v..." pill and My apps' Update (Increment 14a) call it.
 	bool queueUpdate(const AppEntry& app, std::string* why = nullptr, bool devBadMd5 = false);
@@ -192,6 +200,9 @@ public:
 		std::string dir;       // for slug == "": the folder under apps/
 		bool inCatalog = true; // "You can download it again later."
 		std::string sizeText;  // "34.0 MB" or ""
+		// Downloads' Retry of a failed Delete (Increment 13): the Failed history entry this question replaces. Dropped from the history when the new
+		// job is queued; left alone when the user cancels the question.
+		install::JobId replaces = 0;
 	};
 	bool requestDelete(const DeleteTarget& t, std::string* why = nullptr);
 	// True once after a Delete dialog was cancelled (button or B): DetailScreen puts the focus back on its Delete pill.
@@ -218,9 +229,14 @@ public:
 	// `hide` keeps a capsule off this screen (e.g. Downloads on the Downloads screen itself).
 	void topBar(Ui& ui, std::string_view title, std::string_view subtitle = {},
 	            std::initializer_list<TopBarAction> hide = {});
-	// Where the top-bar buttons lead. M3 replaces openDownloads(), M4 openSettings(); until then each shows a
-	// "coming soon" message. Refresh goes to refreshCatalog().
+	// Where the top-bar buttons lead. The Downloads capsule opens the Downloads screen (Increment 13; ignored while a transition runs or when it
+	// is already open); M4 replaces openSettings(), which shows a "coming soon" message until then. Refresh goes to refreshCatalog().
 	void openDownloads();
+	// The Downloads screen calls this on every frame it draws: the failures in the history are now seen, so the capsule's warn badge clears (Increment 13a).
+	// `upTo` = the newest Failed job id among the rows the screen DREW this frame (install::newestFailedInRange; 0 = none): failures on a page not drawn yet stay
+	// unseen (review L2). Rows are newest first, so everything newer than `upTo` was drawn on this page or an earlier one.
+	void markDownloadsSeen(install::JobId upTo) { downloadsSeenFailed_ = std::max(downloadsSeenFailed_, upTo); }
+	install::JobId downloadsSeenFailed() const { return downloadsSeenFailed_; }
 	void openSettings();
 	// Home's "My apps" pill. M3 replaces this with the My apps screen (makeMyAppsScreen()); until then it says so.
 	void openMyApps();
@@ -249,12 +265,19 @@ private:
 	void devDeleteRun(); // delete=<slug>[:scope] (DEBUGTOOLS builds only), once the first scan has answered
 	install::DeleteDamage deleteDamage() const; // what is damaged on the apps device (the index's last scan), for Delete's whole-folder-only mode
 	bool queueDeleteJob(const std::string& slug, const std::string& name, const std::string& dir, install::DeleteScope scope, bool whole,
-	                    const std::vector<std::string>& everythingDirs, install::Device shown, std::string* why);
+	                    const std::vector<std::string>& everythingDirs, install::Device shown, std::string* why, install::JobId replaces = 0);
 	bool devDeleteDone_ = false;
+	install::JobId downloadsSeenFailed_ = 0; // the highest Failed job id Downloads has shown (the capsule's warn badge is for newer ones)
 	bool deleteCancelled_ = false;
 	// A quiet re-scan after a finished Install / Update / Delete refreshes the index's per-app Delete facts (Increment 12).
 	bool refreshWanted_ = false;
 	install::JobId refreshJob_ = 0;
+	// The stale-catalog refresh (user decision 2026-12-03): once per frame, the download facts that install jobs learned from the shop's current catalog
+	// (Installer's FreshBox) are applied to the matching entry IN PLACE (url, md5, sizes, version: no vector changes, so nothing a screen holds moves; the
+	// index is re-matched when a version changed). The SD cache was already updated by the net job. The next full load replaces the catalog anyway.
+	void pollFreshApps();
+	std::shared_ptr<install::FreshBox> fresh_ = std::make_shared<install::FreshBox>();
+	bool refsDirty_ = false;
 	void devToastTick(); // devtoast=<list>: queues the listed toasts once, when the first catalog is in
 	void devToastFeed(); // and feeds them to the model one at a time
 	std::deque<std::string> devToastItems_;
@@ -323,6 +346,8 @@ std::unique_ptr<Screen> makeListScreen(std::string title, std::vector<const AppE
                                        std::string emptyMessage = "No apps here yet.");
 std::unique_ptr<Screen> makeDetailScreen(const AppEntry& app);
 std::unique_ptr<Screen> makeSearchScreen();
+// The Downloads screen (Increment 13): NOW / UP NEXT / FINISHED from Jobs::snapshot(). App::openDownloads() pushes it.
+std::unique_ptr<Screen> makeDownloadsScreen();
 #ifdef OPENSHOP_DEBUGTOOLS
 // Debug builds only: the on-screen network test bench (screens/NetTestScreen.cpp). Opens at startup; Minus on Home.
 std::unique_ptr<Screen> makeNetTestScreen();

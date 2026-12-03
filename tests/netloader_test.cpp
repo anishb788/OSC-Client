@@ -968,6 +968,40 @@ static void testIconRunsDuringCacheWrite() {
 	expectCompleteCache(env, 1);
 }
 
+// M3 Increment 13 review round 2: replaceCachedContents (run as a net-worker job) while the loader's slice-wise cache write is still pending: it finishes
+// that write first (generation 1 complete), then replaces the contents body as generation 2, and the two never overlap.
+static void testReplaceWhileWritePending() {
+	LoopbackServer srv;
+	serveFixtures(srv);
+	CacheEnv env;
+	Worker w(posixFactory(), false);
+	CHECK(w.start());
+	NetLoaderConfig cfg = cacheCfg(env, srv.url("/api/v4"));
+	slowFs(cfg);
+	resetFs(40);
+	auto l = makeNetworkLoader(&w, cfg);
+	CHECK(waitFor([&] { w.drainResults(); return g_fsCalls > 0; }));   // the write is under way
+	CHECK(runUntilDone(w, *l).state == LoadStatus::State::Done);       // delivered; the write job is still stepping
+	const std::string replaced = "[\"replaced\"]";
+	CHECK(w.submit(JobClass::Catalog, "replace", makeReplaceContentsJob(cfg, replaced)) != 0);
+	CHECK(waitFor([&] { w.drainResults(); return w.pending() == 0; }, 20000));
+	l.reset();
+	CHECK(g_fsMaxDepth.load() <= 1); // never two writers at once
+	resetFs(0);
+	bool ok = false;
+	catcache::Meta m = readMetaOf(env, &ok);
+	CHECK(ok && m.generation == 2);
+	catcache::Cache c(env.dir);
+	catcache::Bodies b;
+	CHECK(ok && c.readBodies(m, b) == catcache::Cache::Status::Ok);
+	CHECK(b.contents == replaced && b.information == info && b.featured == featured); // the loader's complete write underneath, only contents replaced
+	// An empty body or no cache directory does nothing.
+	CHECK(!replaceCachedContents(cfg, std::string()));
+	NetLoaderConfig none = cfg;
+	none.cacheDir.clear();
+	CHECK(!replaceCachedContents(none, "x"));
+}
+
 // M2: an I/O error while reading the cache is "missing this time": nothing is deleted, whatever the mode.
 static std::string g_failReadOf;
 static ReadStatus failingRead(const char* path, std::string& out, size_t maxBytes) {
@@ -1110,6 +1144,7 @@ int main() {
 	testCancelDuringCacheWrite();
 	testJobQueuedBehindWrite();
 	testIconRunsDuringCacheWrite();
+	testReplaceWhileWritePending();
 	testCacheReadErrorKeepsCache();
 	testCacheUnknownClock();
 	if (failures) { std::printf("netloader_test: %d failure(s)\n", failures); return 1; }

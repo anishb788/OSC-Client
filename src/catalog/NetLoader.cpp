@@ -429,6 +429,50 @@ private:
 };
 } // namespace
 
+bool replaceCachedContents(const NetLoaderConfig& cfg, std::string contentsBody) {
+	if (cfg.cacheDir.empty() || contentsBody.empty()) return false;
+	finishPendingWrite(cfg.cacheDir);
+	const auto t0 = std::chrono::steady_clock::now();
+	catcache::Cache cache(cfg.cacheDir, cfg.fileOps);
+	catcache::Meta meta;
+	if (cache.readMeta(meta) != catcache::Cache::Status::Ok || !catcache::usable(meta, cfg.baseUrl)) {
+		LOG("Catalog cache: nothing to update (no usable cache)");
+		return false;
+	}
+	catcache::Bodies b;
+	if (cache.readBodies(meta, b) != catcache::Cache::Status::Ok || !b.contents) {
+		LOG("Catalog cache: could not be read for the update; left as it is");
+		return false;
+	}
+	b.contents = std::move(contentsBody);
+	// Same fetch time and app version as before: only the contents body is newer.
+	if (!cache.write(b, meta.baseUrl, meta.appVersion, meta.fetchedAt)) {
+		LOG("Catalog cache: the update of the contents failed; the old cache stays");
+		return false;
+	}
+	LOG("Catalog cache: contents replaced by the shop's current data in %.0f ms", msSince(t0));
+	return true;
+}
+
+namespace {
+class ReplaceContentsJob : public net::Job {
+public:
+	ReplaceContentsJob(const NetLoaderConfig& cfg, std::string body) : cfg_(cfg), body_(std::move(body)) {}
+	net::JobStep step(net::JobContext&) override {
+		replaceCachedContents(cfg_, std::move(body_));
+		return net::JobStep::Done;
+	}
+
+private:
+	NetLoaderConfig cfg_;
+	std::string body_;
+};
+} // namespace
+
+std::unique_ptr<net::Job> makeReplaceContentsJob(const NetLoaderConfig& cfg, std::string contentsBody) {
+	return std::make_unique<ReplaceContentsJob>(cfg, std::move(contentsBody));
+}
+
 std::unique_ptr<CatalogLoader> makeNetworkLoader(net::Worker* worker, const NetLoaderConfig& cfg) {
 	if (!worker || !worker->running()) {
 		LOG("ERROR: no running net worker");

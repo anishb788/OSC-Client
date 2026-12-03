@@ -58,6 +58,7 @@ Runner makeDeleteRunner(DeleteRunnerConfig cfg) {
 		case DeleteOutcome::State::Failed:
 			t.state = JobState::Failed;
 			t.error = deleteErrorText(o.error, dev, o.damage);
+			t.summary = deleteErrorSummary(o.error);
 			t.cardMaybeChanged = o.cardMaybeChanged || o.error == DeleteError::JournalPending; // like the job gate: the card is not in a settled state
 			break;
 		}

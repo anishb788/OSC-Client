@@ -4,6 +4,7 @@
 #include <string>
 
 #include "Check.h"
+#include "ui/ToastFeed.h"
 #include "ui/Toasts.h"
 
 using namespace toasts;
@@ -297,9 +298,50 @@ void testDedupe() {
 	for (install::JobId i = 1; i <= 40 && !sl.showing(); i++) { sl.addResult(i, JobKind::Install, false, "A", "", "sd", "a"); run(sl, 0.2f); waitSec += 0.2f; }
 	CHECK(sl.showing() && waitSec <= kSettleMaxSec + 0.3f);
 }
+// Increment 13 review M3 / L6: results that arrive while the Downloads screen is on top are marked announced (no toast, no sound); the others become toasts once.
+void testDownloadsSuppression() {
+	install::JobSnapshot snap;
+	auto done = [](install::JobId id, const char* slug, install::JobState st) {
+		install::JobView v;
+		v.id = id;
+		v.slug = slug;
+		v.name = slug;
+		v.state = st;
+		v.kind = JobKind::Install;
+		v.device = "sd";
+		return v;
+	};
+	snap.history = {done(3, "c", install::JobState::Failed), done(2, "b", install::JobState::Done), done(1, "a", install::JobState::Cancelled)};
+	install::JobView internal = done(4, "s", install::JobState::Done);
+	internal.internal = true;
+	snap.history.insert(snap.history.begin(), internal);
+	{ // normal: the two user results, oldest first; the cancelled and the internal one are not announced
+		Toasts t;
+		const std::vector<install::JobId> shown = feedJobResults(t, snap, false, "sd");
+		CHECK(shown.size() == 2 && shown[0] == 2 && shown[1] == 3);
+		CHECK(feedJobResults(t, snap, false, "sd").empty()); // once
+		untilShown(t);
+		CHECK(t.showing() && t.takeSound() != Sound::None);
+	}
+	{ // on Downloads: nothing shows, no sound, and the same results are not announced later either
+		Toasts t;
+		CHECK(feedJobResults(t, snap, true, "sd").empty());
+		CHECK(t.idle() && t.pending() == 0 && t.takeSound() == Sound::None);
+		run(t, 3.0f);
+		CHECK(!t.showing() && t.takeSound() == Sound::None);
+		CHECK(feedJobResults(t, snap, false, "sd").empty()); // left Downloads: still nothing for them
+		CHECK(t.idle());
+		// a result that arrives after leaving Downloads is announced normally
+		snap.history.insert(snap.history.begin(), done(5, "e", install::JobState::Done));
+		const std::vector<install::JobId> later = feedJobResults(t, snap, false, "sd");
+		CHECK(later.size() == 1 && later[0] == 5);
+		CHECK(!t.markSeen(5) && t.markSeen(6) && !t.markSeen(6));
+	}
+}
 } // namespace
 
 int main() {
+	testDownloadsSuppression();
 	testWording();
 	testSummaries();
 	testTimingAndOrder();

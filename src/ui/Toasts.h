@@ -64,6 +64,9 @@ public:
 	// For a Done or Failed job of the user's. False (and nothing queued) when this job id was already announced.
 	bool addResult(install::JobId id, install::JobKind kind, bool failed, const std::string& name, const std::string& version,
 	               const std::string& device, const std::string& slug, const std::string& dir = {});
+	// Marks a job as announced without showing anything (nothing queued, no sound): what App does for results that arrive while the Downloads screen,
+	// which lists them itself, is on top (Increment 13 review M3). False when it was announced already.
+	bool markSeen(install::JobId id) { return seen_.insert(id).second; }
 	void update(float dt, bool paused);
 
 	bool showing() const { return phase_ == Phase::Showing; }

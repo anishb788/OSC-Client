@@ -88,6 +88,7 @@ struct JobSpec {
 	bool scanRefresh = false;       // Scan only (Increment 12): a quiet re-scan after a finished Install/Update/Delete; its result replaces the index in place (no "Checking...")
 	uint32_t scanEpoch = 0;         // Scan only: AppsDeviceSetting::epoch() the scan started under (its result is dropped when that has moved on)
 	std::string device;             // "sd" | "usb": which device targetRoot is (the journal is bound to it)
+	bool noRefresh = false;         // dev badmd5=1: the expected MD5 was spoiled on purpose, so a mismatch must NOT be "healed" by asking the shop again (Installer.h, STALE CATALOG)
 	uint32_t confirmedFlags = 0;    // the warnings the user confirmed before the job was queued (install::kFlagNand | kFlagDeprecated, Confirm.h)
 	DeleteScope deleteScope = DeleteScope::OnlyInstalled;
 	// Delete only (Increment 12; copied at queue time, re-checked by the job against the card):
@@ -182,6 +183,7 @@ struct JobEntry {
 	JobSpec spec;
 	JobState state = JobState::Queued;
 	std::string error; // Failed: UI-ready text
+	std::string summary; // Failed: the one-line version ("download damaged"), what Downloads' row shows after "Failed: " (Messages.h)
 	std::string dir; // Done: the installed app folder (TaskOutcome::dir)
 	bool cardMaybeChanged = false; // Failed: the card may not be settled (TaskOutcome::cardMaybeChanged)
 	std::shared_ptr<ProgressCell> cell;
@@ -203,7 +205,10 @@ public:
 	void syncRunning();
 	// The worker finished `id` with `outcome` (Done, Failed or Cancelled). A job that was cancelled meanwhile stays Cancelled whatever
 	// the worker says. User jobs that end Done or Failed go to the history; every finished job leaves the line. False for an unknown id.
-	bool finish(JobId id, JobState outcome, const std::string& error, bool cardMaybeChanged = false, const std::string& dir = {});
+	// A Delete that ends Done also drops the OLDER Failed Delete entries of the same app (same slug, or same folder when there is no slug) from the
+	// history: their reasons are stale (Increment 13 review L3).
+	bool finish(JobId id, JobState outcome, const std::string& error, bool cardMaybeChanged = false, const std::string& dir = {},
+	            const std::string& summary = {}, const std::string& version = {}, uint64_t archiveSize = 0);
 
 	// Queued: removed, no history entry, true. Running and not committing: flagged (the worker notices within a chunk), state
 	// Cancelled now, the entry stays until finish() (so the next job waits for it), true. Running in commit, already cancelled,

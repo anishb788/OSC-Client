@@ -50,7 +50,7 @@ User-Agent `OpenShop/0.2.0 (Nintendo Wii; Open Shop Channel client)` (`Linux;` o
 ```
 ./dev watch              # Wii build in Dolphin, rebuilt and relaunched on every save
 ./dev watch-pc           # native Linux build, the fastest way to iterate on UI
-./dev run --screen detail   # start on a screen: home, search, list, detail, dialog
+./dev run --screen detail   # start on a screen: home, search, list, detail, downloads, dialog
 ./dev pc --mock --offline --refresh   # dev options (see the header of ./dev)
 ./dev package            # dist/OpenShop.zip for the Homebrew Channel
 ./dev build              # Wii build only (add WERROR=1 to fail on warnings, DEBUGTOOLS=1 for the hardware test build)
@@ -65,7 +65,7 @@ reference):
 
 | Option | Effect |
 |---|---|
-| `--screen <home\|search\|list\|detail\|dialog>` | open that screen after the startup load (a Refresh always ends on Home) |
+| `--screen <home\|search\|list\|detail\|downloads\|dialog>` | open that screen after the startup load (a Refresh always ends on Home) |
 | `--mock` | use the compiled-in mock catalog: no network, no SD cache, placeholder icons |
 | `--offline` | use the SD cache only, no network |
 | `--refresh` | ignore the cache TTL and fetch now |

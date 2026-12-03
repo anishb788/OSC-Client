@@ -2098,6 +2098,12 @@ static void testDevJobOptions() {
 	DevOptions::parseFile("devjobs=3\ndevjobms=200\ndevjobfail=1\ndevjobcommit=1\n", o);
 	CHECK(o.devJobs == 3 && o.devJobMs == 200 && o.devJobFail && o.devJobCommit);
 	CHECK(o.describe().find("devjobs=3") != std::string::npos && o.active().find("devjobfail=1") != std::string::npos);
+	{ // devjobfailfirst (Increment 13): the first dev job fails so Downloads shows a failure while others still run
+		DevOptions ff;
+		DevOptions::parseFile("devjobs=3\ndevjobfailfirst=1\n", ff);
+		CHECK(ff.devJobFailFirst && !ff.devJobFail && ff.active().find("devjobfailfirst=1") != std::string::npos);
+		CHECK(!DevOptions().devJobFailFirst);
+	}
 	DevOptions p;
 	DevOptions::parseFile("devjobs=abc\ndevjobs=-4\n", p);
 	CHECK(p.devJobs == 0 && p.active().find("devjobs") == std::string::npos);
@@ -3007,6 +3013,15 @@ static void testInstallDevOption() {
 		DevOptions::parseFile("install=gxgeo\nundeclared=gxgeo\n", u);
 		CHECK(u.undeclared == "gxgeo" && u.active().find("undeclared=gxgeo") != std::string::npos && u.describe().find("undeclared=gxgeo") != std::string::npos);
 		CHECK(DevOptions().undeclared.empty() && DevOptions().active().find("undeclared") == std::string::npos);
+	}
+	{ // stalemd5=<slug> (Increment 13, DEBUGTOOLS builds act on it): parsed, reported, off by default, also from the environment
+		DevOptions u;
+		DevOptions::parseFile("install=cavex\nstalemd5=cavex\n", u);
+		CHECK(u.staleMd5 == "cavex" && u.active().find("stalemd5=cavex") != std::string::npos && u.describe().find("stalemd5=cavex") != std::string::npos);
+		CHECK(DevOptions().staleMd5.empty() && DevOptions().active().find("stalemd5") == std::string::npos);
+		setenv("OPENSHOP_STALEMD5", " TinyLoad ", 1);
+		CHECK(DevOptions::load("/nonexistent-openshop-dir").staleMd5 == "TinyLoad");
+		unsetenv("OPENSHOP_STALEMD5");
 	}
 	CHECK(DevOptions().active().find("install") == std::string::npos && DevOptions().installSlug.empty() && !DevOptions().testBadMd5);
 	setenv("OPENSHOP_DEV_INSTALL", " Eject_DVD ", 1);
@@ -3934,6 +3949,595 @@ static void testIndexReviewFixes() {
 	CHECK(versionLabel("V1") == "V1" && versionLabel("") == "" && versionLabel("  ") == "");
 }
 
+
+// Increment 13a: the top-bar capsule's state (strip fraction, count, failure flag) from snapshot values.
+static void testCapsuleState() {
+	{ // nothing in line: no strip, no badge
+		JobSnapshot s;
+		const CapsuleState c = capsuleState(s, 0);
+		CHECK(!c.active && c.count == 0 && !c.failure && c.badge.empty());
+	}
+	{ // one running download: the strip follows done / total, the badge counts running + queued
+		JobSnapshot s;
+		JobView run = jv(1, "A", JobState::Downloading);
+		run.done = 25;
+		run.total = 100;
+		run.position = 0;
+		JobView q1 = jv(2, "B", JobState::Queued), q2 = jv(3, "C", JobState::Queued);
+		s.line = {run};
+		s.active = 1;
+		CapsuleState c = capsuleState(s, 0);
+		CHECK(c.active && c.count == 1 && c.badge == "1" && c.fraction > 0.249f && c.fraction < 0.251f && !c.failure);
+		s.line = {run, q1, q2};
+		s.active = 3;
+		c = capsuleState(s, 0);
+		CHECK(c.count == 3 && c.badge == "3" && c.fraction > 0.249f && c.fraction < 0.251f);
+	}
+	{ // an internal job in front does not count (JobSnapshot::active is user jobs only) and is not "the running job"
+		JobSnapshot s;
+		JobView clean = jv(1, "x", JobState::Installing, JobKind::Cleanup);
+		clean.internal = true;
+		clean.done = 90;
+		clean.total = 100;
+		JobView q = jv(2, "B", JobState::Queued);
+		s.line = {clean, q};
+		s.active = 1;
+		const CapsuleState c = capsuleState(s, 0);
+		CHECK(c.active && c.count == 1 && c.fraction == 0);
+	}
+	{ // no measure: checking, committing, a short Delete (a sweeping strip: fraction < 0); waiting for the user's OK is an empty strip
+		JobSnapshot s;
+		s.active = 1;
+		JobView v = jv(1, "A", JobState::Verifying);
+		s.line = {v};
+		CHECK(capsuleState(s, 0).fraction < 0);
+		v = jv(1, "A", JobState::Installing);
+		v.stageId = Stage::Extracting;
+		v.done = 1;
+		v.total = 4;
+		s.line = {v};
+		CHECK(capsuleState(s, 0).fraction > 0.24f && capsuleState(s, 0).fraction < 0.26f);
+		v.inCommit = true;
+		s.line = {v};
+		CHECK(capsuleState(s, 0).fraction < 0);
+		v = jv(1, "A", JobState::AwaitingConfirmation);
+		v.stageId = Stage::Confirming;
+		s.line = {v};
+		CHECK(capsuleState(s, 0).fraction == 0 && capsuleState(s, 0).active);
+		v = jv(1, "A", JobState::Installing, JobKind::Delete);
+		v.stageId = Stage::Deleting;
+		v.done = 1;
+		v.total = 1;
+		s.line = {v};
+		CHECK(capsuleState(s, 0).fraction < 0);
+		v.total = 5;
+		v.done = 2;
+		s.line = {v};
+		CHECK(capsuleState(s, 0).fraction > 0.39f && capsuleState(s, 0).fraction < 0.41f);
+	}
+	{ // the failure flag: a Failed user job newer than what Downloads last showed; "!" when nothing is in line, the warn-coloured count otherwise
+		JobSnapshot s;
+		s.history = {jv(7, "A", JobState::Failed), jv(5, "B", JobState::Done)};
+		CapsuleState c = capsuleState(s, 0);
+		CHECK(c.failure && !c.active && c.badge == "!" && newestFailedId(s) == 7);
+		c = capsuleState(s, 7); // Downloads showed it
+		CHECK(!c.failure && c.badge.empty());
+		s.line = {jv(9, "C", JobState::Downloading), jv(10, "D", JobState::Queued)};
+		s.active = 2;
+		c = capsuleState(s, 3);
+		CHECK(c.failure && c.badge == "2" && c.count == 2);
+		c = capsuleState(s, 7);
+		CHECK(!c.failure && c.badge == "2");
+		s.history = {jv(12, "E", JobState::Failed), jv(7, "A", JobState::Failed)}; // a newer failure raises it again
+		CHECK(capsuleState(s, 7).failure && newestFailedId(s) == 12);
+		JobSnapshot d; // finished Done jobs never raise it
+		d.history = {jv(3, "A", JobState::Done)};
+		CHECK(!capsuleState(d, 0).failure && newestFailedId(d) == 0);
+	}
+	{ // a long line caps at "99+"
+		JobSnapshot s;
+		s.active = 150;
+		s.line = {jv(1, "A", JobState::Downloading)};
+		CHECK(capsuleState(s, 0).badge == "99+");
+		s.active = 99;
+		CHECK(capsuleState(s, 0).badge == "99");
+	}
+}
+
+// Increment 13: the Downloads rows (sections, texts, actions) and the subtitle, from snapshot values.
+static void testDownloadRows() {
+	constexpr uint64_t MiB = 1024ull * 1024;
+	auto find = [](const std::vector<DlRow>& rows, JobId id) -> const DlRow* {
+		for (const DlRow& r : rows) if (r.id == id) return &r;
+		return nullptr;
+	};
+	{ // the mockup: one running, two queued, one finished, one failed
+		JobSnapshot s;
+		JobView run = jv(1, "Run", JobState::Downloading);
+		run.done = 5 * MiB;
+		run.total = 11 * MiB;
+		run.device = "sd";
+		JobView q1 = jv(2, "Q1", JobState::Queued), q2 = jv(3, "Q2", JobState::Queued);
+		q1.archiveSize = 6 * MiB;
+		JobView clean = jv(9, "x", JobState::Installing, JobKind::Cleanup);
+		clean.internal = true;
+		JobView scan = jv(10, "y", JobState::Queued, JobKind::Scan);
+		scan.internal = true;
+		s.line = {clean, run, q1, scan, q2};
+		JobView done = jv(5, "Done", JobState::Done);
+		done.device = "sd";
+		done.dir = "Done";
+		JobView bad = jv(4, "Bad", JobState::Failed);
+		bad.error = "The download was damaged. Please try again.";
+		bad.summary = installErrorSummary(InstallError::Damaged);
+		s.history = {done, bad};
+		JobView cancelled = jv(11, "Gone", JobState::Cancelled);
+		s.history.push_back(cancelled); // a cancellation is never listed
+		DlContext ctx;
+		ctx.inCatalog = [](const std::string& slug) { return slug != "Bad"; };
+		ctx.etaJob = 1;
+		ctx.etaSeconds = 40;
+		const std::vector<DlRow> rows = buildDownloadRows(s, ctx);
+		CHECK(rows.size() == 5); // no Cleanup, no Scan, no Cancelled
+		CHECK(rows[0].id == 1 && rows[0].section == DlSection::Now && rows[1].id == 2 && rows[2].id == 3 && rows[1].section == DlSection::UpNext);
+		CHECK(rows[3].id == 5 && rows[4].id == 4 && rows[3].section == DlSection::Finished);
+		CHECK(rows[0].status == "5.0 of 11.0 MB · 45% · about 40 s left" && rows[0].action == DlAction::Cancel && rows[0].actionEnabled);
+		CHECK(rows[0].fraction > 0.45f && rows[0].fraction < 0.46f && rows[0].name == "Name of Run");
+		CHECK(rows[1].status == "6.0 MB · waiting" && rows[1].action == DlAction::Remove && rows[1].actionEnabled);
+		CHECK(rows[2].status == "Waiting"); // no size known
+		CHECK(rows[3].status == "Installed" && rows[3].tail == "sd:/apps/Done" && rows[3].result == DlResult::Installed && rows[3].action == DlAction::None);
+		CHECK(rows[3].tone == DlRow::Tone::Ok);
+		CHECK(rows[4].status == "Failed: download damaged" && rows[4].result == DlResult::Failed);
+		CHECK(rows[4].reason == "The download was damaged. Please try again." && rows[4].summary == "download damaged"); // the row says the summary, the dialog the reason
+		CHECK(rows[4].action == DlAction::Retry && !rows[4].actionEnabled && rows[4].note == "No longer in the catalog"); // Retry is re-resolved
+		ctx.inCatalog = [](const std::string&) { return true; };
+		const std::vector<DlRow> r2 = buildDownloadRows(s, ctx);
+		CHECK(find(r2, 4)->actionEnabled && find(r2, 4)->note.empty());
+		ctx.etaJob = 7; // the time left shows only for the job it was measured for
+		CHECK(buildDownloadRows(s, ctx)[0].status == "5.0 of 11.0 MB · 45%");
+		CHECK(downloadsSubtitle(s) == "1 downloading · 2 waiting");
+	}
+	{ // no catalog callback: every slug resolves; an empty slug never does (a Delete's Retry always asks again)
+		JobSnapshot s;
+		JobView f = jv(1, "Z", JobState::Failed);
+		f.slug = "";
+		JobView d = jv(2, "D", JobState::Failed, JobKind::Delete);
+		d.slug = "";
+		JobView u = jv(3, "U", JobState::Failed, JobKind::Update);
+		s.history = {f, d, u};
+		const std::vector<DlRow> rows = buildDownloadRows(s);
+		CHECK(!rows[0].actionEnabled && rows[1].actionEnabled && rows[1].action == DlAction::Retry && rows[2].actionEnabled);
+	}
+	{ // commit: Cancel is greyed with the reason; the stage text says what is going on
+		JobSnapshot s;
+		JobView v = jv(1, "A", JobState::Installing);
+		v.stageId = Stage::Committing;
+		v.inCommit = true;
+		v.device = "usb";
+		s.line = {v};
+		DlRow r = buildDownloadRows(s)[0];
+		CHECK(r.status == "Finishing… don't turn off your console" && r.action == DlAction::Cancel && !r.actionEnabled);
+		CHECK(r.actionWhy.find("USB drive") != std::string::npos && r.actionWhy.find("turn off") != std::string::npos);
+		CHECK(r.fraction < 0);
+		v = jv(1, "A", JobState::Installing, JobKind::Delete);
+		v.stageId = Stage::Deleting;
+		v.inCommit = true;
+		v.done = 1;
+		v.total = 1;
+		s.line = {v};
+		r = buildDownloadRows(s)[0];
+		CHECK(r.status == "Deleting… don't turn off your console" && !r.actionEnabled && r.actionWhy.find("removing") != std::string::npos);
+		v.inCommit = false;
+		v.total = 4;
+		v.done = 1;
+		s.line = {v};
+		r = buildDownloadRows(s)[0];
+		CHECK(r.status == "Deleting… · 25%" && r.actionEnabled);
+		CHECK(downloadsSubtitle(s) == "1 deleting");
+		v = jv(1, "A", JobState::Finalizing);
+		v.stageId = Stage::Finalizing;
+		s.line = {v};
+		CHECK(!buildDownloadRows(s)[0].actionEnabled);
+	}
+	{ // waiting for the user's OK: its own words, and Cancel is the ordinary cancel
+		JobSnapshot s;
+		JobView v = jv(1, "A", JobState::AwaitingConfirmation);
+		v.stageId = Stage::Confirming;
+		v.confirmPending = true;
+		s.line = {v};
+		const DlRow r = buildDownloadRows(s)[0];
+		CHECK(r.status == "Waiting for your OK" && r.action == DlAction::Cancel && r.actionEnabled && r.fraction == 0);
+	}
+	{ // a job that is stopping; checking; installing; starting
+		JobSnapshot s;
+		JobView v = jv(1, "A", JobState::Cancelled);
+		v.cancelling = true;
+		v.stageId = Stage::Downloading;
+		s.line = {v};
+		DlRow r = buildDownloadRows(s)[0];
+		CHECK(r.section == DlSection::Now && r.status == "Cancelling…" && !r.actionEnabled);
+		v = jv(1, "A", JobState::Verifying);
+		s.line = {v};
+		CHECK(buildDownloadRows(s)[0].status == "Checking the download…");
+		v = jv(1, "A", JobState::Installing);
+		v.stageId = Stage::Extracting;
+		v.done = 1;
+		v.total = 2;
+		s.line = {v};
+		CHECK(buildDownloadRows(s)[0].status == "Installing · 50%");
+		v.stageId = Stage::Checking;
+		s.line = {v};
+		CHECK(buildDownloadRows(s)[0].status == "Starting…");
+	}
+	{ // finished rows: Updated, Deleted (with what is left behind), a failed Delete and the reason shown as is
+		JobSnapshot s;
+		JobView up = jv(1, "A", JobState::Done, JobKind::Update);
+		up.version = "1.2";
+		JobView del = jv(2, "B", JobState::Done, JobKind::Delete);
+		JobView left = jv(3, "C", JobState::Done, JobKind::Delete);
+		left.dir = "C";
+		left.device = "usb";
+		JobView bad = jv(4, "D", JobState::Failed, JobKind::Delete);
+		bad.error = "";
+		s.history = {up, del, left, bad};
+		const std::vector<DlRow> rows = buildDownloadRows(s);
+		CHECK(rows[0].status == "Updated" && rows[0].tail == "to v1.2" && rows[0].result == DlResult::Updated);
+		CHECK(rows[1].status == "Deleted" && rows[1].tail.empty() && rows[1].result == DlResult::Deleted);
+		CHECK(rows[2].tail.find("usb:/apps/C") != std::string::npos);
+		CHECK(rows[3].status == "Failed: something went wrong" && rows[3].reason == "Something went wrong." && rows[3].action == DlAction::Retry);
+	}
+	{ // wording: nothing claims the download is secure or verified
+		JobSnapshot s;
+		JobView a = jv(1, "A", JobState::Verifying);
+		JobView b = jv(2, "B", JobState::Failed);
+		b.error = "The download was damaged. Please try again.";
+		s.line = {a};
+		s.history = {b, jv(3, "C", JobState::Done)};
+		for (const DlRow& r : buildDownloadRows(s)) {
+			const std::string t = r.status + " " + r.tail + " " + r.note + " " + r.actionWhy;
+			CHECK(t.find("secure") == std::string::npos && t.find("verified") == std::string::npos && t.find("safe") == std::string::npos &&
+			      t.find("tamper") == std::string::npos);
+		}
+	}
+	{ // subtitles
+		JobSnapshot s;
+		CHECK(downloadsSubtitle(s) == "Nothing downloading");
+		s.line = {jv(1, "A", JobState::Queued), jv(2, "B", JobState::Queued)};
+		CHECK(downloadsSubtitle(s) == "2 waiting");
+		s.line = {jv(1, "A", JobState::Downloading), jv(2, "B", JobState::Queued)};
+		CHECK(downloadsSubtitle(s) == "1 downloading · 1 waiting");
+		JobView clean = jv(3, "x", JobState::Installing, JobKind::Cleanup);
+		clean.internal = true;
+		s.line = {clean};
+		CHECK(downloadsSubtitle(s) == "Nothing downloading");
+	}
+	CHECK(cancelRefusedText(JobKind::Install, Device::Sd).find("SD card") != std::string::npos);
+	CHECK(cancelRefusedText(JobKind::Delete, Device::Usb).find("USB drive") != std::string::npos);
+}
+
+// Increment 13, review fixes 2026-12-03: one-line summaries, the failure dialog, Retry's guards, the page-wise "seen", the cancel answers, the focus rule.
+static void testDownloadsReview() {
+	auto badWord = [](const std::string& t) {
+		for (const char* w : {"secure", "verified", "safe", "tamper", "https", "TLS"})
+			if (t.find(w) != std::string::npos) return true;
+		return false;
+	};
+	{ // a summary for EVERY case: short, lowercase, one line, no security wording
+		std::vector<std::string> all;
+		for (int i = 0; i <= (int)InstallError::Interrupted; i++) all.push_back(installErrorSummary((InstallError)i));
+		for (int i = 0; i <= (int)DeleteError::JournalNamesApp; i++) all.push_back(deleteErrorSummary((DeleteError)i));
+		for (int i = (int)HttpError::NoNetwork; i <= (int)HttpError::Redirects; i++) all.push_back(downloadErrorSummary((HttpError)i));
+		all.push_back(journalBlockerSummary(kJournalRestartText));
+		all.push_back(journalBlockerSummary(kJournalUnreadableText));
+		all.push_back(kSummaryGeneric);
+		for (const std::string& t : all) {
+			CHECK(!t.empty() && t.size() <= 40);
+			CHECK(t[0] >= 'a' && t[0] <= 'z');
+			CHECK(t.find('\n') == std::string::npos && t.back() != '.' && !badWord(t));
+		}
+		CHECK(downloadErrorSummary(HttpError::None).empty() && journalBlockerSummary("anything else").empty());
+		CHECK(installErrorSummary(InstallError::Damaged) == "download damaged" && installErrorSummary(InstallError::NoSpace) == "not enough space");
+		CHECK(installErrorSummary(InstallError::NetworkDown) == "no internet connection" && installErrorSummary(InstallError::FolderOwned) == "another app uses this folder");
+		CHECK(deleteErrorSummary(DeleteError::FolderOwned) == "another app uses this folder" && deleteErrorSummary(DeleteError::RecordsUnreadable) == "records can't be read");
+		CHECK(deleteErrorSummary(DeleteError::JournalPending) == "an unfinished install is in the way" && journalBlockerSummary(kJournalRestartText) == "an unfinished install is in the way");
+		CHECK(downloadErrorSummary(HttpError::NoNetwork) == "no internet connection");
+		PreflightInput pi;
+		pi.hasAppsDevice = true;
+		pi.urlAllowed = true;
+		pi.archiveSize = 10 << 20;
+		pi.uncompressedSize = 20 << 20;
+		pi.freeBytes = 1 << 20;
+		const PreflightResult pr = decide(pi);
+		CHECK(pr.fail == PreflightFail::NoSpace && pr.summary == "not enough space");
+		pi.freeBytes = 1ull << 40;
+		pi.net = net::NetState::Down;
+		CHECK(decide(pi).summary == "no internet connection");
+	}
+	{ // the queue carries the summary of a Failed job, and a later Delete that succeeds clears the older failed Delete of the same app (review L3)
+		JobQueue q;
+		JobSpec sp;
+		sp.slug = "wiimc";
+		sp.name = "WiiMC";
+		const JobId a = q.add(JobKind::Delete, sp);
+		q.markStarted(q.nextToStart()->id);
+		CHECK(q.finish(a, JobState::Failed, "Some files or folders couldn't be deleted. Try again.", false, {}, "some files couldn't be deleted"));
+		CHECK(q.history().size() == 1 && q.history()[0].summary == "some files couldn't be deleted");
+		JobSpec other;
+		other.slug = "other";
+		const JobId o = q.add(JobKind::Delete, other);
+		q.markStarted(q.nextToStart()->id);
+		q.finish(o, JobState::Failed, "x", false, {}, "y");
+		const JobId inst = q.add(JobKind::Install, sp);
+		q.markStarted(q.nextToStart()->id);
+		q.finish(inst, JobState::Failed, "x", false, {}, "z");
+		CHECK(q.history().size() == 3);
+		const JobId b = q.add(JobKind::Delete, sp);
+		q.markStarted(q.nextToStart()->id);
+		CHECK(q.finish(b, JobState::Done, "", false, "wiimc", "ignored"));
+		CHECK(q.history().size() == 3); // the Done Delete is in, the older failed Delete of wiimc is out; the other app's and the Install failure stay
+		CHECK(q.history()[0].id == b && q.history()[0].summary.empty());
+		bool oldGone = true, otherKept = false, instKept = false;
+		for (const JobEntry& e : q.history()) {
+			if (e.id == a) oldGone = false;
+			if (e.id == o) otherKept = true;
+			if (e.id == inst) instKept = true;
+		}
+		CHECK(oldGone && otherKept && instKept);
+		// a folder-only delete (no slug) is matched by its folder
+		JobQueue q2;
+		JobSpec d1;
+		d1.deleteDir = "Mine";
+		const JobId f = q2.add(JobKind::Delete, d1);
+		q2.markStarted(q2.nextToStart()->id);
+		q2.finish(f, JobState::Failed, "x", false, {}, "y");
+		const JobId g = q2.add(JobKind::Delete, d1);
+		q2.markStarted(q2.nextToStart()->id);
+		q2.finish(g, JobState::Done, "", false, {});
+		CHECK(q2.history().size() == 1 && q2.history()[0].id == g);
+		// a failed second Delete does not clear the first (both reasons stay)
+		JobQueue q3;
+		const JobId h1 = q3.add(JobKind::Delete, sp);
+		q3.markStarted(q3.nextToStart()->id);
+		q3.finish(h1, JobState::Failed, "x", false, {}, "y");
+		const JobId h2 = q3.add(JobKind::Delete, sp);
+		q3.markStarted(q3.nextToStart()->id);
+		q3.finish(h2, JobState::Failed, "x", false, {}, "y");
+		CHECK(q3.history().size() == 2);
+	}
+	{ // rows: the summary, the cancelling and commit rows (M2, L1), Retry while the app is in line
+		JobSnapshot s;
+		JobView c = jv(1, "A", JobState::Cancelled);
+		c.cancelling = true;
+		s.line = {c};
+		DlRow r = buildDownloadRows(s)[0];
+		CHECK(r.status == "Cancelling…" && !r.actionEnabled && r.actionWhy == "It's already stopping.");
+		JobView m = jv(1, "A", JobState::Installing);
+		m.inCommit = true;
+		m.stageId = Stage::Committing;
+		s.line = {m};
+		r = buildDownloadRows(s)[0];
+		CHECK(r.tone == DlRow::Tone::Warn && !r.actionWhy.empty()); // "don't turn off your console" in the warning colour
+		JobView plain = jv(1, "A", JobState::Downloading);
+		s.line = {plain};
+		r = buildDownloadRows(s)[0];
+		CHECK(r.tone == DlRow::Tone::Muted && r.actionEnabled && r.actionWhy.empty());
+
+		JobSnapshot t;
+		JobView bad = jv(4, "App", JobState::Failed);
+		bad.error = "Not enough space on the SD card: about 40 MB is needed, 3 MB is free.";
+		bad.summary = "not enough space";
+		bad.cardMaybeChanged = false;
+		bad.device = "usb";
+		t.history = {bad};
+		r = buildDownloadRows(t)[0];
+		CHECK(r.status == "Failed: not enough space" && r.summary == "not enough space" && r.reason == bad.error && !r.cardMaybeChanged && r.device == "usb");
+		CHECK(r.action == DlAction::Retry && r.actionEnabled && r.note.empty() && r.tone == DlRow::Tone::Warn);
+		t.line = {jv(8, "App", JobState::Queued)}; // the same app is in line: Retry is greyed with its note
+		r = buildDownloadRows(t).back(); // the line comes first
+		CHECK(r.id == 4 && !r.actionEnabled && r.note == "Already in line");
+		t.line = {jv(8, "Other", JobState::Queued)};
+		CHECK(buildDownloadRows(t).back().actionEnabled);
+		CHECK(std::string(dlActionLabel(DlAction::Cancel)) == "Cancel" && std::string(dlActionLabel(DlAction::Remove)) == "Remove" &&
+		      std::string(dlActionLabel(DlAction::Retry)) == "Retry" && std::string(dlActionLabel(DlAction::None)).empty());
+	}
+	{ // retryAlreadyInLine: install / update retries look at Install and Update jobs of the slug, a Delete retry at Delete jobs
+		JobSnapshot s;
+		s.line = {jv(1, "A", JobState::Downloading), jv(2, "B", JobState::Queued, JobKind::Delete)};
+		s.line[1].deleteDir = "BDir";
+		CHECK(retryAlreadyInLine(s, JobKind::Install, "A", {}) && retryAlreadyInLine(s, JobKind::Update, "A", {}));
+		CHECK(!retryAlreadyInLine(s, JobKind::Install, "B", {}) && !retryAlreadyInLine(s, JobKind::Install, "C", {}));
+		CHECK(retryAlreadyInLine(s, JobKind::Delete, "B", {}) && !retryAlreadyInLine(s, JobKind::Delete, "A", {}));
+		CHECK(retryAlreadyInLine(s, JobKind::Delete, "", "BDir") && !retryAlreadyInLine(s, JobKind::Delete, "", "Nope") && !retryAlreadyInLine(s, JobKind::Delete, "", ""));
+		JobView clean = jv(3, "A", JobState::Installing, JobKind::Cleanup);
+		clean.internal = true;
+		JobSnapshot s2;
+		s2.line = {clean};
+		CHECK(!retryAlreadyInLine(s2, JobKind::Install, "A", {}));
+		CHECK(!retryAlreadyInLine(s, JobKind::Install, "", {})); // no slug: never matches
+	}
+	{ // the failure dialog: title, the full reason, "Nothing was changed on ..." and Try again
+		DlRow r;
+		r.id = 3;
+		r.kind = JobKind::Install;
+		r.name = "Snes9x GX";
+		r.result = DlResult::Failed;
+		r.action = DlAction::Retry;
+		r.actionEnabled = true;
+		r.reason = "The download was damaged. Please try again.";
+		r.cardMaybeChanged = false;
+		r.device = "sd";
+		FailureDialog d = failureDialog(r);
+		CHECK(d.title == "Snes9x GX couldn't be installed" && d.canRetry);
+		CHECK(d.message == "The download was damaged. Please try again.\n\nNothing was changed on your SD card.");
+		r.kind = JobKind::Update;
+		r.device = "usb";
+		CHECK(failureDialog(r).title == "Snes9x GX couldn't be updated" && failureDialog(r).message.find("on your USB drive.") != std::string::npos);
+		r.cardMaybeChanged = true; // the card may not be settled: never say nothing changed
+		r.reason = kJournalRestartText;
+		d = failureDialog(r);
+		CHECK(d.message == kJournalRestartText && d.message.find("Nothing was changed") == std::string::npos);
+		r.kind = JobKind::Delete;
+		r.cardMaybeChanged = false;
+		r.reason = deleteErrorText(DeleteError::FolderOwned, Device::Sd);
+		CHECK(failureDialog(r).title == "Snes9x GX couldn't be deleted");
+		CHECK(failureDialog(r).message == r.reason); // it already says "Nothing was deleted."
+		r.reason = "Some files or folders couldn't be deleted. Try again.";
+		CHECK(failureDialog(r).message.find("Nothing was changed on your USB drive.") != std::string::npos);
+		r.actionEnabled = false; // Retry greyed (not in the catalog / already in line): no "Try again"
+		CHECK(!failureDialog(r).canRetry);
+		r.actionEnabled = true;
+		r.name = "A very very long app name that goes on and on";
+		CHECK(failureDialog(r).title.size() <= 24 + std::string(" couldn't be deleted").size() && failureDialog(r).title.find("...") != std::string::npos);
+		r.reason.clear();
+		CHECK(failureDialog(r).message.rfind("Something went wrong.", 0) == 0);
+		r.device.clear();
+		CHECK(failureDialog(r).message.find("SD card or USB drive") != std::string::npos);
+	}
+	{ // only the failures on the drawn page are marked seen (L2)
+		std::vector<DlRow> rows(6);
+		for (size_t i = 0; i < rows.size(); i++) {
+			rows[i].id = (JobId)(60 - i * 10);
+			rows[i].result = (i == 0 || i == 3 || i == 5) ? DlResult::Failed : DlResult::Installed;
+		}
+		CHECK(newestFailedInRange(rows, 0, 3) == 60);
+		CHECK(newestFailedInRange(rows, 1, 3) == 0);
+		CHECK(newestFailedInRange(rows, 3, 6) == 30);
+		CHECK(newestFailedInRange(rows, 4, 6) == 10);
+		CHECK(newestFailedInRange(rows, 0, 0) == 0 && newestFailedInRange(rows, 2, 99) == 30);
+		// with the capsule: a failure on page 2 stays unseen after page 1 was drawn
+		JobSnapshot s;
+		s.history = {jv(60, "A", JobState::Done), jv(50, "B", JobState::Failed)};
+		const std::vector<DlRow> built = buildDownloadRows(s);
+		JobId seen = 0;
+		seen = std::max(seen, newestFailedInRange(built, 0, 1)); // page one holds only the Done row
+		CHECK(capsuleState(s, seen).failure);
+		seen = std::max(seen, newestFailedInRange(built, 1, 2)); // page two drawn
+		CHECK(!capsuleState(s, seen).failure);
+	}
+	{ // Cancel that did not take: the answer depends on what the job is (M2)
+		JobQueue q;
+		JobSpec sp;
+		sp.slug = "a";
+		const JobId id = q.add(JobKind::Install, sp);
+		CHECK(q.nextToStart() && q.markStarted(id));
+		CHECK(cancelRefusal(q, id, Device::Sd).find("SD card") != std::string::npos); // running, not cancelled: the commit-phase text
+		q.find(id)->cell->enterCommit();
+		CHECK(cancelRefusal(q, id, Device::Usb).find("USB drive") != std::string::npos && !q.cancel(id));
+		CHECK(cancelRefusal(q, 999, Device::Sd).empty());          // unknown / gone: nothing to say
+		JobQueue q2;
+		const JobId j = q2.add(JobKind::Install, sp);
+		q2.markStarted(j);
+		q2.find(j)->cell->markFinished(); // the runner returned, the result is on its way
+		CHECK(!q2.cancel(j));
+		CHECK(cancelRefusal(q2, j, Device::Sd) == "It has already finished.");
+		q2.finish(j, JobState::Done, "");
+		CHECK(cancelRefusal(q2, j, Device::Sd).empty()); // in the history now: nothing to say
+		JobQueue q3;
+		const JobId k = q3.add(JobKind::Install, sp);
+		q3.markStarted(k);
+		CHECK(q3.cancel(k));
+		CHECK(cancelRefusal(q3, k, Device::Sd) == "It's already stopping.");
+		const JobId d = q3.add(JobKind::Delete, sp);
+		(void)d;
+	}
+	{ // the focus rule (H1): nothing changes while a dialog or a fade is up, and a vanished action hands the focus on
+		DlFocusIn in;
+		in.hadActionFocus = true;
+		in.actionFocused = false;
+		in.anyActions = true;
+		in.onTop = false; // a dialog is open: the layer-0 items hold no focus, and the screen must not grab it back
+		DlFocusOut o = downloadsFocus(in);
+		CHECK(!o.focusFirst && o.hadActionFocus && !o.pendingFirst);
+		in.pendingFirst = true; // not even a pending "first action of the next page"
+		o = downloadsFocus(in);
+		CHECK(!o.focusFirst && o.pendingFirst && o.hadActionFocus);
+		in.onTop = true; // the dialog closed: the lost focus goes to the first action
+		in.pendingFirst = false;
+		o = downloadsFocus(in);
+		CHECK(o.focusFirst && !o.hadActionFocus);
+		in.pointerMode = true; // never in pointer mode
+		CHECK(!downloadsFocus(in).focusFirst);
+		in.pointerMode = false;
+		in.actionFocused = true; // still focused: nothing to do, and it is remembered
+		o = downloadsFocus(in);
+		CHECK(!o.focusFirst && o.hadActionFocus);
+		in.actionFocused = false;
+		in.hadActionFocus = false; // focus was elsewhere (Back): left alone
+		CHECK(!downloadsFocus(in).focusFirst);
+		in.pendingFirst = true; // Down to the next page
+		o = downloadsFocus(in);
+		CHECK(o.focusFirst && !o.pendingFirst);
+		in.anyActions = false;
+		CHECK(!downloadsFocus(in).focusFirst);
+	}
+	{ // L1 (round 2): the item that had focus when a dialog opened gets it back when the layer is live again, if it is still there
+		DlFocusIn in;
+		in.anyActions = true;
+		in.hadActionFocus = true;
+		// live: the memory follows the focused item (a row or a pill)
+		in.focusedId = 77;
+		in.actionFocused = true;
+		DlFocusOut o = downloadsFocus(in);
+		CHECK(o.rememberedId == 77 && !o.restoreRemembered && o.wasOnTop);
+		// a dialog opens: the focus is cleared by the Ui, the memory stays 77 and nothing is restored or changed meanwhile
+		in.onTop = false;
+		in.wasOnTop = true;
+		in.rememberedId = o.rememberedId;
+		in.focusedId = 0;
+		in.actionFocused = false;
+		in.rememberedExists = true;
+		o = downloadsFocus(in);
+		CHECK(!o.restoreRemembered && !o.focusFirst && o.rememberedId == 77 && !o.wasOnTop);
+		in.wasOnTop = false;
+		o = downloadsFocus(in); // still open, many frames
+		CHECK(!o.restoreRemembered && !o.focusFirst && o.rememberedId == 77 && !o.wasOnTop);
+		// it closes: the same item gets the focus back, not the first action
+		in.onTop = true;
+		o = downloadsFocus(in);
+		CHECK(o.restoreRemembered && !o.focusFirst && o.rememberedId == 77 && o.wasOnTop);
+		// ... but not in pointer mode (the pointer decides there)
+		in.pointerMode = true;
+		o = downloadsFocus(in);
+		CHECK(!o.restoreRemembered && !o.focusFirst);
+		in.pointerMode = false;
+		// the item is gone (a Cancel that finished meanwhile): the first action, as before
+		in.rememberedExists = false;
+		o = downloadsFocus(in);
+		CHECK(!o.restoreRemembered && o.focusFirst);
+		// nothing was focused when the dialog opened: nothing to restore, and the old rule decides
+		in.rememberedExists = true;
+		in.rememberedId = 0;
+		in.hadActionFocus = false;
+		o = downloadsFocus(in);
+		CHECK(!o.restoreRemembered && !o.focusFirst);
+		// once back, a later focus loss is NOT restored (only the frame the layer came back)
+		in.wasOnTop = true;
+		in.rememberedId = 77;
+		in.hadActionFocus = true;
+		o = downloadsFocus(in);
+		CHECK(!o.restoreRemembered && o.focusFirst);
+	}
+	{ // M1 (round 2): a finished job's result may carry the refreshed version and size; a failed one never changes the entry
+		JobQueue q;
+		JobSpec sp;
+		sp.slug = "a";
+		sp.version = "1.0";
+		sp.archiveSize = 10;
+		const JobId a = q.add(JobKind::Install, sp);
+		q.markStarted(a);
+		CHECK(q.finish(a, JobState::Done, "", false, "adir", "", "2.0", 20));
+		CHECK(q.history().size() == 1 && q.history()[0].spec.version == "2.0" && q.history()[0].spec.archiveSize == 20 && q.history()[0].dir == "adir");
+		const JobId b = q.add(JobKind::Install, sp);
+		q.markStarted(b);
+		CHECK(q.finish(b, JobState::Done, "")); // nothing learned: the queued facts stay
+		CHECK(q.history()[0].spec.version == "1.0" && q.history()[0].spec.archiveSize == 10);
+		const JobId c = q.add(JobKind::Install, sp);
+		q.markStarted(c);
+		CHECK(q.finish(c, JobState::Failed, "x", false, "", "", "3.0", 30));
+		CHECK(q.history()[0].spec.version == "1.0" && q.history()[0].spec.archiveSize == 10);
+	}
+}
+
 int main() {
 	testMd5Vectors();
 	testMd5Chunked();
@@ -3986,5 +4590,8 @@ int main() {
 	testInstalledIndex();
 	testIndexPrimaryViews();
 	testIndexReviewFixes();
+	testCapsuleState();
+	testDownloadRows();
+	testDownloadsReview();
 	return checkReport("install_test");
 }

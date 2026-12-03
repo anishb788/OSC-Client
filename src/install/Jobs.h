@@ -71,6 +71,13 @@ struct TaskOutcome {
 	// Done only (Increment 9a review): the app folder the install created or updated under <device>/apps (the manifest's first dir),
 	// "" when unknown (dev Sleep jobs, a Delete). The toast names it.
 	std::string dir = {};
+	// Failed only: the one-line reason Downloads' row shows ("download damaged"); "" falls back to the generic one. See Messages.h.
+	std::string summary = {};
+	// Done only (Increment 13 review round 2, M1): download facts the job learned from the shop's current catalog (stale-catalog refresh) and
+	// actually installed. "" / 0 = the job used the facts it was queued with. JobQueue::finish overwrites the entry's spec.version / archiveSize,
+	// so JobView, the toasts and the index (applyFinishedJobs) all name the version that is really on the card.
+	std::string version = {};
+	uint64_t archiveSize = 0;
 };
 
 // What a runner may use. Worker thread only.
@@ -100,8 +107,10 @@ struct JobView {
 	Stage stageId = Stage::Waiting; // the raw stage a running job reports (Waiting while Queued or finished)
 	const char* stage = ""; // UI-ready label of what the worker reports ("" while Queued or finished)
 	std::string error;      // Failed
+	std::string summary;    // Failed: one line ("download damaged"); the full reason is `error`
 	bool cardMaybeChanged = false; // Failed: see TaskOutcome
 	uint64_t done = 0, total = 0;
+	uint64_t archiveSize = 0; // the catalog's download size, copied at queue time (0 for Delete and dev jobs): "6.0 MB · waiting" on Downloads
 	bool inCommit = false;  // cannot be cancelled now
 	int position = -1;      // USER jobs only: 0 = the first user job (running or next, whatever Cleanup does ahead of it), -1 for
 	                        // internal jobs and in the history
@@ -179,6 +188,9 @@ public:
 	// job as Cancelled (the worker removes its staging and the start journal). False when that job has no open question. Never blocks.
 	bool answerConfirmation(JobId id, bool yes);
 	JobId retry(JobId id, JobSpec spec); // 0 when `id` is not a Failed history entry or the job system is not running
+	// add(), and only when that queued a job (not 0) the history entry `replaces` (Downloads' Retry of a failed Delete, Increment 13 review L6) leaves the
+	// history. A refused add leaves it alone. Returns the new id or 0.
+	JobId addReplacing(JobKind kind, JobSpec spec, JobId replaces);
 	void clearFinished() { q_.clearFinished(); }
 	// The sum of: any queued or running job but Cleanup. Backs AppsDeviceSetting::setBusy (user decision 2026-11-25).
 	// False when the system is not running (see add()).
@@ -192,8 +204,9 @@ public:
 	// (stage and progress as a real install reports them), so the app's Detail screen shows every state with no network.
 	// `failKind` (devjobfailkind=) picks the failure text of the last job: "" = "Dev job failed on purpose.", "restart", "unreadable"
 	// (the journal-blocker texts), "interrupted", "commit" (the Installer's texts); all but "commit" leave cardMaybeChanged set.
+	// `failFirst` (devjobfailfirst=): the FIRST job fails too (Downloads shows a failure while the others still run).
 	void queueDevSleeps(int n, uint32_t ms, bool failLast, bool commit, const std::string& root, const std::string& appSlug = {},
-	                    const std::string& appName = {}, const std::string& failKind = {});
+	                    const std::string& appName = {}, const std::string& failKind = {}, bool failFirst = false);
 
 	size_t stackHighWater() const { return worker_.stackHighWater(); } // valid after shutdown() with measureStack
 

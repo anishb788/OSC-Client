@@ -24,7 +24,23 @@
 // ProgressCell (stage, bytes done / total) and Jobs' snapshot.
 //
 // RETRY: one automatic retry from zero after NoNetwork, Dns, Connect, Timeout or a 5xx (Messages::isRetryable), after
-// retryDelayMs. A damaged download (checksum or size mismatch) is never retried automatically; the user retries.
+// retryDelayMs. A damaged download (checksum or size mismatch) is never retried blindly; the user retries.
+//
+// STALE CATALOG (user decision 2026-12-03): a mismatch may only mean that the catalog this job was queued from (or the SD cache it came from) is
+// older than the file on the server. So BEFORE failing as "damaged", the job refreshes that one app from the shop: it submits ONE Catalog-class
+// HttpGetJob for <catalogBaseUrl>/contents (the existing endpoint; there is no per-app one), which on the NET worker parses the body
+// (oscapi::parseContents: URLs rebuilt and allowlisted) and keeps the body when the slug's archive URL, MD5 or size differ from this job's. The
+// install worker only waits for it, in 100 ms slices, with the cancel flag. The SD cache is updated only AFTER the second download verified: the
+// runner then submits a small net-worker job (makeReplaceContentsJob -> catalog::replaceCachedContents, keeping the cache's age), so a catalog
+// whose facts did not hold up never reaches the cache. That write is synchronous SD I/O on the net worker, like every cache read and write.
+// ONLY the download facts are refreshed (url, md5, archive and uncompressed size, version): flags, subdirectories, packageType and the text fields
+// are NOT (the job keeps what it was queued with; the undeclared-folder check still runs at install time against the archive, and the flag
+// confirmation the user saw used the old flags). The version that was installed goes to the job's result (TaskOutcome::version / archiveSize), so
+// JobView, the toasts and the installed index name the refreshed version, and to Config::fresh for the in-memory entry. If the new values are allowlisted again here (isAllowedDownloadUrl), pass the same pre-flight (installRefusal, free space) and
+// differ, the job logs "catalog changed for <slug>: md5 old->new; downloading again", downloads once more FROM ZERO and verifies against the NEW
+// values; a second mismatch is "damaged" and nothing loops (one refresh and one retry per job). Once that second download matches, the new facts also go to
+// Config::fresh (a FreshBox) for App to apply to its in-memory entry on the main thread (a hash that did not match is never handed on). An unchanged answer or a failed fetch ends as "damaged", as before.
+// A TooLarge answer to the download (Content-Length or body not the catalog's size) takes the same road.
 //
 // COMMIT CONTRACT: until the hand-over this runner changes nothing outside <root>/apps/OpenShop/{staging,installed/.journal}. It calls
 // enterCommit() right before commit() (the commit-phase journal is the first change outside staging) and gives up as Cancelled when
@@ -62,6 +78,7 @@
 
 #include "catalog/Catalog.h"
 #include "core/FileUtil.h"
+#include "install/FreshApps.h"
 #include "install/Jobs.h"
 #include "install/Preflight.h"
 #include "install/TestHooks.h"
@@ -88,6 +105,11 @@ public:
 		uint32_t stepBudgetMs = 30;             // how long one ZipExtract::step() works before the runner looks at cancel and reports progress
 		uint32_t cancelWaitMs = 5000;           // how long a cancelled job waits for the net worker to let go of the transfer
 		uint32_t confirmPollMs = 50;            // while AwaitingConfirmation: how often the paused job looks at the answer and at cancel
+		// The stale-catalog refresh (see above). Empty catalogBaseUrl = no refresh: a mismatch is "damaged" at once.
+		std::string catalogBaseUrl;             // "<base>" of "<base>/contents" (App: the API base, oscapi::kBaseUrl unless overridden)
+		std::string catalogCacheDir;            // <dataDir>/cache: the SD cache the net job updates when the shop's data changed ("" = none)
+		std::string appVersion;                 // the cache's app version for that write ("" = OPENSHOP_VERSION)
+		std::shared_ptr<FreshBox> fresh;        // where the changed facts go for App (null = nobody listens)
 #if OPENSHOP_INSTALLER_TESTHOOKS
 		// Tests: called on the install worker with the absolute staging dir after the start journal is written and before the
 		// download is submitted (a test plants a symlink to /dev/full there to get a real ENOSPC).
@@ -98,6 +120,9 @@ public:
 		bool verifyOnly = false;
 		// Tests: after ZipExtract::begin() and before the first step / after the extraction and before enterCommit(); the absolute staging dir.
 		std::function<void(const std::string& stagingDir)> beforeExtract, beforeCommit;
+		// Tests and DEBUGTOOLS: maps the archive URL the refreshed catalog gives (always the shop's own host) to the URL the job downloads from
+		// (a loopback server). Null = no mapping. The allowlist check (preflight.urlAllowed in tests) sees the MAPPED url.
+		std::function<std::string(const std::string&)> freshUrlMap;
 		// Tests and the DEBUGTOOLS dev option undeclared=<folder> (Increment 10): the shop's subdirectory hint is treated as NOT listing this
 		// top-level folder (case-insensitive), so an archive that really ships it reaches AwaitingConfirmation with it as undeclared.
 		std::string devUndeclared;

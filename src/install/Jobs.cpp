@@ -47,6 +47,9 @@ struct Jobs::Shared {
 		std::string error;
 		bool cardMaybeChanged = false;
 		std::string dir;
+		std::string summary;
+		std::string version;
+		uint64_t archiveSize = 0;
 	};
 	struct Claim {
 		JobId owner = 0;
@@ -95,7 +98,7 @@ bool Jobs::start(const Config& cfg) {
 		if (st.removed || st.skippedJournal || st.skippedActive || st.failed)
 			LOG("cleanup[%s]: removed %d, kept %d (journal %d, active %d), failed %d", s.device.c_str(), st.removed,
 			    st.skippedJournal + st.skippedActive, st.skippedJournal, st.skippedActive, st.failed);
-		if (!ok) return TaskOutcome{JobState::Failed, "Staging cleanup is incomplete; it is retried at the next start."};
+		if (!ok) return TaskOutcome{JobState::Failed, "Staging cleanup is incomplete; it is retried at the next start.", false, {}, "cleanup incomplete"};
 		return TaskOutcome{};
 	};
 	const auto cleanFn = cleanFn_;
@@ -139,13 +142,13 @@ bool Jobs::start(const Config& cfg) {
 		}
 		if (s.sleepFail) {
 			switch (s.sleepFailKind) {
-			case 1: return TaskOutcome{JobState::Failed, kJournalRestartText, true};
-			case 2: return TaskOutcome{JobState::Failed, kJournalUnreadableText, true};
-			case 3: return TaskOutcome{JobState::Failed, installErrorText(InstallError::Interrupted), true};
-			case 4: return TaskOutcome{JobState::Failed, installErrorText(InstallError::CommitFailed, Device::Sd)};
+			case 1: return TaskOutcome{JobState::Failed, kJournalRestartText, true, {}, journalBlockerSummary(kJournalRestartText)};
+			case 2: return TaskOutcome{JobState::Failed, kJournalUnreadableText, true, {}, journalBlockerSummary(kJournalUnreadableText)};
+			case 3: return TaskOutcome{JobState::Failed, installErrorText(InstallError::Interrupted), true, {}, installErrorSummary(InstallError::Interrupted)};
+			case 4: return TaskOutcome{JobState::Failed, installErrorText(InstallError::CommitFailed, Device::Sd), false, {}, installErrorSummary(InstallError::CommitFailed)};
 			default: break;
 			}
-			return TaskOutcome{JobState::Failed, "Dev job failed on purpose."};
+			return TaskOutcome{JobState::Failed, "Dev job failed on purpose.", false, {}, "dev job failed on purpose"};
 		}
 		return TaskOutcome{};
 	};
@@ -190,6 +193,12 @@ JobId Jobs::retry(JobId id, JobSpec spec) {
 	return q_.retry(id, std::move(spec));
 }
 
+JobId Jobs::addReplacing(JobKind kind, JobSpec spec, JobId replaces) {
+	const JobId id = add(kind, std::move(spec));
+	if (id && replaces) q_.remove(replaces); // a no-op when "Clear finished" took the entry already
+	return id;
+}
+
 JobId Jobs::queueCleanup(const std::string& root, const std::string& device) {
 	JobSpec s;
 	s.name = "Cleanup";
@@ -218,7 +227,7 @@ int Jobs::cancelScans() {
 }
 
 void Jobs::queueDevSleeps(int n, uint32_t ms, bool failLast, bool commit, const std::string& root, const std::string& appSlug,
-                          const std::string& appName, const std::string& failKind) {
+                          const std::string& appName, const std::string& failKind, bool failFirst) {
 	for (int i = 1; i <= n; i++) {
 		JobSpec s;
 		s.slug = "devjob" + std::to_string(i);
@@ -229,7 +238,7 @@ void Jobs::queueDevSleeps(int n, uint32_t ms, bool failLast, bool commit, const 
 			s.sleepStages = true;
 		}
 		s.sleepMs = ms;
-		s.sleepFail = failLast && i == n;
+		s.sleepFail = (failLast && i == n) || (failFirst && i == 1);
 		s.sleepFailKind = failKind == "restart" ? 1 : failKind == "unreadable" ? 2 : failKind == "interrupted" ? 3 : failKind == "commit" ? 4 : 0;
 		s.sleepCommit = commit;
 		s.targetRoot = root;
@@ -255,7 +264,7 @@ void Jobs::startHead() {
 	const auto cleanFn = cleanFn_;
 	if (!worker_.running()) {
 		q_.markStarted(id);
-		q_.finish(id, JobState::Failed, "The install worker is not running.");
+		q_.finish(id, JobState::Failed, "The install worker is not running.", false, {}, installErrorSummary(InstallError::Unavailable));
 		return;
 	}
 	auto task = [id, kind, spec, cell, sh, runner, ops, cleanFn] {
@@ -279,21 +288,21 @@ void Jobs::startHead() {
 			// app's own folder (it never touches the journal or staging). A READABLE one (recovery pending) blocks every kind, Delete included.
 			const bool deleteOnDamagedJournal = kind == JobKind::Delete && why == kJournalUnreadableText;
 			if (!why.empty() && !deleteOnDamagedJournal) {
-				out = TaskOutcome{JobState::Failed, why, true}; // an earlier install's journal is still waiting for recovery
+				out = TaskOutcome{JobState::Failed, why, true, {}, journalBlockerSummary(why)}; // an earlier install's journal is still waiting for recovery
 				run = false;
 			}
 		}
 		if (run) {
 			if (cell->cancelled()) out = TaskOutcome{JobState::Cancelled, {}};
-			else if (!runner) out = TaskOutcome{JobState::Failed, "This is not available yet."};
+			else if (!runner) out = TaskOutcome{JobState::Failed, "This is not available yet.", false, {}, "not available yet"};
 			else {
 				try {
 					out = runner(spec, ctx);
 				} catch (const std::exception& e) {
 					LOG("job %u: the runner threw: %s", id, e.what());
-					out = TaskOutcome{JobState::Failed, "Something went wrong.", true}; // unknown how far it got
+					out = TaskOutcome{JobState::Failed, "Something went wrong.", true, {}, kSummaryGeneric}; // unknown how far it got
 				} catch (...) {
-					out = TaskOutcome{JobState::Failed, "Something went wrong.", true};
+					out = TaskOutcome{JobState::Failed, "Something went wrong.", true, {}, kSummaryGeneric};
 				}
 			}
 		}
@@ -302,11 +311,12 @@ void Jobs::startHead() {
 			Lock l(sh->mutex);
 			sh->claims.erase(std::remove_if(sh->claims.begin(), sh->claims.end(), [id](const Shared::Claim& c) { return c.owner == id; }),
 			                 sh->claims.end());
-			sh->results.push_back({id, out.state, out.error, out.cardMaybeChanged, out.dir});
+			sh->results.push_back({id, out.state, out.error, out.cardMaybeChanged, out.dir, out.summary, out.version, out.archiveSize});
 		}
 	};
 	q_.markStarted(id);
-	if (!worker_.submit(std::move(task))) q_.finish(id, JobState::Failed, "The install worker is not running.");
+	if (!worker_.submit(std::move(task)))
+		q_.finish(id, JobState::Failed, "The install worker is not running.", false, {}, installErrorSummary(InstallError::Unavailable));
 }
 
 void Jobs::applyResults() {
@@ -320,7 +330,7 @@ void Jobs::applyResults() {
 		const JobKind kind = e ? e->kind : JobKind::Sleep;
 		const std::string name = e ? e->spec.name : std::string();
 		const bool wasCancelled = e && e->state == JobState::Cancelled;
-		q_.finish(r.id, r.state, r.error, r.cardMaybeChanged, r.dir);
+		q_.finish(r.id, r.state, r.error, r.cardMaybeChanged, r.dir, r.summary, r.version, r.archiveSize);
 		const JobState final = wasCancelled ? JobState::Cancelled : r.state;
 		// Internal jobs that go well stay quiet (a Cleanup that found nothing is not news).
 		if (!(isInternal(kind) && final == JobState::Done))
@@ -340,8 +350,10 @@ JobView Jobs::view(const JobEntry& e) const {
 	v.version = e.spec.version;
 	v.device = e.spec.device;
 	v.dir = e.dir;
+	v.archiveSize = e.spec.archiveSize;
 	if (e.kind == JobKind::Delete) v.deleteDir = e.spec.deleteDir;
 	v.error = e.error;
+	v.summary = e.summary;
 	v.cardMaybeChanged = e.cardMaybeChanged;
 	v.position = q_.position(e.id); // user jobs only; -1 for internal jobs and history entries (not in the line)
 	v.internal = isInternal(e.kind);

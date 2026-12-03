@@ -22,20 +22,21 @@ uint64_t spaceNeeded(uint64_t archiveSize, uint64_t uncompressedSize) {
 
 PreflightResult decide(const PreflightInput& in) {
 	PreflightResult r;
-	auto fail = [&](PreflightFail f, std::string msg) {
+	auto fail = [&](PreflightFail f, std::string msg, InstallError e) {
 		r.fail = f;
 		r.message = std::move(msg);
+		r.summary = installErrorSummary(e);
 		return r;
 	};
-	if (in.refusal != InstallRefusal::None) return fail(PreflightFail::Refused, refusalText(in.refusal, in.archiveSize));
-	if (!in.urlAllowed) return fail(PreflightFail::UrlNotAllowed, installErrorText(InstallError::NotOurServer));
-	if (!in.hasAppsDevice) return fail(PreflightFail::NoAppsDevice, installErrorText(InstallError::NoAppsDevice));
-	if (!in.freeBytes) return fail(PreflightFail::DiskUnreadable, installErrorText(InstallError::DiskUnreadable, in.device));
+	if (in.refusal != InstallRefusal::None) return fail(PreflightFail::Refused, refusalText(in.refusal, in.archiveSize), InstallError::CantInstall);
+	if (!in.urlAllowed) return fail(PreflightFail::UrlNotAllowed, installErrorText(InstallError::NotOurServer), InstallError::NotOurServer);
+	if (!in.hasAppsDevice) return fail(PreflightFail::NoAppsDevice, installErrorText(InstallError::NoAppsDevice), InstallError::NoAppsDevice);
+	if (!in.freeBytes) return fail(PreflightFail::DiskUnreadable, installErrorText(InstallError::DiskUnreadable, in.device), InstallError::DiskUnreadable);
 	r.needed = spaceNeeded(in.archiveSize, in.uncompressedSize);
 	r.have = *in.freeBytes;
 	if (r.have < r.needed)
-		return fail(PreflightFail::NoSpace, installErrorText(InstallError::NoSpace, in.device, r.needed, r.have));
-	if (in.net == net::NetState::Down) return fail(PreflightFail::NetworkDown, installErrorText(InstallError::NetworkDown));
+		return fail(PreflightFail::NoSpace, installErrorText(InstallError::NoSpace, in.device, r.needed, r.have), InstallError::NoSpace);
+	if (in.net == net::NetState::Down) return fail(PreflightFail::NetworkDown, installErrorText(InstallError::NetworkDown), InstallError::NetworkDown);
 	return r;
 }
 

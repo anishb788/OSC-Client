@@ -42,12 +42,16 @@ public:
 	bool focused(Id id) const { return focus == id && focus != 0; }
 	void setFocus(Id id) { focus = id; }
 	// Gives `id` focus in D-pad mode so A works at once, but only when this layer is live (no dialog or fade on
-	// top), nothing is focused yet and no pointer is aimed at the screen. Safe to call every frame. The pointer
-	// anchor is moved far away so the pointer's first movement always takes focus back.
+	// top), nothing is focused yet and the pointer is not in charge (usePointer: the mouse / IR pointer was the last thing used AND
+	// it is on the screen). A D-pad or keyboard press makes usePointer false even while a pointer rests on the screen, so a dialog opened
+	// with A gets its button focused and the next A answers it (Increment 13 review H1). Safe to call every frame. The pointer anchor
+	// is set to where the pointer is now (round 2, M2), so a resting or jittering Wii Remote pointer stays inside the 8 px dead zone and does not take
+	// the focus straight back; a real move (more than 8 px) does. With no valid pointer the anchor is far away, so its first appearance takes focus.
 	void focusForDpad(Id id) {
-		if (!onTop() || focus != 0 || in.pointerValid) return;
+		if (!onTop() || focus != 0 || (in.pointerValid && usePointer)) return;
 		usePointer = false;
-		anchorX = anchorY = -1e4f;
+		anchorX = in.pointerValid ? in.px : -1e4f;
+		anchorY = in.pointerValid ? in.py : -1e4f;
 		focus = id;
 	}
 	// Focus target when the D-pad is first used on a screen.

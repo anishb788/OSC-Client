@@ -284,4 +284,286 @@ PrimaryView primaryView(const PrimaryInput& in) {
 	return v;
 }
 
+// ---- Increment 13a: the top-bar capsule ----
+
+float jobFraction(const JobView& v) {
+	if (v.state == JobState::Queued) return 0;
+	if (v.state == JobState::AwaitingConfirmation || v.stageId == Stage::Confirming) return 0;
+	if (v.cancelling || v.inCommit) return -1;
+	if (v.kind == JobKind::Delete) return v.total > 2 ? fraction(v.done, v.total) : -1;
+	switch (v.state) {
+	case JobState::Downloading: return fraction(v.done, v.total);
+	case JobState::Verifying:
+	case JobState::Finalizing: return -1;
+	default: break;
+	}
+	if (v.stageId == Stage::Extracting) return fraction(v.done, v.total);
+	if (v.stageId == Stage::Sleeping) return fraction(v.done, v.total);
+	return -1;
+}
+
+JobId newestFailedId(const JobSnapshot& snap) {
+	JobId m = 0;
+	for (const JobView& v : snap.history)
+		if (!v.internal && v.state == JobState::Failed) m = std::max(m, v.id);
+	return m;
+}
+
+CapsuleState capsuleState(const JobSnapshot& snap, JobId seenFailedUpTo) {
+	CapsuleState c;
+	c.count = (int)snap.active;
+	c.active = c.count > 0;
+	c.failure = newestFailedId(snap) > seenFailedUpTo;
+	if (c.active) {
+		c.fraction = 0; // jobs in line, none started: an empty strip
+		for (const JobView& v : snap.line)
+			if (!v.internal && v.state != JobState::Queued) {
+				c.fraction = jobFraction(v);
+				break;
+			}
+	}
+	if (c.count > 0) c.badge = c.count > 99 ? "99+" : std::to_string(c.count);
+	else if (c.failure) c.badge = "!";
+	return c;
+}
+
+// ---- Increment 13: the Downloads rows ----
+
+std::string cancelRefusedText(JobKind kind, Device device) {
+	const std::string card = cardLabel(device);
+	if (kind == JobKind::Delete)
+		return "OpenShop is already removing files from your " + card + ". It can't stop in the middle, so it finishes first. Please don't turn off your console.";
+	return "OpenShop is already writing to your " + card + ". It can't stop in the middle without leaving things half done, so it finishes first. Please don't turn off your console.";
+}
+
+namespace {
+bool isDeleteKind(JobKind k) { return k == JobKind::Delete; }
+
+std::string withChip(std::string s, float f) {
+	const std::string chip = percentChip(f);
+	return chip.empty() ? s : s + " · " + chip;
+}
+
+void nowRow(DlRow& r, const JobView& v, const DlContext& ctx, Device dev) {
+	r.action = DlAction::Cancel;
+	r.fraction = jobFraction(v);
+	const bool confirming = v.state == JobState::AwaitingConfirmation || v.stageId == Stage::Confirming;
+	if (v.cancelling) {
+		r.status = "Cancelling…";
+		r.actionEnabled = false;
+		r.actionWhy = "It's already stopping."; // pressing the greyed Cancel says so (Increment 13 review M2)
+		return;
+	}
+	if (confirming) {
+		r.status = "Waiting for your OK"; // the same words as Detail's capsule; Cancel is the ordinary cancel() path
+		return;
+	}
+	if (v.inCommit || v.state == JobState::Finalizing) {
+		r.status = isDeleteKind(v.kind) ? "Deleting… don't turn off your console" : "Finishing… don't turn off your console";
+		r.tone = DlRow::Tone::Warn; // orange: the one thing the user must not do (review L1)
+		r.actionEnabled = false; // "cannot be cancelled now": pressing it says why
+		r.actionWhy = cancelRefusedText(v.kind, dev);
+		return;
+	}
+	if (isDeleteKind(v.kind)) {
+		r.status = withChip("Deleting…", r.fraction);
+		return;
+	}
+	switch (v.state) {
+	case JobState::Downloading: {
+		std::string s = withChip(transferredText(v.done, v.total), r.fraction);
+		if (v.id == ctx.etaJob) {
+			const std::string eta = etaText(ctx.etaSeconds);
+			if (!eta.empty()) s += " · " + eta;
+		}
+		r.status = s;
+		return;
+	}
+	case JobState::Verifying: r.status = "Checking the download…"; return;
+	default: break;
+	}
+	if (v.stageId == Stage::Waiting || v.stageId == Stage::Checking) r.status = "Starting…";
+	else if (v.stageId == Stage::Extracting) r.status = withChip("Installing", r.fraction);
+	else if (v.stageId == Stage::Sleeping) r.status = withChip("Working", r.fraction);
+	else r.status = withChip(std::string(v.stage) + "…", r.fraction);
+}
+
+void finishedRow(DlRow& r, const JobView& v, const DlContext& ctx, const JobSnapshot& snap) {
+	const std::string where = std::string(v.device.empty() ? "sd" : v.device) + ":/apps/";
+	if (v.state == JobState::Done) {
+		r.tone = DlRow::Tone::Ok;
+		if (v.kind == JobKind::Delete) {
+			r.result = DlResult::Deleted;
+			r.status = "Deleted";
+			if (!v.dir.empty()) r.tail = "your own files are still in " + where + v.dir;
+		} else if (v.kind == JobKind::Update) {
+			r.result = DlResult::Updated;
+			r.status = "Updated";
+			const std::string ver = versionLabel(v.version);
+			if (!ver.empty()) r.tail = "to " + ver;
+		} else {
+			r.result = DlResult::Installed;
+			r.status = "Installed";
+			if (!v.dir.empty()) r.tail = where + v.dir;
+		}
+		return;
+	}
+	r.result = DlResult::Failed;
+	r.tone = DlRow::Tone::Warn;
+	r.summary = v.summary.empty() ? std::string(kSummaryGeneric) : v.summary;
+	r.reason = v.error.empty() ? std::string("Something went wrong.") : v.error;
+	r.cardMaybeChanged = v.cardMaybeChanged;
+	r.device = v.device;
+	r.status = "Failed: " + r.summary;
+	r.action = DlAction::Retry;
+	const bool resolvable = v.kind == JobKind::Delete ? true : !v.slug.empty() && (!ctx.inCatalog || ctx.inCatalog(v.slug));
+	const bool inLine = retryAlreadyInLine(snap, v.kind, v.slug, v.deleteDir);
+	r.actionEnabled = resolvable && !inLine;
+	if (!resolvable) r.note = "No longer in the catalog";
+	else if (inLine) r.note = "Already in line";
+}
+} // namespace
+
+std::vector<DlRow> buildDownloadRows(const JobSnapshot& snap, const DlContext& ctx) {
+	std::vector<DlRow> rows;
+	auto base = [&](const JobView& v, DlSection sec) {
+		DlRow r;
+		r.id = v.id;
+		r.section = sec;
+		r.kind = v.kind;
+		r.slug = v.slug;
+		r.name = shownName(v.name.empty() ? v.slug : v.name);
+		return r;
+	};
+	auto dev = [](const JobView& v) { return parseDeviceId(v.device).value_or(Device::None); };
+	for (const JobView& v : snap.line) // running first, then queued
+		if (!v.internal && v.state != JobState::Queued) {
+			DlRow r = base(v, DlSection::Now);
+			nowRow(r, v, ctx, dev(v));
+			rows.push_back(std::move(r));
+		}
+	for (const JobView& v : snap.line)
+		if (!v.internal && v.state == JobState::Queued) {
+			DlRow r = base(v, DlSection::UpNext);
+			r.action = DlAction::Remove;
+			r.status = isDeleteKind(v.kind) ? "Waiting to delete"
+			           : v.archiveSize ? formatSize(v.archiveSize) + " · waiting" : std::string("Waiting");
+			rows.push_back(std::move(r));
+		}
+	for (const JobView& v : snap.history)
+		if (!v.internal && (v.state == JobState::Done || v.state == JobState::Failed)) {
+			DlRow r = base(v, DlSection::Finished);
+			finishedRow(r, v, ctx, snap);
+			rows.push_back(std::move(r));
+		}
+	return rows;
+}
+
+const char* dlActionLabel(DlAction a) {
+	switch (a) {
+	case DlAction::Cancel: return "Cancel";
+	case DlAction::Remove: return "Remove";
+	case DlAction::Retry: return "Retry";
+	case DlAction::None: break;
+	}
+	return "";
+}
+
+namespace {
+// `s` cut to `limit` bytes on a character boundary, "..." appended when cut.
+std::string cutName(const std::string& s, size_t limit) {
+	if (s.size() <= limit) return s;
+	size_t cut = limit - 3;
+	while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) cut--;
+	return s.substr(0, cut) + "...";
+}
+} // namespace
+
+FailureDialog failureDialog(const DlRow& row) {
+	FailureDialog d;
+	const char* what = row.kind == JobKind::Delete ? "deleted" : row.kind == JobKind::Update ? "updated" : "installed";
+	d.title = cutName(row.name, 24) + " couldn't be " + what;
+	d.message = row.reason.empty() ? std::string("Something went wrong.") : row.reason;
+	const bool saysNothingDeleted = row.kind == JobKind::Delete && row.reason.find("Nothing was deleted") != std::string::npos;
+	if (!row.cardMaybeChanged && !saysNothingDeleted)
+		d.message += "\n\nNothing was changed on your " + cardLabel(parseDeviceId(row.device).value_or(Device::None)) + ".";
+	d.canRetry = row.action == DlAction::Retry && row.actionEnabled;
+	return d;
+}
+
+bool retryAlreadyInLine(const JobSnapshot& snap, JobKind kind, const std::string& slug, const std::string& deleteDir) {
+	const bool del = kind == JobKind::Delete;
+	for (const JobView& v : snap.line) {
+		if (v.internal) continue;
+		if (del) {
+			if (v.kind != JobKind::Delete) continue;
+			if (!slug.empty() ? v.slug == slug : (!deleteDir.empty() && v.deleteDir == deleteDir)) return true;
+		} else if ((v.kind == JobKind::Install || v.kind == JobKind::Update) && !slug.empty() && v.slug == slug) {
+			return true;
+		}
+	}
+	return false;
+}
+
+JobId newestFailedInRange(const std::vector<DlRow>& rows, size_t first, size_t last) {
+	JobId m = 0;
+	for (size_t i = first; i < last && i < rows.size(); i++)
+		if (rows[i].result == DlResult::Failed) m = std::max(m, rows[i].id);
+	return m;
+}
+
+std::string cancelRefusal(const JobQueue& q, JobId id, Device device) {
+	const JobEntry* e = q.find(id);
+	if (!e) return {}; // gone
+	if (e->state == JobState::Done || e->state == JobState::Failed) return {}; // already in the history: nothing to say
+	if (e->state == JobState::Cancelled) return "It's already stopping.";
+	if (e->running && e->cell && e->cell->finished()) return "It has already finished."; // the runner returned; the result is on its way
+	return cancelRefusedText(e->kind, device);
+}
+
+DlFocusOut downloadsFocus(const DlFocusIn& in) {
+	DlFocusOut o;
+	o.pendingFirst = in.pendingFirst;
+	o.hadActionFocus = in.hadActionFocus;
+	o.rememberedId = in.rememberedId;
+	o.wasOnTop = in.onTop;
+	if (!in.onTop) return o; // a dialog or a fade is up: it owns the focus; remember nothing new (the focus id in the memory is the one from before it opened)
+	if (!in.wasOnTop && in.rememberedId != 0 && in.rememberedExists && !in.pointerMode) {
+		// The layer is live again after a dialog: the item that had focus gets it back (else the first-action rule below takes over).
+		o.restoreRemembered = true;
+		o.pendingFirst = false;
+		o.hadActionFocus = in.hadActionFocus;
+		return o;
+	}
+	o.rememberedId = in.focusedId;
+	if (in.pendingFirst) {
+		o.focusFirst = in.anyActions;
+		o.pendingFirst = false;
+	} else if (!in.actionFocused && in.hadActionFocus && !in.pointerMode) {
+		o.focusFirst = true; // the focused action vanished (a Cancel, a Remove, Clear finished)
+	}
+	o.hadActionFocus = in.actionFocused;
+	return o;
+}
+
+std::string downloadsSubtitle(const JobSnapshot& snap) {
+	int working = 0, deleting = 0, waiting = 0;
+	for (const JobView& v : snap.line) {
+		if (v.internal) continue;
+		if (v.state == JobState::Queued) waiting++;
+		else if (isDeleteKind(v.kind)) deleting++;
+		else working++;
+	}
+	std::string s;
+	auto add = [&](int n, const char* what) {
+		if (n <= 0) return;
+		if (!s.empty()) s += " · ";
+		s += std::to_string(n) + " " + what;
+	};
+	add(working, "downloading");
+	add(deleting, "deleting");
+	add(waiting, "waiting");
+	return s.empty() ? std::string("Nothing downloading") : s;
+}
+
 } // namespace install

@@ -188,6 +188,31 @@ static void testSequentialSleeps() {
 	j.shutdown();
 }
 
+// devjobfailfirst (Increment 13): the FIRST dev job fails, the others run; JobView carries the catalog size copied at queue time.
+static void testDevFailFirst() {
+	Temp t;
+	Jobs j;
+	CHECK(j.start(cfgFor(t.path)));
+	j.queueDevSleeps(3, 60, false, false, t.path, "", "", "", true);
+	CHECK(pump(j, [&] { return allIdle(j); }));
+	const JobSnapshot& sn = j.snapshot();
+	CHECK(sn.history.size() == 3);
+	CHECK(sn.history[2].state == JobState::Failed && sn.history[1].state == JobState::Done && sn.history[0].state == JobState::Done);
+	j.clearFinished();
+	JobSpec sp;
+	sp.name = "Sized";
+	sp.slug = "sized";
+	sp.archiveSize = 6 * 1024 * 1024;
+	sp.sleepMs = 400;
+	const JobId a = j.add(JobKind::Sleep, sp), b = j.add(JobKind::Sleep, sp);
+	j.update();
+	bool sawSize = false;
+	for (const JobView& v : j.snapshot().line) sawSize = sawSize || (v.archiveSize == 6u * 1024 * 1024 && (v.id == a || v.id == b));
+	CHECK(sawSize);
+	CHECK(pump(j, [&] { return allIdle(j); }));
+	j.shutdown();
+}
+
 // devjobfailkind: the failing dev job shows the long texts the UI must fit, with the field the UI reads (Increment 9 review).
 static void testDevFailKinds() {
 	Temp t;
@@ -373,6 +398,7 @@ static void testNoRunnerAndThrow() {
 	CHECK(j.snapshot().history[2].state == JobState::Failed && j.snapshot().history[2].error == "This is not available yet.");
 	CHECK(j.snapshot().history[0].state == JobState::Failed && j.snapshot().history[0].error == "Something went wrong.");
 	CHECK(j.snapshot().history[0].cardMaybeChanged && !j.snapshot().history[2].cardMaybeChanged); // a runner that threw: unknown how far it got
+	CHECK(j.snapshot().history[0].summary == kSummaryGeneric && !j.snapshot().history[2].summary.empty());
 	j.shutdown();
 }
 
@@ -405,6 +431,7 @@ static void testJournalRefusal() {
 	CHECK(pump(j, [&] { return allIdle(j); }));
 	CHECK(ran == 1 && j.snapshot().history[0].state == JobState::Failed && !j.snapshot().history[0].error.empty());
 	CHECK(j.snapshot().history[0].error == restart && j.snapshot().history[0].cardMaybeChanged); // the blocker: the card is not settled
+	CHECK(j.snapshot().history[0].summary == "an unfinished install is in the way" && j.snapshot().history[0].summary == journalBlockerSummary(restart)); // the row's one line
 	CHECK(there(jp));
 	// a corrupt one, a foreign one (written for usb) and only a backup are refused too
 	// (review M2: these are NOT the restart text, because restarting does not help; they say what to remove)
@@ -1190,10 +1217,50 @@ static void testDeleteJob() {
 	}
 }
 
+// Increment 13 review L6: Downloads' Retry of a failed Delete queues the new job FIRST and only then drops the failed entry; a refused add keeps it.
+static void testAddReplacing() {
+	Temp t;
+	Jobs j;
+	CHECK(j.start(cfgFor(t.path)));
+	j.queueDevSleeps(1, 20, true, false, t.path); // one failing job
+	CHECK(pump(j, [&] { return allIdle(j); }));
+	CHECK(j.snapshot().history.size() == 1 && j.snapshot().history[0].state == JobState::Failed);
+	CHECK(j.snapshot().history[0].summary == "dev job failed on purpose");
+	const JobId failed = j.snapshot().history[0].id;
+	JobSpec s;
+	s.slug = "x";
+	s.sleepMs = 20;
+	// "the user cancelled the question": nothing is queued and nothing is removed (no call at all)
+	CHECK(j.snapshot().history.size() == 1);
+	const JobId n = j.addReplacing(JobKind::Sleep, s, failed);
+	CHECK(n != 0);
+	j.update();
+	CHECK(j.snapshot().history.size() == 0 && j.snapshot().line.size() == 1 && j.snapshot().line[0].id == n); // the old entry is gone, the new job is in line
+	CHECK(pump(j, [&] { return allIdle(j); }));
+	CHECK(j.snapshot().history.size() == 1 && j.snapshot().history[0].id == n);
+	// a replaced id that is no longer there (Clear finished took it) is fine
+	j.clearFinished();
+	CHECK(j.addReplacing(JobKind::Sleep, s, failed) != 0);
+	CHECK(pump(j, [&] { return allIdle(j); }));
+	j.shutdown();
+	// refused (not running): the entry the caller meant to replace is kept
+	Jobs k;
+	CHECK(k.start(cfgFor(t.path)));
+	k.queueDevSleeps(1, 20, true, false, t.path);
+	CHECK(pump(k, [&] { return allIdle(k); }));
+	const JobId keep = k.snapshot().history[0].id;
+	k.beginShutdown();
+	CHECK(k.addReplacing(JobKind::Sleep, s, keep) == 0);
+	CHECK(k.queue().find(keep) != nullptr); // still in the history
+	k.shutdown();
+}
+
 int main() {
+	testAddReplacing();
 	testWorkerBasics();
 	testSequentialSleeps();
 	testDevFailKinds();
+	testDevFailFirst();
 	testDevStages();
 	testCancel();
 	testShutdown();

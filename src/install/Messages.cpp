@@ -78,6 +78,36 @@ std::string installErrorText(InstallError e, Device device, uint64_t needed, uin
 	return "Something went wrong.";
 }
 
+std::string installErrorSummary(InstallError e) {
+	switch (e) {
+	case InstallError::Damaged: return "download damaged";
+	case InstallError::NoSpace: return "not enough space";
+	case InstallError::NoAppsDevice: return "no SD card or USB drive";
+	case InstallError::NotOurServer: return "can't be downloaded from here";
+	case InstallError::CantInstall: return "can't be installed";
+	case InstallError::NetworkDown: return "no internet connection";
+	case InstallError::WriteFailed: return "couldn't write to the card";
+	case InstallError::Unavailable: return "downloads aren't available";
+	case InstallError::DiskUnreadable: return "couldn't read the free space";
+	case InstallError::UnreadableArchive: return "download couldn't be unpacked";
+	case InstallError::UnsupportedArchive: return "contents not accepted";
+	case InstallError::FolderExists: return "a folder with this name exists";
+	case InstallError::FolderOwned: return "another app uses this folder";
+	case InstallError::UndeclaredFolders: return "it adds folders the shop didn't list";
+	case InstallError::RecordsUnreadable: return "records can't be read";
+	case InstallError::TooManyFiles: return "too many files";
+	case InstallError::CommitFailed: return "couldn't be installed";
+	case InstallError::Interrupted: return "install interrupted";
+	}
+	return kSummaryGeneric;
+}
+
+std::string journalBlockerSummary(const std::string& reasonText) {
+	if (reasonText == kJournalRestartText) return "an unfinished install is in the way";
+	if (reasonText == kJournalUnreadableText) return "an unfinished install can't be read";
+	return {};
+}
+
 std::string refusalText(InstallRefusal r, uint64_t archiveSize) {
 	switch (r) {
 	case InstallRefusal::None: return "";
@@ -226,6 +256,24 @@ std::string deleteErrorText(DeleteError e, Device device, const DeleteDamage& da
 	return "Something went wrong.";
 }
 
+std::string deleteErrorSummary(DeleteError e) {
+	switch (e) {
+	case DeleteError::RecordsUnreadable: return "records can't be read";
+	case DeleteError::NoRecord: return "no record of this app";
+	case DeleteError::FolderOwned: return "another app uses this folder";
+	case DeleteError::RecordChanged: return "the app changed";
+	case DeleteError::Incomplete: return "some files couldn't be deleted";
+	case DeleteError::Unavailable: return "deleting isn't available";
+	case DeleteError::Busy: return "another question is open";
+	case DeleteError::NotReady: return "still checking its files";
+	case DeleteError::NotInstalled: return "not on the card any more";
+	case DeleteError::Stopped: return "deleting was stopped";
+	case DeleteError::JournalPending: return "an unfinished install is in the way";
+	case DeleteError::JournalNamesApp: return "an unfinished install is in the way";
+	}
+	return kSummaryGeneric;
+}
+
 std::string deleteErrorText(DeleteError e, Device device, const std::vector<std::string>& records) {
 	DeleteDamage d;
 	d.records = records;
@@ -310,6 +358,24 @@ std::string downloadErrorText(HttpError e, int status) {
 	case HttpError::Cancelled: return "Cancelled.";
 	}
 	return "Something went wrong.";
+}
+
+std::string downloadErrorSummary(HttpError e) {
+	switch (e) {
+	case HttpError::None: return "";
+	case HttpError::NoNetwork: return "no internet connection";
+	case HttpError::Dns: return "server not found";
+	case HttpError::Connect: return "couldn't connect to the server";
+	case HttpError::Timeout: return "the server took too long";
+	case HttpError::HttpStatus: return "the server couldn't provide it";
+	case HttpError::Redirects:
+	case HttpError::TlsRequired:
+	case HttpError::Parse: return "unexpected answer from the server";
+	case HttpError::TooLarge: return "the download isn't the expected size";
+	case HttpError::Io: return "download interrupted";
+	case HttpError::Cancelled: return "cancelled";
+	}
+	return kSummaryGeneric;
 }
 
 bool isRetryable(HttpError e, int status) {

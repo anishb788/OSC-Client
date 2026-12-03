@@ -8,8 +8,11 @@
 #include <SDL_mutex.h>
 #include <SDL_timer.h>
 
+#include "catalog/NetLoader.h"
+#include "catalog/OscApi.h"
 #include "core/Log.h"
 #include "core/NameRules.h"
+#include "core/Version.h"
 #include "core/PathRoot.h"
 #include "install/Commit.h"
 #include "install/Journal.h"
@@ -54,7 +57,7 @@ struct Lock {
 
 TaskOutcome failed(InstallError e, Device d = Device::None, const std::string& name = {}) {
 	// Interrupted: a step failed and could not be undone, so the card is settled only after recovery (the next start).
-	return {JobState::Failed, installErrorText(e, d, 0, 0, name), e == InstallError::Interrupted};
+	return {JobState::Failed, installErrorText(e, d, 0, 0, name), e == InstallError::Interrupted, {}, installErrorSummary(e)};
 }
 
 uint32_t nowOf(const Installer::Config& c) { return c.nowMs ? c.nowMs() : static_cast<uint32_t>(SDL_GetTicks()); }
@@ -130,6 +133,190 @@ Attempt downloadOnce(const Installer::Config& c, const JobSpec& spec, RunCtx& ct
 	}
 }
 
+// ---- the stale-catalog refresh (user decision 2026-12-03) -----------------------------------------------------------------
+
+NetLoaderConfig cacheConfigOf(const Installer::Config& c) {
+	NetLoaderConfig nc;
+	nc.baseUrl = c.catalogBaseUrl;
+	nc.cacheDir = c.catalogCacheDir;
+	nc.appVersion = c.appVersion;
+	nc.fileOps = c.fileOps;
+	return nc;
+}
+
+// What the net worker hands back for the catalog refresh (a copy; nothing in it points into the job or the sink).
+struct FreshShared {
+	DownloadShared::Mutex sync;
+	bool done = false;   // guarded by sync.m
+	HttpResult http;
+	bool found = false;  // the contents body parsed and held the slug
+	FreshApp app;
+	bool changed = false; // its url, md5 or size differ from what the job used
+	std::string body;     // the contents body, kept only when `changed`: the runner has the SD cache replaced by it once the second download verified (L3)
+};
+
+enum class FetchEnd { Got, Cancelled, Failed };
+
+// Fetches /contents once (Catalog class, net worker; the parse and the cache update run there too) and waits for it in slices. `got` is set when
+// the slug was found. Install worker thread.
+FetchEnd fetchFresh(const Installer::Config& c, RunCtx& ctx, const JobSpec& spec, std::shared_ptr<FreshShared>& out) {
+	HttpRequest req;
+	req.url = c.catalogBaseUrl + oscapi::kContentsPath;
+	req.maxBody = oscapi::kMaxContentsBytes; // the same bound the catalog loader uses: an oversized body is never buffered
+	req.totalTimeoutMs = 60000;
+	req.headers.emplace_back("Accept", "application/json");
+	auto sink = std::make_unique<MemorySink>(req.maxBody);
+	out = std::make_shared<FreshShared>();
+	std::shared_ptr<FreshShared> shared = out;
+	const NetLoaderConfig nc = cacheConfigOf(c); // only its base URL is used here (the parse); the cache is written later, by the runner
+	const std::string slug = spec.slug, oldUrl = spec.url, oldMd5 = spec.md5;
+	const uint64_t oldSize = spec.archiveSize;
+	std::function<std::string(const std::string&)> urlMap;
+#if OPENSHOP_INSTALLER_TESTHOOKS
+	urlMap = c.freshUrlMap;
+#endif
+	auto onDone = [shared, hasCache = !nc.cacheDir.empty(), slug, oldUrl, oldMd5, oldSize, urlMap](HttpSink& s, const HttpResult& r, net::JobContext&) {
+		// Net worker thread, the sink still alive: parse here (jansson work belongs on this thread, like the catalog loader's), then publish a copy.
+		MemorySink& m = static_cast<MemorySink&>(s);
+		bool found = false, changed = false;
+		FreshApp app;
+		std::string body;
+		if (r.ok() && m.finishedOk()) {
+			{ // the parsed catalog (every app's strings) is gone before anything else is held or written
+				Catalog cat;
+				const oscapi::ApiError e = oscapi::parseContents(m.body(), cat);
+				if (e.ok()) {
+					cat.finalize(); // sanitises every text field, like any catalog that reaches the UI
+					for (const AppEntry& a : cat.apps)
+						if (a.slug == slug) {
+							app.slug = a.slug;
+							app.version = a.version;
+							app.archiveUrl = urlMap ? urlMap(a.archiveUrl) : a.archiveUrl;
+							app.archiveMd5 = a.archiveMd5;
+							app.archiveSize = a.archiveSize;
+							app.uncompressedSize = a.uncompressedSize;
+							found = true;
+							changed = app.archiveUrl != oldUrl || !sameHex(app.archiveMd5, oldMd5) || app.archiveSize != oldSize;
+							break;
+						}
+				} else {
+					LOG("install %s: the shop's catalog could not be read: %s", slug.c_str(), e.message.c_str());
+				}
+			}
+			// The SD cache learns it too, but only once the second download verified (the runner posts it then): the body is handed over, not copied.
+			if (changed && hasCache) body = std::move(m.body());
+		}
+		Lock l(shared->sync.m);
+		shared->http = r;
+		shared->found = found;
+		shared->changed = changed;
+		shared->app = std::move(app);
+		shared->body = std::move(body);
+		shared->done = true;
+		SDL_CondSignal(shared->sync.c);
+	};
+	const net::JobId nid = c.worker->submit(net::JobClass::Catalog, "install-refresh:" + spec.slug,
+	                                        std::make_unique<net::HttpGetJob>(std::move(req), std::move(sink), std::move(onDone)));
+	if (nid == 0) return FetchEnd::Failed;
+	bool cancelSent = false;
+	uint32_t cancelAt = 0;
+	for (;;) {
+		{
+			Lock l(shared->sync.m);
+			if (!shared->done) SDL_CondWaitTimeout(shared->sync.c, shared->sync.m, kWaitSliceMs);
+			if (shared->done) return ctx.cell.cancelled() ? FetchEnd::Cancelled : FetchEnd::Got;
+		}
+		uint64_t rec = 0;
+		int64_t tot = -1;
+		if (!c.worker->progress(nid, rec, tot)) {
+			Lock l(shared->sync.m);
+			if (shared->done) return ctx.cell.cancelled() ? FetchEnd::Cancelled : FetchEnd::Got;
+			return ctx.cell.cancelled() ? FetchEnd::Cancelled : FetchEnd::Failed; // the worker stopped and destroyed the job
+		}
+		if (ctx.cell.cancelled()) {
+			if (!cancelSent) {
+				cancelSent = true;
+				cancelAt = nowOf(c);
+				c.worker->cancel(nid);
+			} else if (nowOf(c) - cancelAt > c.cancelWaitMs) {
+				return FetchEnd::Cancelled;
+			}
+		}
+	}
+}
+
+enum class Refresh { Same, Changed, Cancelled, Fail };
+
+// A download did not match the catalog's MD5 or size. Asks the shop's current catalog about this app; on Changed `spec` holds the new download
+// facts (url, md5, sizes, version, ...) and the job downloads again (`accepted` holds them for App); Same = unchanged, not reachable, not usable or not allowed (the caller fails
+// as "damaged"); Fail = the new facts are fine but this device cannot take them (`why` is the outcome, e.g. not enough space).
+Refresh refreshAfterMismatch(const Installer::Config& c, RunCtx& ctx, JobSpec& spec, Device device, TaskOutcome& why, std::optional<FreshApp>& accepted,
+                             std::string& cacheBody) {
+	if (c.catalogBaseUrl.empty() || !c.worker || spec.noRefresh) return Refresh::Same;
+	LOG("install %s: the download does not match the catalog; asking the shop for this app's current data", spec.slug.c_str());
+	std::shared_ptr<FreshShared> fr;
+	switch (fetchFresh(c, ctx, spec, fr)) {
+	case FetchEnd::Cancelled: return Refresh::Cancelled;
+	case FetchEnd::Failed:
+		LOG("install %s: the catalog refresh could not be started", spec.slug.c_str());
+		return Refresh::Same;
+	case FetchEnd::Got: break;
+	}
+	HttpResult http;
+	bool found, changed;
+	FreshApp app;
+	std::string body;
+	{
+		Lock l(fr->sync.m);
+		http = fr->http;
+		found = fr->found;
+		changed = fr->changed;
+		app = fr->app;
+		body = std::move(fr->body);
+	}
+	if (!http.ok()) {
+		LOG("install %s: the catalog refresh failed (%d, status %d): %s", spec.slug.c_str(), static_cast<int>(http.error), http.status, http.detail.c_str());
+		return Refresh::Same;
+	}
+	if (!found) {
+		LOG("install %s: the shop's catalog has no usable entry for it any more", spec.slug.c_str());
+		return Refresh::Same;
+	}
+	if (!changed) {
+		LOG("install %s: the shop's data for it is unchanged (md5 %s, %llu bytes); the download is damaged", spec.slug.c_str(), app.archiveMd5.c_str(),
+		    (unsigned long long)app.archiveSize);
+		return Refresh::Same;
+	}
+	// The new facts must pass everything a fresh install would: the allowlist (again, here), installRefusal, an apps device, free space.
+	JobSpec next = spec;
+	next.url = app.archiveUrl;
+	next.md5 = app.archiveMd5;
+	next.archiveSize = app.archiveSize;
+	next.uncompressedSize = app.uncompressedSize;
+	if (!app.version.empty()) next.version = app.version;
+#if OPENSHOP_INSTALLER_TESTHOOKS
+	PreflightEnv env = c.preflight;
+#else
+	PreflightEnv env;
+#endif
+	env.net = net::netState(nowOf(c));
+	const PreflightResult pf = preflight(next, device, env);
+	if (!pf.ok()) {
+		LOG("install %s: the shop's new data is not usable: %s", spec.slug.c_str(), pf.message.c_str());
+		if (pf.fail == PreflightFail::NoSpace || pf.fail == PreflightFail::DiskUnreadable) {
+			why = {JobState::Failed, pf.message, false, {}, pf.summary};
+			return Refresh::Fail;
+		}
+		return Refresh::Same;
+	}
+	LOG("install %s: catalog changed for %s: md5 %s->%s; downloading again (%llu->%llu bytes%s)", spec.slug.c_str(), spec.slug.c_str(), spec.md5.c_str(),
+	    next.md5.c_str(), (unsigned long long)spec.archiveSize, (unsigned long long)next.archiveSize, spec.url == next.url ? "" : ", another URL");
+	accepted = std::move(app); // given to App (and the SD cache) only once the second download matches (runInstall)
+	cacheBody = std::move(body);
+	spec = std::move(next);
+	return Refresh::Changed;
+}
+
 // Removes the job's staging dir (guarded: only under apps/OpenShop/staging) and then its start-phase journal, so the next job on this
 // root is not blocked by journalBlocker. A staging dir that cannot be removed is left for the Cleanup job (a staging dir with no
 // journal is abandoned); the journal goes either way.
@@ -165,7 +352,8 @@ private:
 TaskOutcome zipFailureOutcome(const ZipFailure& f, Device device, uint64_t freeBytes) {
 	switch (f.code) {
 	case ZipError::Cancelled: return {JobState::Cancelled, {}};
-	case ZipError::NoSpace: return {JobState::Failed, installErrorText(InstallError::NoSpace, device, f.needed, freeBytes)};
+	case ZipError::NoSpace:
+		return {JobState::Failed, installErrorText(InstallError::NoSpace, device, f.needed, freeBytes), false, {}, installErrorSummary(InstallError::NoSpace)};
 	case ZipError::Io: return failed(InstallError::WriteFailed, device);
 	case ZipError::Open:
 	case ZipError::Corrupt:
@@ -450,7 +638,14 @@ TaskOutcome extractAndCommit(const Installer::Config& c, const JobSpec& spec, Ru
 	return done;
 }
 
-TaskOutcome runInstall(const Installer::Config& c, const JobSpec& spec, RunCtx& ctx, JobKind kind) {
+// The facts the stale-catalog refresh changed and the install used, for the job's result (JobQueue::finish copies them into the entry; Increment 13 review round 2, M1).
+void learnedFacts(const JobSpec& queued, const JobSpec& used, TaskOutcome& o) {
+	if (used.version != queued.version) o.version = used.version;
+	if (used.archiveSize != queued.archiveSize) o.archiveSize = used.archiveSize;
+}
+
+TaskOutcome runInstall(const Installer::Config& c, const JobSpec& specIn, RunCtx& ctx, JobKind kind) {
+	JobSpec spec = specIn; // a copy: a stale catalog's refresh may replace the download facts once (refreshAfterMismatch)
 	ctx.cell.setStage(Stage::Checking);
 	const std::optional<Device> dev = parseDeviceId(spec.device);
 	const Device device = dev ? *dev : Device::None;
@@ -463,7 +658,7 @@ TaskOutcome runInstall(const Installer::Config& c, const JobSpec& spec, RunCtx& 
 	const PreflightResult pf = preflight(spec, device, env);
 	if (!pf.ok()) {
 		LOG("install %s: pre-flight refused at job start: %s", spec.slug.c_str(), pf.message.c_str());
-		return {JobState::Failed, pf.message};
+		return {JobState::Failed, pf.message, false, {}, pf.summary};
 	}
 	if (!c.worker) return failed(InstallError::Unavailable);
 	const std::string& root = spec.targetRoot;
@@ -489,80 +684,127 @@ TaskOutcome runInstall(const Installer::Config& c, const JobSpec& spec, RunCtx& 
 #endif
 
 	// ---- download (net worker), with one automatic retry from zero ----
-	ctx.cell.setStage(Stage::Downloading);
-	ctx.cell.setProgress(0, spec.archiveSize);
+	// A second ROUND happens only when the download does not match the catalog AND the shop's current catalog says the app changed (see Installer.h,
+	// STALE CATALOG): once per job, from zero, verified against the new values.
+	bool refreshed = false;
+	std::optional<FreshApp> accepted; // the shop's new facts, published for App once the download that used them matched
+	std::string cacheBody;            // the contents body they came from: the SD cache gets it at the same moment (net worker job)
 	std::shared_ptr<DownloadShared> sh;
-	for (int attempt = 0;; attempt++) {
-		if (ctx.cell.cancelled()) return {JobState::Cancelled, {}};
-		const Attempt a = downloadOnce(c, spec, ctx, zipPath, sh);
-		if (a == Attempt::Rejected) return failed(InstallError::Unavailable);
-		if (a == Attempt::Vanished) {
+	for (;;) {
+		ctx.cell.setStage(Stage::Downloading);
+		ctx.cell.setProgress(0, spec.archiveSize);
+		bool mismatch = false;
+		std::optional<TaskOutcome> sizeFailure; // the TooLarge answer, when it was the mismatch
+		for (int attempt = 0;; attempt++) {
 			if (ctx.cell.cancelled()) return {JobState::Cancelled, {}};
-			return failed(InstallError::Unavailable);
-		}
-		HttpResult http;
-		{
-			Lock l(sh->sync.m);
-			http = sh->http;
-		}
-		if (http.error == HttpError::NoNetwork) net::setNetState(net::NetState::Down, nowOf(c));
-		else if (http.ok() || http.error == HttpError::HttpStatus || http.error == HttpError::Redirects || http.error == HttpError::TooLarge)
-			net::setNetState(net::NetState::Up, nowOf(c)); // the server answered
-		if (http.ok()) break;
-		if (http.error == HttpError::Cancelled || ctx.cell.cancelled()) {
-			return {JobState::Cancelled, {}};
-		}
-		LOG("install %s: download failed (%d, status %d): %s", spec.slug.c_str(), static_cast<int>(http.error), http.status, http.detail.c_str());
-		if (attempt == 0 && isRetryable(http.error, http.status)) {
-			LOG("install %s: one automatic retry from zero in %u ms", spec.slug.c_str(), c.retryDelayMs);
-			ctx.cell.setProgress(0, spec.archiveSize);
-			for (uint32_t t = 0; t < c.retryDelayMs && !ctx.cell.cancelled();) {
-				const uint32_t step = std::min<uint32_t>(50, c.retryDelayMs - t);
-				SDL_Delay(step);
-				t += step;
+			const Attempt a = downloadOnce(c, spec, ctx, zipPath, sh);
+			if (a == Attempt::Rejected) return failed(InstallError::Unavailable);
+			if (a == Attempt::Vanished) {
+				if (ctx.cell.cancelled()) return {JobState::Cancelled, {}};
+				return failed(InstallError::Unavailable);
 			}
-			continue;
+			HttpResult http;
+			{
+				Lock l(sh->sync.m);
+				http = sh->http;
+			}
+			if (http.error == HttpError::NoNetwork) net::setNetState(net::NetState::Down, nowOf(c));
+			else if (http.ok() || http.error == HttpError::HttpStatus || http.error == HttpError::Redirects || http.error == HttpError::TooLarge)
+				net::setNetState(net::NetState::Up, nowOf(c)); // the server answered
+			if (http.ok()) break;
+			if (http.error == HttpError::Cancelled || ctx.cell.cancelled()) {
+				return {JobState::Cancelled, {}};
+			}
+			LOG("install %s: download failed (%d, status %d): %s", spec.slug.c_str(), static_cast<int>(http.error), http.status, http.detail.c_str());
+			if (attempt == 0 && isRetryable(http.error, http.status)) {
+				LOG("install %s: one automatic retry from zero in %u ms", spec.slug.c_str(), c.retryDelayMs);
+				ctx.cell.setProgress(0, spec.archiveSize);
+				for (uint32_t t = 0; t < c.retryDelayMs && !ctx.cell.cancelled();) {
+					const uint32_t step = std::min<uint32_t>(50, c.retryDelayMs - t);
+					SDL_Delay(step);
+					t += step;
+				}
+				continue;
+			}
+			TaskOutcome o{JobState::Failed, downloadErrorText(http.error, http.status), false, {}, downloadErrorSummary(http.error)};
+			if (http.error != HttpError::TooLarge || refreshed) return o; // the file is not the size the catalog says: maybe the catalog is stale
+			mismatch = true;
+			sizeFailure = std::move(o);
+			break;
 		}
-		return {JobState::Failed, downloadErrorText(http.error, http.status)};
-	}
 
-	// ---- verify (install worker): the byte count and the digest against what the catalog says ----
-	ctx.cell.setStage(Stage::Verifying);
-	std::string digest;
-	uint64_t bytes = 0;
-	bool committed = false;
-	{
-		Lock l(sh->sync.m);
-		digest = sh->digest;
-		bytes = sh->bytes;
-		committed = sh->committed;
-	}
-	if (!committed) {
-		LOG("install %s: the finished download could not be moved into place", spec.slug.c_str());
-		return failed(InstallError::WriteFailed, device);
-	}
-	FileStat st;
-	const Presence pres = presenceOf(zipPath, c.fileOps, &st);
-	const bool onDisk = pres == Presence::Present && !st.isDir && st.size == spec.archiveSize;
-	if (bytes != spec.archiveSize || !sameHex(digest, spec.md5) || !onDisk) {
-		LOG("install %s: damaged download: %llu of %llu bytes, md5 %s, expected %s, on disk %s", spec.slug.c_str(), (unsigned long long)bytes,
-		    (unsigned long long)spec.archiveSize, digest.c_str(), spec.md5.c_str(), onDisk ? "yes" : "no");
-		// Delete the file (the guard removes the whole staging dir anyway; this is the explicit step the plan names).
-		const int rm = c.fileOps.remove ? c.fileOps.remove(zipPath.c_str()) : std::remove(zipPath.c_str());
-		if (rm != 0) LOG("install %s: could not delete the damaged download (the staging removal on return retries)", spec.slug.c_str());
+		// ---- verify (install worker): the byte count and the digest against what the catalog says ----
+		if (!mismatch) {
+			ctx.cell.setStage(Stage::Verifying);
+			std::string digest;
+			uint64_t bytes = 0;
+			bool committed = false;
+			{
+				Lock l(sh->sync.m);
+				digest = sh->digest;
+				bytes = sh->bytes;
+				committed = sh->committed;
+			}
+			if (!committed) {
+				LOG("install %s: the finished download could not be moved into place", spec.slug.c_str());
+				return failed(InstallError::WriteFailed, device);
+			}
+			FileStat st;
+			const Presence pres = presenceOf(zipPath, c.fileOps, &st);
+			const bool onDisk = pres == Presence::Present && !st.isDir && st.size == spec.archiveSize;
+			if (bytes != spec.archiveSize || !sameHex(digest, spec.md5) || !onDisk) {
+				LOG("install %s: damaged download: %llu of %llu bytes, md5 %s, expected %s, on disk %s", spec.slug.c_str(), (unsigned long long)bytes,
+				    (unsigned long long)spec.archiveSize, digest.c_str(), spec.md5.c_str(), onDisk ? "yes" : "no");
+				// Delete the file (the guard removes the whole staging dir anyway; this is the explicit step the plan names).
+				const int rm = c.fileOps.remove ? c.fileOps.remove(zipPath.c_str()) : std::remove(zipPath.c_str());
+				if (rm != 0) LOG("install %s: could not delete the damaged download (the staging removal on return retries)", spec.slug.c_str());
+				mismatch = true;
+			} else {
+				LOG("install %s: download complete, %llu bytes, md5 matches the catalog's", spec.slug.c_str(), (unsigned long long)bytes);
+				if (accepted && c.fresh) c.fresh->put(std::move(*accepted)); // the app's in-memory entry (and later installs) take the new facts
+				if (!cacheBody.empty() && c.worker && !c.catalogCacheDir.empty()) // the SD cache too, now that the shop's data proved right (the net worker writes it)
+					c.worker->submit(net::JobClass::Catalog, "install-refresh-cache:" + spec.slug, makeReplaceContentsJob(cacheConfigOf(c), std::move(cacheBody)));
+				break;
+			}
+		}
+		if (refreshed) return failed(InstallError::Damaged); // the second round did not match either: no loop
+		refreshed = true;
+		ctx.cell.setStage(Stage::Verifying);
+		TaskOutcome why;
+		switch (refreshAfterMismatch(c, ctx, spec, device, why, accepted, cacheBody)) {
+		case Refresh::Changed: {
+			// Round two starts from a clean slate: the damaged file of round one must be gone (L5; the delete above may have failed).
+			FileStat zst;
+			if (presenceOf(zipPath, c.fileOps, &zst) == Presence::Present) {
+				const int rm = c.fileOps.remove ? c.fileOps.remove(zipPath.c_str()) : std::remove(zipPath.c_str());
+				if (rm != 0 && presenceOf(zipPath, c.fileOps, &zst) != Presence::Absent) {
+					LOG("install %s: the damaged download could not be deleted; not downloading again", spec.slug.c_str());
+					return failed(InstallError::WriteFailed, device);
+				}
+			}
+			continue; // downloads again from zero, with the new url / md5 / size
+		} // downloads again from zero, with the new url / md5 / size
+		case Refresh::Cancelled: return {JobState::Cancelled, {}};
+		case Refresh::Fail: return why;
+		case Refresh::Same: break;
+		}
+		if (sizeFailure) return *sizeFailure;
 		return failed(InstallError::Damaged);
 	}
-	LOG("install %s: download complete, %llu bytes, md5 matches the catalog's", spec.slug.c_str(), (unsigned long long)bytes);
 #if OPENSHOP_INSTALLER_TESTHOOKS
 	if (c.onVerified) c.onVerified(zipPath);
 	if (c.verifyOnly) { // Tests: the Increment 8 behaviour, for bodies that are not archives
 		LOG("install %s: verified, extraction skipped (test hook)", spec.slug.c_str());
 		if (ctx.cell.cancelled()) return {JobState::Cancelled, {}};
-		return {};
+		TaskOutcome o;
+		learnedFacts(specIn, spec, o);
+		return o;
 	}
 #endif
 	if (ctx.cell.cancelled()) return {JobState::Cancelled, {}};
-	return extractAndCommit(c, spec, ctx, guard, id, device, zipPath);
+	TaskOutcome o = extractAndCommit(c, spec, ctx, guard, id, device, zipPath);
+	if (o.state == JobState::Done) learnedFacts(specIn, spec, o);
+	return o;
 }
 
 } // namespace
@@ -581,6 +823,7 @@ JobSpec makeInstallSpec(const AppEntry& app, const std::string& root, const std:
 	s.dirs = app.subdirectories;
 	s.targetRoot = root;
 	s.device = device;
+	s.noRefresh = flipMd5;
 	return s;
 }
 

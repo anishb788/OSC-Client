@@ -24,6 +24,7 @@
 #include "Check.h"
 #include "LoopbackServer.h"
 #include "ZipFixtures.h"
+#include "catalog/CatalogCache.h"
 #include "catalog/OscApi.h"
 #include "install/Installer.h"
 #include "install/Journal.h"
@@ -102,6 +103,18 @@ static int hookRename(const char* from, const char* to) {
 	}
 	return std::rename(from, to);
 }
+// Round 2, L5: the next g_zipRemoveFailures removals of a download.zip fail (the Rig installs this hook only when g_useRemoveHook is set at construction).
+static std::atomic<int> g_zipRemoveFailures{0};
+static std::atomic<bool> g_useRemoveHook{false};
+static int hookRemove(const char* p) {
+	const size_t n = std::strlen(p);
+	if (n >= 13 && std::strcmp(p + n - 13, "/download.zip") == 0 && g_zipRemoveFailures > 0) {
+		g_zipRemoveFailures--;
+		errno = EIO;
+		return -1;
+	}
+	return std::remove(p);
+}
 // The listing of apps/OpenShop/installed can be made to fail (the folder is there, but cannot be read).
 static std::atomic<bool> g_failListInstalled{false};
 static bool hookList(const std::string& dir, std::vector<std::string>& names) {
@@ -138,7 +151,12 @@ struct Rig {
 	std::function<void(const JobView&)> whilePaused;
 
 	// `full` = the whole pipeline (extract and commit); otherwise the job stops after the verify (downloads of bodies that are not archives).
-	explicit Rig(bool relaxed = true, bool startWorker = true, uint32_t retryDelayMs = 20, bool full = false) {
+	// The stale-catalog refresh (user decision 2026-12-03): `catalogBase` ("" = off) is the loopback "shop", `cacheDir` the SD cache the net job updates, `mapTo` the
+	// URL every refreshed archive URL is mapped to (the refreshed catalog always names the shop's own host).
+	std::shared_ptr<FreshBox> fresh = std::make_shared<FreshBox>();
+	std::string mapTo;
+	explicit Rig(bool relaxed = true, bool startWorker = true, uint32_t retryDelayMs = 20, bool full = false, const std::string& catalogBase = {},
+	             const std::string& cacheDir = {}) {
 		root = tmp.path;
 		net::setNetState(net::NetState::Unknown, now());
 		if (startWorker) CHECK(worker.start());
@@ -155,6 +173,11 @@ struct Rig {
 			ic.preflight.urlAllowed = [](const std::string& u) { return u.rfind("http://127.0.0.1:", 0) == 0; };
 		}
 		ic.verifyOnly = !full;
+		if (g_useRemoveHook) ic.fileOps.remove = &hookRemove;
+		ic.catalogBaseUrl = catalogBase;
+		ic.catalogCacheDir = cacheDir;
+		ic.fresh = fresh;
+		ic.freshUrlMap = [this](const std::string& u) { return mapTo.empty() ? u : mapTo; };
 		if (full) {
 			ic.zipWriteFn = &hookWrite;
 			ic.fileOps.rename = &hookRename;
@@ -284,6 +307,253 @@ static void testBadMd5AndSizes() {
 	o = rig.run(rig.spec(srv.url("/len/100000"), body));
 	CHECK(o.state == JobState::Done);
 	CHECK(rig.verified.size() == 1);
+}
+
+// ---- the stale catalog (user decision 2026-12-03): a mismatch asks the shop's current catalog before it says "damaged" -------------------------
+
+// One app of /api/v4/contents, in the shape the real API has (what oscapi::parseContents reads). The archive URL is the shop's own host: the job
+// maps it to the loopback server (Config::freshUrlMap).
+static std::string contentsJson(const std::string& slug, const std::string& md5, uint64_t size, uint64_t uncompressed = 200000, const char* version = "2.0") {
+	return std::string("[{\"slug\":\"") + slug + "\",\"name\":\"Test app\",\"author\":\"a\",\"authors\":[],\"category\":\"utilities\",\"contributors\":[],"
+	       "\"description\":{\"short\":\"s\",\"long\":\"l\"},\"downloads\":1,\"assets\":{\"meta\":{\"url\":\"https://hbb1.oscwii.org/unzipped_apps/" + slug +
+	       "/apps/" + slug + "/meta.xml\"},\"icon\":{\"url\":\"https://hbb1.oscwii.org/api/contents/" + slug + "/icon.png\",\"size\":10},\"archive\":{\"url\":\"https://hbb1.oscwii.org/api/contents/" +
+	       slug + "/" + slug + ".zip\",\"hash\":\"" + md5 + "\",\"size\":" + std::to_string(size) + "},\"binary\":{\"url\":\"https://hbb1.oscwii.org/unzipped_apps/" + slug +
+	       "/apps/" + slug + "/boot.dol\",\"hash\":\"d41f21924dd7a7d359721bbc53a782b0\",\"size\":100}},\"flags\":[],\"package_type\":\"dol\",\"peripherals\":[],\"release_date\":1644364800,"
+	       "\"subdirectories\":[\"/apps/" + slug + "\"],\"supported_platforms\":[\"wii\"],\"uncompressed_size\":" + std::to_string(uncompressed) + ",\"version\":\"" + version + "\"}]";
+}
+
+static std::string flipDigit(std::string h) {
+	h[0] = h[0] == '0' ? '1' : '0';
+	return h;
+}
+
+static void testStaleCatalog() {
+	const std::string body = patternBody(100000);
+	const std::string good = md5OfBody(body);
+	{ // the catalog changed: the job downloads again with the shop's current hash and ends Done; the new facts reach App
+		LoopbackServer srv, cat;
+		cat.addRoute("/api/v4/contents", contentsJson("testapp", good, 100000));
+		Rig rig(true, true, 20, false, cat.url("/api/v4"));
+		rig.mapTo = srv.url("/len/100000");
+		JobSpec s = rig.spec(srv.url("/len/100000"), body);
+		s.md5 = flipDigit(good); // the catalog this job was queued from was out of date
+		s.version = "1.0";       // ... and so was its version (the shop says 2.0 now)
+		const Outcome o = rig.run(s);
+		CHECK(o.found && o.state == JobState::Done && o.error.empty() && !o.cardMaybeChanged);
+		// M1 (round 2): the job's own result carries the refreshed version, so JobView (and the toasts, the index) name what is on the card.
+		CHECK(rig.jobs.snapshot().history.size() == 1 && rig.jobs.snapshot().history[0].version == "2.0" && rig.jobs.snapshot().history[0].archiveSize == 100000);
+		CHECK(srv.requests().size() == 2 && cat.requests().size() == 1); // downloaded twice, the catalog asked once
+		CHECK(rig.verified.size() == 1 && rig.verifiedSizes[0] == 100000); // only the second download was verified
+		CHECK(!rig.anyStaging() && !rig.journal());
+		const std::vector<FreshApp> f = rig.fresh->take();
+		CHECK(f.size() == 1 && f[0].slug == "testapp" && f[0].archiveMd5 == good && f[0].archiveSize == 100000 && f[0].version == "2.0" &&
+		      f[0].archiveUrl == srv.url("/len/100000") && f[0].uncompressedSize == 200000);
+		CHECK(rig.fresh->take().empty());
+		const std::string req = cat.requests()[0];
+		CHECK(req.find("GET /api/v4/contents ") != std::string::npos && req.find("User-Agent: OpenShop/") != std::string::npos);
+	}
+	{ // the file on the server is another size than the catalog said (TooLarge at the headers): the same road
+		LoopbackServer srv, cat;
+		cat.addRoute("/api/v4/contents", contentsJson("testapp", good, 100000));
+		Rig rig(true, true, 20, false, cat.url("/api/v4"));
+		rig.mapTo = srv.url("/len/100000");
+		JobSpec s = rig.spec(srv.url("/len/100000"), body, 100001);
+		s.version = "2.0"; // the same version: stays, and the corrected size shows
+		const Outcome o = rig.run(s);
+		CHECK(o.state == JobState::Done && srv.requests().size() == 2 && cat.requests().size() == 1 && rig.fresh->take().size() == 1);
+		CHECK(rig.jobs.snapshot().history[0].version == "2.0" && rig.jobs.snapshot().history[0].archiveSize == 100000);
+	}
+	{ // unchanged (the shop says what the job already had): "damaged", as before; nothing for App; no second download
+		LoopbackServer srv, cat;
+		const std::string wrong = flipDigit(good);
+		cat.addRoute("/api/v4/contents", contentsJson("testapp", wrong, 100000));
+		Rig rig(true, true, 20, false, cat.url("/api/v4"));
+		rig.mapTo = srv.url("/len/100000");
+		JobSpec s = rig.spec(srv.url("/len/100000"), body);
+		s.md5 = wrong;
+		const Outcome o = rig.run(s);
+		CHECK(o.state == JobState::Failed && o.error == kDamaged && !o.cardMaybeChanged);
+		CHECK(srv.requests().size() == 1 && cat.requests().size() == 1 && rig.fresh->take().empty() && rig.verified.empty());
+		CHECK(!rig.anyStaging() && !rig.journal());
+		CHECK(rig.jobs.snapshot().history[0].summary == "download damaged");
+		CHECK(rig.jobs.snapshot().history[0].version.empty()); // a failed job keeps what it was queued with
+	}
+	{ // the refreshed URL is not on the allowlist (the job checks it again, here): "damaged", and no download from it
+		LoopbackServer srv, cat;
+		cat.addRoute("/api/v4/contents", contentsJson("testapp", good, 100000));
+		Rig rig(true, true, 20, false, cat.url("/api/v4"));
+		rig.mapTo = "http://evil.example/api/contents/testapp/x.zip"; // what the (test) map makes of it; the rig's allowlist accepts only loopback
+		JobSpec s = rig.spec(srv.url("/len/100000"), body);
+		s.md5 = flipDigit(good);
+		const Outcome o = rig.run(s);
+		CHECK(o.state == JobState::Failed && o.error == kDamaged && srv.requests().size() == 1 && cat.requests().size() == 1 && rig.fresh->take().empty());
+	}
+	{ // the second download does not match either: "damaged", exactly one refresh and one retry, no loop, nothing handed on
+		LoopbackServer srv, cat;
+		const std::string alsoWrong = std::string(32, 'a');
+		cat.addRoute("/api/v4/contents", contentsJson("testapp", alsoWrong, 100000));
+		Rig rig(true, true, 20, false, cat.url("/api/v4"));
+		rig.mapTo = srv.url("/len/100000");
+		JobSpec s = rig.spec(srv.url("/len/100000"), body);
+		s.md5 = flipDigit(good);
+		const Outcome o = rig.run(s);
+		CHECK(o.state == JobState::Failed && o.error == kDamaged);
+		CHECK(srv.requests().size() == 2 && cat.requests().size() == 1 && rig.fresh->take().empty() && rig.verified.empty());
+		CHECK(!rig.anyStaging() && !rig.journal());
+	}
+	{ // the catalog cannot be fetched (503) or has no entry for the app: "damaged"
+		LoopbackServer srv, cat;
+		cat.addRoute("/api/v4/contents", "busy", 503);
+		Rig rig(true, true, 20, false, cat.url("/api/v4"));
+		rig.mapTo = srv.url("/len/100000");
+		JobSpec s = rig.spec(srv.url("/len/100000"), body);
+		s.md5 = flipDigit(good);
+		CHECK(rig.run(s).error == kDamaged && srv.requests().size() == 1 && cat.requests().size() == 1);
+		LoopbackServer cat2;
+		cat2.addRoute("/api/v4/contents", contentsJson("someotherapp", good, 100000));
+		Rig rig2(true, true, 20, false, cat2.url("/api/v4"));
+		rig2.mapTo = srv.url("/len/100000");
+		CHECK(rig2.run(s).error == kDamaged && rig2.fresh->take().empty());
+		LoopbackServer cat3;
+		cat3.addRoute("/api/v4/contents", "<html>not json</html>");
+		Rig rig3(true, true, 20, false, cat3.url("/api/v4"));
+		CHECK(rig3.run(s).error == kDamaged);
+	}
+	{ // no catalog address (a build or test that does not refresh), the dev badmd5 flag, and an unreachable shop: "damaged" with no refresh or no wait
+		LoopbackServer srv, cat;
+		cat.addRoute("/api/v4/contents", contentsJson("testapp", good, 100000));
+		Rig plain(true, true, 20, false); // no catalogBaseUrl
+		JobSpec s = plain.spec(srv.url("/len/100000"), body);
+		s.md5 = flipDigit(good);
+		CHECK(plain.run(s).error == kDamaged && cat.requests().empty());
+		Rig rig(true, true, 20, false, cat.url("/api/v4"));
+		rig.mapTo = srv.url("/len/100000");
+		s.noRefresh = true; // OPENSHOP_TEST_BAD_MD5: the hash was spoiled on purpose and must stay "damaged"
+		CHECK(rig.run(s).error == kDamaged && cat.requests().empty() && rig.fresh->take().empty());
+		const JobSpec flipped = makeInstallSpec(AppEntry{}, "root", "sd", true);
+		CHECK(flipped.noRefresh && !makeInstallSpec(AppEntry{}, "root", "sd", false).noRefresh);
+		Rig down(true, true, 20, false, "http://127.0.0.1:1/api/v4"); // nothing listens there
+		s.noRefresh = false;
+		CHECK(down.run(s).error == kDamaged);
+	}
+	{ // the new facts do not fit the device (the new archive is much larger): the real reason, not "damaged"
+		LoopbackServer srv, cat;
+		cat.addRoute("/api/v4/contents", contentsJson("testapp", good, 100000, 900ull << 20));
+		Rig rig(true, true, 20, false, cat.url("/api/v4"));
+		rig.mapTo = srv.url("/len/100000");
+		rig.freeSeq = {1ull << 40, 8ull << 20}; // the job's own start check passes, the refreshed facts need far more than is left
+		JobSpec s = rig.spec(srv.url("/len/100000"), body);
+		s.md5 = flipDigit(good);
+		const Outcome o = rig.run(s);
+		CHECK(o.state == JobState::Failed && o.error.find("Not enough space") == 0 && srv.requests().size() == 1 && rig.fresh->take().empty());
+	}
+	{ // a cancel while the shop is being asked ends the job as Cancelled
+		LoopbackServer srv, cat;
+		cat.addStallRoute("/api/v4/contents");
+		Rig rig(true, true, 20, false, cat.url("/api/v4"));
+		rig.mapTo = srv.url("/len/100000");
+		JobSpec s = rig.spec(srv.url("/len/100000"), body);
+		s.md5 = flipDigit(good);
+		const JobId id = rig.jobs.add(JobKind::Install, s);
+		CHECK(id != 0);
+		CHECK(pump(rig.jobs, [&] { return !cat.requests().empty(); }));
+		CHECK(rig.jobs.cancel(id));
+		CHECK(pump(rig.jobs, [&] { return rig.jobs.queue().activeCount() == 0; }));
+		CHECK(rig.jobs.snapshot().history.empty() && !rig.anyStaging() && !rig.journal());
+	}
+	{ // the SD cache learns it too: contents replaced, fetch time and app version kept; an unchanged answer leaves it alone
+		LoopbackServer srv, cat;
+		Temp cacheTmp;
+		const std::string oldJson = contentsJson("testapp", flipDigit(good), 100000, 200000, "1.0");
+		const std::string newJson = contentsJson("testapp", good, 100000);
+		cat.addRoute("/api/v4/contents", newJson);
+		const std::string base = cat.url("/api/v4");
+		const std::string dir = cacheTmp.path + "/cache";
+		{
+			catcache::Cache c(dir);
+			catcache::Bodies b;
+			b.information = "[]";
+			b.contents = oldJson;
+			CHECK(c.write(b, base, "1.2.3", 1700000000));
+		}
+		Rig rig(true, true, 20, false, base, dir);
+		rig.mapTo = srv.url("/len/100000");
+		JobSpec s = rig.spec(srv.url("/len/100000"), body);
+		s.md5 = flipDigit(good);
+		CHECK(rig.run(s).state == JobState::Done);
+		// The cache is written by a net-worker job after the verify (round 2, L3): wait for generation 2.
+		const uint32_t t0 = now();
+		for (;;) {
+			catcache::Cache cw(dir);
+			catcache::Meta mw;
+			if ((cw.readMeta(mw) == catcache::Cache::Status::Ok && mw.generation == 2) || now() - t0 > 10000) break;
+			SDL_Delay(5);
+		}
+		catcache::Cache c(dir);
+		catcache::Meta m;
+		catcache::Bodies b;
+		CHECK(c.readMeta(m) == catcache::Cache::Status::Ok && m.fetchedAt == 1700000000 && m.appVersion == "1.2.3" && m.baseUrl == base && m.generation == 2);
+		CHECK(c.readBodies(m, b) == catcache::Cache::Status::Ok && b.contents && *b.contents == newJson && b.information && *b.information == "[]");
+		// a job whose download matches never asks the shop, so the cache is not touched either
+		const size_t asked = cat.requests().size();
+		CHECK(rig.run(rig.spec(srv.url("/len/100000"), body)).state == JobState::Done && cat.requests().size() == asked);
+		catcache::Cache c3(dir);
+		catcache::Meta m3;
+		CHECK(c3.readMeta(m3) == catcache::Cache::Status::Ok && m3.generation == 2);
+	}
+	{ // round 2, L3: a second mismatch (the shop's new facts did not hold up) leaves the SD cache alone
+		LoopbackServer srv, cat;
+		Temp cacheTmp;
+		const std::string oldJson = contentsJson("testapp", flipDigit(good), 100000, 200000, "1.0");
+		cat.addRoute("/api/v4/contents", contentsJson("testapp", std::string(32, 'a'), 100000));
+		const std::string base = cat.url("/api/v4");
+		const std::string dir = cacheTmp.path + "/cache";
+		{
+			catcache::Cache c(dir);
+			catcache::Bodies b;
+			b.information = "[]";
+			b.contents = oldJson;
+			CHECK(c.write(b, base, "1.2.3", 1700000000));
+		}
+		Rig rig(true, true, 20, false, base, dir);
+		rig.mapTo = srv.url("/len/100000");
+		JobSpec s = rig.spec(srv.url("/len/100000"), body);
+		s.md5 = flipDigit(good);
+		CHECK(rig.run(s).error == kDamaged && cat.requests().size() == 1);
+		SDL_Delay(200); // a (wrongly) posted cache write would have run by now
+		catcache::Cache c(dir);
+		catcache::Meta m;
+		catcache::Bodies b;
+		CHECK(c.readMeta(m) == catcache::Cache::Status::Ok && m.generation == 1);
+		CHECK(c.readBodies(m, b) == catcache::Cache::Status::Ok && b.contents && *b.contents == oldJson);
+	}
+	{ // round 2, L5: the damaged first-round file cannot be deleted (twice): no second download, WriteFailed; deleted on the second try: goes on
+		LoopbackServer srv, cat;
+		cat.addRoute("/api/v4/contents", contentsJson("testapp", good, 100000));
+		g_useRemoveHook = true;
+		{
+			Rig rig(true, true, 20, false, cat.url("/api/v4"));
+			rig.mapTo = srv.url("/len/100000");
+			JobSpec s = rig.spec(srv.url("/len/100000"), body);
+			s.md5 = flipDigit(good);
+			g_zipRemoveFailures = 1000;
+			const Outcome o = rig.run(s);
+			g_zipRemoveFailures = 0;
+			CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::WriteFailed, Device::Sd));
+			CHECK(srv.requests().size() == 1 && cat.requests().size() == 1 && rig.fresh->take().empty() && rig.verified.empty());
+		}
+		{
+			Rig rig(true, true, 20, false, cat.url("/api/v4"));
+			rig.mapTo = srv.url("/len/100000");
+			JobSpec s = rig.spec(srv.url("/len/100000"), body);
+			s.md5 = flipDigit(good);
+			g_zipRemoveFailures = 1; // only the first delete fails; the retry before round two works
+			const Outcome o = rig.run(s);
+			g_zipRemoveFailures = 0;
+			CHECK(o.state == JobState::Done && srv.requests().size() == 3 && rig.fresh->take().size() == 1 && rig.verified.size() == 1);
+		}
+		g_useRemoveHook = false;
+	}
 }
 
 static void testRedirectNeverFollowed() {
@@ -1264,6 +1534,7 @@ int main() {
 	testSpecAndState();
 	testSuccess();
 	testBadMd5AndSizes();
+	testStaleCatalog();
 	testRedirectNeverFollowed();
 	testRetryRules();
 	testPreflightAtStart();

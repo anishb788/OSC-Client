@@ -11,6 +11,7 @@
 // WORDING RULES (the same as Messages.h): nothing here calls anything "secure", "verified", "safe" or a "tamper" check. Archives come
 // over plain http; the checksum only catches a damaged or cut-off download, and the UI's word for the step is "Checking".
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -137,5 +138,107 @@ SnapshotPick pickFromSnapshot(const JobSnapshot& snap, const std::string& slug);
 
 // "SD card" / "USB drive"; "SD card or USB drive" when there is no device.
 std::string cardLabel(Device d);
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Increment 13a: the top-bar Downloads capsule, from one snapshot (plain values, host-tested).
+//   * `count` = running + queued USER jobs (JobSnapshot::active); the strip and the accent border show only while count > 0.
+//   * `fraction` = the running job's own measure (jobFraction); < 0 = no measure (the strip sweeps), 0 while nothing runs yet.
+//   * `failure` = a user job has Failed since the Downloads screen last showed the failures (`seenFailedUpTo` = the highest Failed id
+//     it showed). Its badge is the warn colour: the count when jobs are in line, a "!" when nothing is.
+// The badge is a glossy rounded square or capsule (Widgets), never a circle.
+struct CapsuleState {
+	bool active = false;
+	float fraction = -1;
+	int count = 0;
+	bool failure = false;
+	std::string badge; // "" = no badge; "3", "99+" or "!"
+};
+// done / total of one running job as the strip and the bars draw it: -1 = no measure (checking, committing, a short Delete), 0 = not started
+// or waiting for the user's OK.
+float jobFraction(const JobView& v);
+CapsuleState capsuleState(const JobSnapshot& snap, JobId seenFailedUpTo);
+// The highest id of a Failed user job in the history (0 = none): what App remembers when Downloads is shown.
+JobId newestFailedId(const JobSnapshot& snap);
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Increment 13: the Downloads screen's rows. DownloadsScreen holds only job ids and the paging; every frame it asks buildDownloadRows() for
+// the rows of the current snapshot and draws them (so a Refresh, a finished job or a removed one changes nothing it has to remember).
+enum class DlSection { Now, UpNext, Finished };
+enum class DlAction { None, Cancel, Remove, Retry };
+enum class DlResult { None, Installed, Updated, Deleted, Failed };
+
+struct DlRow {
+	JobId id = 0;
+	DlSection section = DlSection::Now;
+	JobKind kind = JobKind::Install;
+	std::string slug, name;   // name is display-safe (shownName)
+	std::string status;       // second line, in `tone`
+	std::string tail;         // Finished/Done: muted text after `status` on the same line
+	enum class Tone { Muted, Ok, Warn } tone = Tone::Muted;
+	float fraction = -1;      // Now: the bar (< 0 = sweeping)
+	DlResult result = DlResult::None; // Finished
+	DlAction action = DlAction::None;
+	bool actionEnabled = true;
+	std::string actionWhy;    // a disabled Cancel: why, shown when it is pressed ("" = pressing it does nothing at all)
+	std::string note;         // Failed: "No longer in the catalog" / "Already in line" when Retry is disabled for that reason
+	// Failed (user decision 2026-12-03): `status` reads "Failed: <summary>" on one line; a click on the row opens a dialog with the full `reason`.
+	std::string summary;      // the one-line reason (Messages.h), never wraps
+	std::string reason;       // the full text
+	bool cardMaybeChanged = false;
+	std::string device;       // "sd" | "usb" | ""
+};
+struct DlContext {
+	std::function<bool(const std::string& slug)> inCatalog; // null = every slug resolves
+	JobId etaJob = 0;
+	double etaSeconds = -1;                                 // for the running job `etaJob`, from the screen's RateEstimator
+};
+// NOW (the running job, also one that is stopping), then UP NEXT (queued, in order), then FINISHED (the history, newest first). Internal jobs
+// are never listed.
+std::vector<DlRow> buildDownloadRows(const JobSnapshot& snap, const DlContext& ctx = {});
+// The label of an action pill: "Cancel", "Remove", "Retry"; "" for None.
+const char* dlActionLabel(DlAction a);
+// The dialog a click on a Failed row opens: title "<App> couldn't be installed|updated|deleted", the full reason (never cut: the dialog wraps it) and, when
+// the card was left alone (cardMaybeChanged false), "Nothing was changed on your SD card." as a second paragraph (not repeated for a Delete whose
+// reason already says "Nothing was deleted."). `canRetry` = the row's Retry is enabled: the dialog then also offers "Try again".
+struct FailureDialog {
+	std::string title, message;
+	bool canRetry = false;
+};
+FailureDialog failureDialog(const DlRow& row);
+// A job of the same app already in the line (retrying a Failed row would queue a second one). Install / Update retries look at Install and Update jobs
+// with that slug; a Delete retry at Delete jobs with that slug (or, with no slug, that folder).
+bool retryAlreadyInLine(const JobSnapshot& snap, JobKind kind, const std::string& slug, const std::string& deleteDir);
+// The newest Failed row among rows[first, last) (a drawn page): 0 when none. Downloads marks only these as seen (Increment 13 review L2).
+JobId newestFailedInRange(const std::vector<DlRow>& rows, size_t first, size_t last);
+// Cancel did not take (JobQueue::cancel returned false): what to tell the user. "" = nothing (the job is already finished or gone), otherwise the
+// sentence for the "Can't cancel right now" dialog: already stopping, already finished, or the commit-phase text (cancelRefusedText).
+std::string cancelRefusal(const JobQueue& q, JobId id, Device device);
+// Where the D-pad focus goes on the Downloads screen, decided from plain flags (host-tested; Increment 13 review H1). `onTop` = the screen's layer is
+// live (no dialog, no fade): while it is not, NOTHING changes, not even the memory of whether an action had focus.
+struct DlFocusIn {
+	bool onTop = true, pointerMode = false;
+	bool anyActions = false;    // the page has at least one action item
+	bool actionFocused = false; // one of the page's action items (or Clear finished) has focus now
+	bool hadActionFocus = false; // ... had it last frame
+	bool pendingFirst = false;  // Down moved to the next page: put focus on its first action
+	// Coming back from a dialog (Increment 13 review round 2, L1): the id (a row, a pill, Back) that had focus while the layer was last live is
+	// remembered, and put back when the layer is live again, if that item is still on the page. `focusedId` = the focused item's id this frame
+	// (0 = none); `rememberedId` = the memory; `rememberedExists` = that id is among this frame's items; `wasOnTop` = onTop on the previous frame.
+	uint64_t focusedId = 0, rememberedId = 0;
+	bool rememberedExists = false, wasOnTop = true;
+};
+struct DlFocusOut {
+	bool focusFirst = false;    // setFocus(first action, or Back when there is none)
+	bool pendingFirst = false;  // the new memory
+	bool hadActionFocus = false;
+	bool restoreRemembered = false; // setFocus(rememberedId): the dialog that was over the screen is gone and the item is still there
+	uint64_t rememberedId = 0;  // the new memory
+	bool wasOnTop = true;       // the new memory
+};
+DlFocusOut downloadsFocus(const DlFocusIn& in);
+// "1 downloading · 1 waiting", "2 waiting", "1 deleting", "Nothing downloading".
+std::string downloadsSubtitle(const JobSnapshot& snap);
+// Why a Cancel on a job that has entered its commit phase is refused (the dialog the disabled capsule opens).
+std::string cancelRefusedText(JobKind kind, Device device);
 
 } // namespace install

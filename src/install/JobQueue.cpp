@@ -111,7 +111,8 @@ void JobQueue::pushHistory(JobEntry e) {
 	while (history_.size() > kHistoryMax) history_.pop_back();
 }
 
-bool JobQueue::finish(JobId id, JobState outcome, const std::string& error, bool cardMaybeChanged, const std::string& dir) {
+bool JobQueue::finish(JobId id, JobState outcome, const std::string& error, bool cardMaybeChanged, const std::string& dir,
+                      const std::string& summary, const std::string& version, uint64_t archiveSize) {
 	auto it = std::find_if(line_.begin(), line_.end(), [id](const JobEntry& e) { return e.id == id; });
 	if (it == line_.end()) return false;
 	JobEntry e = std::move(*it);
@@ -120,8 +121,23 @@ bool JobQueue::finish(JobId id, JobState outcome, const std::string& error, bool
 	if (outcome != JobState::Done && outcome != JobState::Failed) outcome = JobState::Cancelled;
 	e.state = outcome;
 	e.error = outcome == JobState::Failed ? error : std::string();
+	e.summary = outcome == JobState::Failed ? summary : std::string();
 	e.cardMaybeChanged = outcome == JobState::Failed && cardMaybeChanged;
 	e.dir = outcome == JobState::Done ? dir : std::string();
+	if (outcome == JobState::Done) { // a stale-catalog refresh: what was installed is what the shop said at that moment (TaskOutcome::version)
+		if (!version.empty()) e.spec.version = version;
+		if (archiveSize != 0) e.spec.archiveSize = archiveSize;
+	}
+	if (outcome == JobState::Done && e.kind == JobKind::Delete) {
+		// A later Delete of the same app that succeeded makes the earlier failure's row stale.
+		history_.erase(std::remove_if(history_.begin(), history_.end(),
+		                              [&e](const JobEntry& h) {
+			                              if (h.kind != JobKind::Delete || h.state != JobState::Failed) return false;
+			                              if (!e.spec.slug.empty() || !h.spec.slug.empty()) return !e.spec.slug.empty() && h.spec.slug == e.spec.slug;
+			                              return !e.spec.deleteDir.empty() && h.spec.deleteDir == e.spec.deleteDir;
+		                              }),
+		               history_.end());
+	}
 	if (outcome != JobState::Cancelled && !isInternal(e.kind)) pushHistory(std::move(e));
 	return true;
 }

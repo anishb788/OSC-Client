@@ -43,6 +43,7 @@ enum class PreflightFail { None, Refused, UrlNotAllowed, NoAppsDevice, DiskUnrea
 struct PreflightResult {
 	PreflightFail fail = PreflightFail::None;
 	std::string message; // UI-ready; empty when ok
+	std::string summary; // the one-line version for Downloads' Failed row (Messages.h), empty when ok
 	uint64_t needed = 0, have = 0; // NoSpace: bytes
 	bool ok() const { return fail == PreflightFail::None; }
 };

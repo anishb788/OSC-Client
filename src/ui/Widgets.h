@@ -33,6 +33,7 @@ struct PillSpec {
 	float contentDy = 0;        // shifts the icon and label vertically
 	float radius = -1;          // corner radius; < 0 = a full capsule (keyboard keys use a rounded rectangle)
 	std::string_view badge = {}; // right-aligned orange badge ("2 updates"); drawn only when not empty
+	bool reportInert = false;    // a Disabled / Installed pill still reports the activation (the caller explains why nothing happens: Downloads' Cancel in commit)
 };
 
 bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& spec = {});
@@ -46,6 +47,17 @@ bool progressCapsule(Ui& ui, Id id, Rect r, std::string_view label, float fracti
 // warning mark on orange for a failure, an "i" for a notice), a bold title and a muted detail line. It registers NO ui.item and
 // pushes no layer, so it never takes focus and never blocks a click: call it after the screen, the dialog and the fade, before the cursor.
 void drawToast(Ui& ui, const toasts::Toast& t, float presence);
+// A glossy 52x38 icon capsule (topbar::kCapW x kCapH, the top bar's size) for a row's one action: Downloads' Cancel and Remove. `enabled` false draws it
+// greyed (still focusable; with `reportInert` the press is reported so the caller can say why).
+bool iconCapsule(Ui& ui, Id id, Rect r, Icon icon, bool enabled = true, bool reportInert = false);
+// The Downloads screen's section heading: 13 px bold, letter-spaced, #006E99. Draws `text` as given (callers pass capitals) at (x, y) and
+// returns its width.
+float sectionLabel(Ui& ui, float x, float y, std::string_view text);
+// A 10 px-style bar (the height of `r`): pale track with a border, the glossy accent fill for `fraction` (0..1); < 0 is a segment sweeping to and fro.
+// Draws only; no item.
+void progressBar(Ui& ui, Rect r, float fraction);
+// A glossy green rounded square with a white check (a finished job). Draws only; no item.
+void drawResultBadge(Ui& ui, Rect r);
 // Paging / scrolling arrow: a capsule filling `r` (radius = the shorter side / 2) with the chevron centred in it.
 // iconFontSize sizes the chevron (about 1.15x). Use rects of at least 36 px on the short side for a pointer target.
 bool arrowButton(Ui& ui, Id id, Rect r, Icon dir, int iconFontSize = 18);
@@ -64,16 +76,18 @@ float drawChip(Ui& ui, float x, float y, std::string_view label, Color c, std::o
 enum class TopBarAction { Downloads = 0, Refresh = 1, Settings = 2 };
 static_assert(topbar::kCount == 3, "TopBarAction, the icon and id tables in Widgets.cpp and the layout must agree");
 
-// Bubble at a capsule's top-right corner: a count ("2") or a mark ("!"). Drawn whenever it is set.
+// Badge at a capsule's top-right corner: a count ("2") or a mark ("!"). Drawn whenever it is set. A glossy rounded square / capsule (never a
+// circle): the accent blue, or the warning orange when `warn` (a failure the user has not seen yet, Increment 13a).
 struct Badge {
 	std::string text;
-	Color colour = theme::accent;
+	bool warn = false;
 };
 
 struct TopBarButton {
 	bool visible = false;               // hidden buttons collapse: the visible ones stay right-aligned
 	bool active = false;                // accent outline (e.g. while a download runs)
-	std::optional<float> progress;      // 0..1 strip along the bottom of the capsule
+	std::optional<float> progress;      // 0..1 strip along the bottom of the capsule (4 px)
+	bool progressSweeps = false;        // with `progress`: no measure (checking, committing), a segment sweeps along the strip instead of a fill
 	std::optional<Badge> badge;
 };
 

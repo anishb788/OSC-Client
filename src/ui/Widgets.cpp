@@ -35,8 +35,8 @@ const theme::Gloss& glossFor(Pill style) {
 // glossy look lives in one place: Gfx::glossyRoundRect with a preset from Theme.h.
 bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& spec) {
 	const bool inert = spec.style == Pill::Disabled || spec.style == Pill::Installed;
-	if (inert) ui.silenceNextActivation(); // no click sound for something that does nothing
-	bool clicked = ui.item(id, r) && !inert;
+	if (inert && !spec.reportInert) ui.silenceNextActivation(); // no click sound for something that does nothing
+	bool clicked = ui.item(id, r) && (!inert || spec.reportInert);
 	float hov = ui.hover(id);
 	Rect g = r.inset(-2.0f * hov);
 	float rad = spec.radius >= 0 ? std::min(spec.radius, std::min(g.w, g.h) / 2) : std::min(g.w, g.h) / 2;
@@ -159,6 +159,47 @@ void drawToast(Ui& ui, const toasts::Toast& t, float presence) {
 	}
 }
 
+bool iconCapsule(Ui& ui, Id id, Rect r, Icon icon, bool enabled, bool reportInert) {
+	return pillButton(ui, id, r, {},
+	                  {.style = enabled ? Pill::Normal : Pill::Disabled, .icon = icon, .fontSize = 16,
+	                   .iconColor = enabled ? theme::accentDark : theme::muted, .reportInert = reportInert});
+}
+
+float sectionLabel(Ui& ui, float x, float y, std::string_view text) {
+	constexpr int kSize = 13;
+	constexpr float kSpacing = 1.6f;
+	constexpr Color kColour{0, 110, 153}; // #006E99
+	float cx = x;
+	for (size_t i = 0; i < text.size();) { // one UTF-8 character at a time (the labels are ASCII capitals)
+		size_t n = 1;
+		while (i + n < text.size() && ((uint8_t)text[i + n] & 0xC0) == 0x80) n++;
+		const std::string_view ch = text.substr(i, n);
+		cx += ui.t.draw(Font::Bold, kSize, ch, cx, y, kColour) + (ch == " " ? kSpacing + 2 : kSpacing);
+		i += n;
+	}
+	return cx - x - kSpacing;
+}
+
+void progressBar(Ui& ui, Rect r, float fraction) {
+	const float rad = r.h / 2;
+	ui.g.roundRectBorder(r, rad, 1.0f, Color{185, 199, 210}, Color{227, 237, 243}); // the same track as the progress capsule
+	const Rect in = r.inset(1.5f);
+	if (in.w <= 0 || in.h <= 0) return;
+	if (fraction >= 0) {
+		const float f = std::clamp(fraction, 0.0f, 1.0f);
+		if (f > 0.0f) ui.g.glossyRoundRect({in.x, in.y, std::min(in.w, std::max(in.h, in.w * f)), in.h}, in.h / 2, theme::glossProgress, 0.0f);
+	} else {
+		const float segW = in.w * 0.30f;
+		const float t = 0.5f + 0.5f * std::sin((float)ui.time * 2.6f);
+		ui.g.glossyRoundRect({in.x + (in.w - segW) * t, in.y, segW, in.h}, in.h / 2, theme::glossProgress, 0.0f);
+	}
+}
+
+void drawResultBadge(Ui& ui, Rect r) {
+	ui.g.glossyRoundRect(r, std::min(r.w, r.h) * 0.3f, theme::glossInstalled, 0.0f); // a rounded square, not a circle
+	ui.g.icon(Icon::Check, r.inset(std::min(r.w, r.h) * 0.2f), theme::white);
+}
+
 bool arrowButton(Ui& ui, Id id, Rect r, Icon dir, int iconFontSize) {
 	// A capsule like every other button (same hover growth, focus ring and, from Increment 4e, gloss).
 	return pillButton(ui, id, r, {}, {.icon = dir, .fontSize = iconFontSize, .iconColor = theme::accentDark});
@@ -246,20 +287,31 @@ bool topBarCapsule(Ui& ui, Id id, const topbar::Box& box, Icon icon, const TopBa
 	                           .contentDy = st.progress ? -3.0f : 0.0f});
 
 	if (st.progress) {
-		// 3 px strip 8 px above the bottom edge, between the icon (4.8 px clear above) and the capsule's lower edge.
-		Rect track{r.x + 10, r.bottom() - 8 - 3, r.w - 20, 3};
-		float p = std::clamp(*st.progress, 0.0f, 1.0f);
-		ui.g.fillRoundRect(track, 1.5f, Color{215, 225, 233});
-		if (p > 0.01f) ui.g.fillRoundRect({track.x, track.y, std::max(3.0f, track.w * p), track.h}, 1.5f, theme::accent);
+		// 4 px strip 8 px above the bottom edge, between the icon (4.8 px clear above) and the capsule's lower edge.
+		Rect track{r.x + 10, r.bottom() - 8 - 4, r.w - 20, 4};
+		ui.g.fillRoundRect(track, 2, Color{215, 225, 233});
+		if (st.progressSweeps) {
+			const float segW = track.w * 0.36f;
+			const float t = 0.5f + 0.5f * std::sin((float)ui.time * 2.6f);
+			ui.g.fillRoundRect({track.x + (track.w - segW) * t, track.y, segW, track.h}, 2, theme::accent);
+		} else {
+			float p = std::clamp(*st.progress, 0.0f, 1.0f);
+			if (p > 0.01f) ui.g.fillRoundRect({track.x, track.y, std::max(4.0f, track.w * p), track.h}, 2, theme::accent);
+		}
 	}
 	return clicked;
 }
 
 void topBarBadge(Ui& ui, const topbar::Box& box, const Badge& badge) {
 	if (badge.text.empty()) return;
-	float w = std::max(20.0f, (float)ui.t.width(Font::Bold, 12, badge.text) + 12);
-	Rect b{box.x + box.w + 6 - w, box.y - 6, w, 20};
-	ui.g.roundRectBorder(b, 10, 2, theme::white, badge.colour);
+	// A glossy rounded square (one character) or capsule (more), never a circle: at least 24 px wide for 20 px tall, with a white rim that
+	// keeps it apart from the capsule under it.
+	const float w = std::max(24.0f, (float)ui.t.width(Font::Bold, 12, badge.text) + 14);
+	Rect b{box.x + box.w + 6 - w, box.y - 5, w, 20};
+	ui.g.fillRoundRect(b.inset(-2), 9, theme::white);
+	const theme::Gloss& gloss = badge.warn ? theme::glossWarning : theme::glossPrimary;
+	ui.g.glossyRoundRect(b, 7, gloss, 0.0f);
+	if (gloss.textShadow.a) ui.t.drawIn(Font::Bold, 12, badge.text, b.offset(0, 1), gloss.textShadow, Align::Center);
 	ui.t.drawIn(Font::Bold, 12, badge.text, b, theme::white, Align::Center);
 }
 } // namespace

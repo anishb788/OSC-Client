@@ -89,6 +89,7 @@ void DevOptions::parseFile(const std::string& text, DevOptions& o) {
 		else if (key == "devjobs") o.devJobs = std::clamp(parseNonNegative(val), 0, kMaxDevJobs);
 		else if (key == "devjobms") o.devJobMs = parseNonNegative(val);
 		else if (key == "devjobfail") o.devJobFail = truthy(val);
+		else if (key == "devjobfailfirst") o.devJobFailFirst = truthy(val);
 		else if (key == "devjobcommit") o.devJobCommit = truthy(val);
 		else if (key == "devjobslug") o.devJobSlug = val;
 		else if (key == "devjobfailkind") o.devJobFailKind = val;
@@ -96,6 +97,7 @@ void DevOptions::parseFile(const std::string& text, DevOptions& o) {
 		else if (key == "install") o.installSlug = val;
 		else if (key == "badmd5") o.testBadMd5 = truthy(val);
 		else if (key == "undeclared") o.undeclared = val;
+		else if (key == "stalemd5") o.staleMd5 = val;
 		else if (key == "delete") o.deleteSlug = val;
 		else if (key == "deletestepms") o.deleteStepMs = std::clamp(parseNonNegative(val), 0, 60000);
 		else if (key == "deleteabort") o.deleteAbortAfter = std::clamp(parseNonNegative(val), 0, 100000);
@@ -133,6 +135,7 @@ DevOptions DevOptions::load(const std::string& dataDir) {
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBS"); v && *v) o.devJobs = std::clamp(parseNonNegative(v), 0, kMaxDevJobs);
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBMS"); v && *v) o.devJobMs = parseNonNegative(v);
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBFAIL"); v && *v) o.devJobFail = truthy(v);
+	if (const char* v = std::getenv("OPENSHOP_DEVJOBFAILFIRST"); v && *v) o.devJobFailFirst = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBCOMMIT"); v && *v) o.devJobCommit = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBSLUG"); v && *v) o.devJobSlug = trim(v);
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBFAILKIND"); v && *v) o.devJobFailKind = trim(v);
@@ -140,6 +143,7 @@ DevOptions DevOptions::load(const std::string& dataDir) {
 	if (const char* v = std::getenv("OPENSHOP_DEV_INSTALL"); v && *v) o.installSlug = trim(v);
 	if (const char* v = std::getenv("OPENSHOP_TEST_BAD_MD5"); v && *v) o.testBadMd5 = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_UNDECLARED"); v && *v) o.undeclared = trim(v);
+	if (const char* v = std::getenv("OPENSHOP_STALEMD5"); v && *v) o.staleMd5 = trim(v);
 	if (const char* v = std::getenv("OPENSHOP_DEV_DELETE"); v && *v) o.deleteSlug = trim(v);
 	if (const char* v = std::getenv("OPENSHOP_DELETE_STEP_MS"); v && *v) o.deleteStepMs = std::clamp(parseNonNegative(v), 0, 60000);
 	if (const char* v = std::getenv("OPENSHOP_DELETE_ABORT"); v && *v) o.deleteAbortAfter = std::clamp(parseNonNegative(v), 0, 100000);
@@ -163,13 +167,13 @@ std::string DevOptions::describe() const {
 	       (claimProbe ? std::string(" claimprobe=1") : std::string()) +
 	       (appsDevice.empty() ? std::string() : " appsdevice=" + appsDevice) + (appsDeviceSwap ? std::string(" appsdeviceswap=1") : std::string()) +
 	       (devJobs > 0 ? " devjobs=" + std::to_string(devJobs) + (devJobMs >= 0 ? " devjobms=" + std::to_string(devJobMs) : std::string()) +
-	                          (devJobFail ? " devjobfail=1" : "") + (devJobCommit ? " devjobcommit=1" : "") +
+	                          (devJobFail ? " devjobfail=1" : "") + (devJobFailFirst ? " devjobfailfirst=1" : "") + (devJobCommit ? " devjobcommit=1" : "") +
 	                          (devJobSlug.empty() ? "" : " devjobslug=" + devJobSlug) +
 	                          (devJobFailKind.empty() ? "" : " devjobfailkind=" + devJobFailKind)
 	                    : std::string()) +
 	       (devToast.empty() ? std::string() : " devtoast=" + devToast) +
 	       (installSlug.empty() ? std::string() : " install=" + installSlug) + (testBadMd5 ? " badmd5=1" : "") +
-	       (undeclared.empty() ? std::string() : " undeclared=" + undeclared) + (deleteSlug.empty() ? std::string() : " delete=" + deleteSlug) +
+	       (undeclared.empty() ? std::string() : " undeclared=" + undeclared) + (staleMd5.empty() ? std::string() : " stalemd5=" + staleMd5) + (deleteSlug.empty() ? std::string() : " delete=" + deleteSlug) +
 	       (deleteStepMs > 0 ? " deletestepms=" + std::to_string(deleteStepMs) : std::string()) +
 	       (deleteAbortAfter > 0 ? " deleteabort=" + std::to_string(deleteAbortAfter) : std::string()) +
 	       (nettest.empty() && nettestBg.empty() ? std::string() : " nettest=" + nettest + " nettestbg=" + nettestBg + " nettestquit=" + (nettestQuit ? "1" : "0"));
@@ -203,12 +207,14 @@ std::string DevOptions::active() const {
 	if (devJobs > 0) add("devjobs=" + std::to_string(devJobs));
 	if (devJobs > 0 && devJobMs >= 0) add("devjobms=" + std::to_string(devJobMs));
 	if (devJobs > 0 && devJobFail) add("devjobfail=1");
+	if (devJobs > 0 && devJobFailFirst) add("devjobfailfirst=1");
 	if (devJobs > 0 && devJobCommit) add("devjobcommit=1");
 	if (devJobs > 0 && !devJobSlug.empty()) add("devjobslug=" + devJobSlug);
 	if (!installSlug.empty()) add("install=" + installSlug);
 	if (devJobs > 0 && !devJobFailKind.empty()) add("devjobfailkind=" + devJobFailKind);
 	if (!devToast.empty()) add("devtoast=" + devToast);
 	if (!undeclared.empty()) add("undeclared=" + undeclared);
+	if (!staleMd5.empty()) add("stalemd5=" + staleMd5);
 	if (!deleteSlug.empty()) add("delete=" + deleteSlug);
 	if (deleteStepMs > 0) add("deletestepms=" + std::to_string(deleteStepMs));
 	if (deleteAbortAfter > 0) add("deleteabort=" + std::to_string(deleteAbortAfter));

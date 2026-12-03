@@ -2,6 +2,7 @@
 #include "core/DebugLog.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <ctime>
 #include <set>
@@ -16,6 +17,8 @@
 #include "core/Version.h"
 #include "gfx/Theme.h"
 #include "install/ConfirmFlow.h"
+#include "install/DeleteRunner.h"
+#include "install/Messages.h"
 #include "install/Recovery.h"
 #include "install/Rules.h"
 #include "net/HttpWii.h"
@@ -119,6 +122,19 @@ bool App::init(int argc, char** argv) {
 			jobs_.setRunner(install::JobKind::Install, installer_->runner(install::JobKind::Install)); // download, verify, extract, commit (Increments 8, 8a)
 			jobs_.setRunner(install::JobKind::Update, installer_->runner(install::JobKind::Update));
 			jobs_.setRunner(install::JobKind::Scan, install::makeScanRunner(scanBox_)); // the installed-apps scan (Increment 11)
+			{
+				install::DeleteRunnerConfig dc;
+				dc.removeRoots = jc.removeRoots;
+#if OPENSHOP_INSTALLER_TESTHOOKS
+				dc.stepDelayMs = (uint32_t)opts.deleteStepMs; // DEBUGTOOLS builds only (Increment 12)
+				dc.abortAfterStep = (uint32_t)opts.deleteAbortAfter;
+				dc.exitOnAbort = true;
+#else
+				if (opts.deleteStepMs || opts.deleteAbortAfter || !opts.deleteSlug.empty())
+					LOG("Dev options: delete=, deletestepms= and deleteabort= only work in the DEBUGTOOLS build (./dev builds it by itself); ignored");
+#endif
+				jobs_.setRunner(install::JobKind::Delete, install::makeDeleteRunner(std::move(dc))); // Delete (Increment 12)
+			}
 			for (size_t i = 0; i < mounted.size(); i++) {
 				const install::RecoveryOutcome o = recovered[i].outcome;
 				if (o == install::RecoveryOutcome::LeftAlone || o == install::RecoveryOutcome::Failed) {
@@ -456,6 +472,211 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 	return true;
 }
 
+// How long a job-question dialog ignores Confirm and pointer clicks after its first drawn frame (Dialog::armDelayMs); Delete's dialogs use it too.
+static constexpr uint32_t kConfirmArmMs = 250;
+// Delete's scope dialog (the destructive "Everything in the app's folder" is one stacked button away from the safe default) waits longer, and ignores pointer clicks until the
+// pointer has moved (Increment 12 review M1): a click or a held A from the first dialog can no longer land on it. Its buttons also have ids of their own (Dialog::idBase).
+static constexpr uint32_t kScopeArmMs = install::kScopeArmMs;
+static constexpr uint32_t kScopeIdBase = 100;
+
+// ---- Delete (Increment 12) ---------------------------------------------------------------------------------------------------------------------------
+
+namespace {
+void showNotice(App& app, std::string title, std::string message) {
+	Dialog n;
+	n.title = std::move(title);
+	n.message = std::move(message);
+	n.primaryIndex = 0;
+	app.showDialog(std::move(n));
+}
+} // namespace
+
+// Queues the Delete job from copied values, after the dialogs. The card is not touched here; the job re-reads everything.
+bool App::queueDeleteJob(const std::string& slug, const std::string& name, const std::string& dir, install::DeleteScope scope, bool whole,
+                         const std::vector<std::string>& everythingDirs, install::Device shown, std::string* why) {
+	auto refuse = [&](install::DeleteError e) {
+		const std::string msg = install::deleteErrorText(e, appsDevice());
+		LOG("delete: %s not queued: %s", slug.empty() ? dir.c_str() : slug.c_str(), msg.c_str());
+		if (why) *why = msg;
+		return false;
+	};
+	if (!jobs_.running() || !hasAppsDevice()) return refuse(install::DeleteError::Unavailable);
+	if (appsDevice() != shown) return refuse(install::DeleteError::RecordChanged); // "Show apps on" changed while a question was open
+	const install::InstalledApp* ia = slug.empty() ? index_.findByDir(dir) : index_.find(slug);
+	if (!ia) return refuse(install::DeleteError::NotInstalled);
+	install::JobSpec spec;
+	// The record is found by ITS slug: for an app OpenShop installed that is the manifest's (also for one that has left the catalog, whose `slug` is empty).
+	spec.slug = ia->hasManifest() ? ia->manifestSlug : slug;
+	spec.name = name.empty() ? (ia->name.empty() ? ia->dir : ia->name) : name;
+	spec.version = ia->version;
+	spec.targetRoot = appsRoot();
+	spec.device = install::deviceId(appsDevice());
+	spec.deleteScope = scope;
+	spec.deleteDir = ia->dir;
+	spec.deleteWhole = whole;
+	if (scope == install::DeleteScope::Everything) spec.deleteEverythingDirs = everythingDirs; // exactly the folders the dialog offered it for (review M3)
+	const install::JobId id = jobs_.add(install::JobKind::Delete, spec);
+	if (!id) return refuse(install::DeleteError::Unavailable);
+	LOG("delete: queued job %u for %s (%s, folder %s)", (unsigned)id, spec.slug.empty() ? ia->dir.c_str() : spec.slug.c_str(),
+	    whole ? "the whole folder, as confirmed" : scope == install::DeleteScope::Everything ? "everything in the app's folder" : "only what OpenShop installed",
+	    ia->dir.c_str());
+	return true;
+}
+
+install::DeleteDamage App::deleteDamage() const {
+	install::DeleteDamage d;
+	d.records = index_.unreadableRecords();
+	d.listing = index_.recordsListFailed();
+	d.tooMany = index_.recordsTruncated();
+	d.journal = index_.journalUnreadable();
+	return d;
+}
+
+bool App::requestDelete(const DeleteTarget& t, std::string* why) {
+	const std::string shownName = t.name.empty() ? t.dir : t.name;
+	auto refuse = [&](install::DeleteError e, bool dlg = true) {
+		const std::string msg = install::deleteErrorText(e, appsDevice(), e == install::DeleteError::RecordsUnreadable ? deleteDamage() : install::DeleteDamage());
+		LOG("delete: %s not started: %s", t.slug.empty() ? t.dir.c_str() : t.slug.c_str(), msg.c_str());
+		if (why) *why = msg;
+		if (dlg && !dialog) showNotice(*this, "Can't delete " + install::shownName(shownName), msg);
+		return false;
+	};
+	if (dialog) return refuse(install::DeleteError::Busy, false);
+	if (!jobs_.running() || !hasAppsDevice()) return refuse(install::DeleteError::Unavailable);
+	if (!index_.ready()) return refuse(install::DeleteError::NotReady);
+	const install::InstalledApp* ia = t.slug.empty() ? index_.findByDir(t.dir) : index_.find(t.slug);
+	if (!ia) return refuse(install::DeleteError::NotInstalled);
+	// While something the ownership of files depends on is damaged (an unreadable record, the records folder cannot be listed, too many records, or an install
+	// journal that cannot be read), what other apps share is unknown. The one delete that is still offered (user decisions 2026-12-02, D1 and the second one) is the
+	// whole-folder delete of the app's OWN folder, apps/<name of the app> as it is on the device, with the whole-folder warning and the damage named. The job
+	// re-checks all of it on the card.
+	const bool damagedMode = !index_.recordsReadable();
+	if (damagedMode) {
+		const bool ownFolder = !t.slug.empty() && install::foldKey(ia->dir) == install::foldKey(t.slug);
+		if (!ownFolder) return refuse(install::DeleteError::RecordsUnreadable);
+	} else if (ia->hasManifest() && !ia->facts.known) {
+		refreshWanted_ = true; // the quiet re-scan describes it
+		return refuse(install::DeleteError::NotReady);
+	}
+	install::DeleteDialogInput in;
+	in.appName = shownName;
+	in.deviceIdText = install::deviceId(appsDevice());
+	in.device = appsDevice();
+	in.hasManifest = ia->hasManifest() && !damagedMode;
+	in.leftover = ia->leftover;
+	in.inCatalog = t.inCatalog;
+	in.sizeText = t.sizeText;
+	if (damagedMode) {
+		const install::DeleteDamage dm = deleteDamage();
+		in.unreadableRecords = dm.records;
+		in.listingFailed = dm.listing;
+		in.tooManyRecords = dm.tooMany;
+		in.journalUnreadable = dm.journal;
+		in.leavesElsewhere = ia->hasManifest() && ia->facts.leavesElsewhere;
+		in.dirs = {ia->dir}; // the folder as it is on the device (not the slug)
+	}
+	if (in.hasManifest) {
+		in.dirs = ia->facts.dirs;
+		in.everythingDirs = ia->facts.everythingDirs;
+		in.outsideFiles = ia->facts.outsideFiles;
+	}
+	if (in.dirs.empty()) in.dirs = {ia->dir};
+	const install::DeleteConfirmText ct = install::deleteConfirmText(in);
+	Dialog d;
+	d.title = ct.title;
+	d.lead = ct.lead;
+	d.message = ct.message;
+	d.buttons = {"Cancel", ct.confirmLabel};
+	d.cancelIndex = 0;     // B cancels
+	d.focusIndex = 0;      // Cancel is focused: a stray A press never deletes
+	d.destructiveIndex = 1;
+	d.maxBodyLines = 10;
+	d.armDelayMs = kConfirmArmMs; // the press that opened the dialog must not answer it
+	const std::string slug = t.slug, name = shownName, dir = ia->dir;
+	const install::Device shown = appsDevice();
+	const bool whole = !in.hasManifest;
+	const bool offerEverything = in.hasManifest && !in.everythingDirs.empty();
+	d.onChoose = [this, slug, name, dir, shown, whole, offerEverything, in](int i) {
+		if (i != 1) {
+			LOG("delete: %s was not confirmed", name.c_str());
+			deleteCancelled_ = true;
+			return;
+		}
+		std::string why2;
+		if (!offerEverything) {
+			if (!queueDeleteJob(slug, name, dir, install::DeleteScope::OnlyInstalled, whole, {}, shown, &why2)) {
+				showNotice(*this, "Can't delete " + install::shownName(name), why2);
+				return;
+			}
+			return;
+		}
+		// Dialog 2: how much (user decision 2026-11-25). "Only what OpenShop installed" is the default and is focused.
+		const install::DeleteScopeText st = install::deleteScopeText(in);
+		Dialog s2;
+		s2.title = st.title;
+		s2.message = st.message;
+		s2.buttons = {st.onlyLabel, st.everythingLabel, st.cancelLabel};
+		s2.stacked = true;
+		s2.primaryIndex = 0;
+		s2.focusIndex = 0;
+		s2.destructiveIndex = 1;
+		s2.cancelIndex = 2;
+		s2.maxBodyLines = 8;
+		s2.armDelayMs = kScopeArmMs;
+		s2.needPointerMove = true;  // review M1
+		s2.idBase = kScopeIdBase;
+		const std::vector<std::string> offered = in.everythingDirs; // the folders this dialog names: all "Everything" may ever touch
+		s2.onChoose = [this, slug, name, dir, shown, offered](int j) {
+			if (j != 0 && j != 1) {
+				LOG("delete: %s: the scope question was cancelled", name.c_str());
+				deleteCancelled_ = true;
+				return;
+			}
+			std::string why3;
+			if (!queueDeleteJob(slug, name, dir, j == 1 ? install::DeleteScope::Everything : install::DeleteScope::OnlyInstalled, false, offered, shown, &why3))
+				showNotice(*this, "Can't delete " + install::shownName(name), why3);
+		};
+		showDialog(std::move(s2));
+	};
+	LOG("delete: asking about %s (%s, %zu folder(s), %d file(s) outside apps/%s)", name.c_str(),
+	    damagedMode ? "something can't be read (records, their folder or an install journal): whole folder only" : in.hasManifest ? "has a record" : in.leftover ? "leftover: whole folder" : "no record: whole folder", in.dirs.size(),
+	    in.outsideFiles, offerEverything ? ", scope question follows" : "");
+	showDialog(std::move(d));
+	return true;
+}
+
+// Dev trigger (delete=<slug>[:installed|everything|whole], DEBUGTOOLS builds only): replaces CLICKING through the dialogs, nothing else. Waits for the
+// first scan, then queues the job the dialogs would have queued after a yes.
+void App::devDeleteRun() {
+	if (devDeleteDone_ || opts.deleteSlug.empty() || !index_.ready() || refsGeneration_ == 0) return; // the scan needs no catalog, the matching does
+	devDeleteDone_ = true;
+#if OPENSHOP_INSTALLER_TESTHOOKS
+	std::string slug = opts.deleteSlug, mode = "installed";
+	if (const size_t c = slug.find(':'); c != std::string::npos) {
+		mode = slug.substr(c + 1);
+		slug.resize(c);
+	}
+	if (mode != "installed" && mode != "everything" && mode != "whole") {
+		LOG("Dev delete: scope '%s' is not installed, everything or whole; ignored", mode.c_str());
+		return;
+	}
+	const install::InstalledApp* ia = index_.find(slug);
+	if (!ia) ia = index_.findByDir(slug);
+	if (!ia) {
+		LOG("Dev delete: '%s' is not installed on the apps device (%d apps); nothing queued", slug.c_str(), (int)index_.size());
+		return;
+	}
+	const AppEntry* app = ia->slug.empty() ? nullptr : catalog_.find(ia->slug);
+	std::string why;
+	LOG("Dev delete: queueing a Delete of %s as '%s'", slug.c_str(), mode.c_str());
+	if (!queueDeleteJob(ia->slug, app ? app->name : std::string(), ia->dir, mode == "everything" ? install::DeleteScope::Everything : install::DeleteScope::OnlyInstalled,
+	                    mode == "whole", ia->facts.everythingDirs, appsDevice(), &why))
+		LOG("Dev delete: refused: %s", why.c_str());
+#else
+	LOG("Dev options: delete=%s only works in the DEBUGTOOLS build; ignored", opts.deleteSlug.c_str());
+#endif
+}
+
 // The job the install worker paused after validating the archive (AwaitingConfirmation, Increment 10): the question comes from the
 // snapshot's copy of its request, raised only when no transition is running and no other dialog is open, so a resetTo or Refresh that
 // drops it makes it come back (the job keeps waiting; nothing is answered by a dropped dialog). The dialog closes by itself when the job
@@ -479,8 +700,6 @@ void App::pollConfirmation() {
 	}
 }
 
-// How long a job-question dialog ignores Confirm and pointer clicks after its first drawn frame (Dialog::armDelayMs).
-static constexpr uint32_t kConfirmArmMs = 250;
 
 void App::raiseConfirmDialog(const install::JobView& v) {
 	const install::Device dev = install::parseDeviceId(v.device).value_or(appsDevice());
@@ -740,7 +959,15 @@ void App::run() {
 
 void App::drawDialog() {
 	Dialog& d = *dialog;
-	if (d.armDelayMs && !d.armAtMs) d.armAtMs = std::max<uint32_t>(1, SDL_GetTicks() + d.armDelayMs); // starts at the first drawn frame
+	if (d.armDelayMs && !d.armAtMs) { // starts at the first drawn frame
+		d.armAtMs = std::max<uint32_t>(1, SDL_GetTicks() + d.armDelayMs);
+		d.armPointerValid = ui.in.pointerValid;
+		d.armPx = ui.in.px;
+		d.armPy = ui.in.py;
+	}
+	// Dialog::needPointerMove: the pointer must have moved (or appeared) since the dialog opened before a pointer click counts.
+	if (d.needPointerMove && !d.pointerMoved && d.armAtMs && install::pointerMovedSince(d.armPointerValid, d.armPx, d.armPy, ui.in.pointerValid, ui.in.px, ui.in.py))
+		d.pointerMoved = true;
 	const bool armed = install::confirmArmed(SDL_GetTicks(), d.armAtMs);
 	float W = (float)gfx.width(), H = (float)gfx.height();
 	dialogAnim = approach(dialogAnim, 1.0f, 14.0f, ui.dt);
@@ -777,7 +1004,8 @@ void App::drawDialog() {
 			paras[big] = text.wrap(Font::Medium, 17, joined, bodyW, (int)keep);
 		}
 	}
-	std::vector<std::string> warnLines, footLines;
+	std::vector<std::string> warnLines, footLines, leadLines;
+	if (d.kind == Dialog::Kind::Message && !d.lead.empty()) leadLines = text.wrap(Font::Bold, 17, d.lead, bodyW - 30, 3);
 	if (d.kind == Dialog::Kind::Message) {
 		if (!d.warning.empty()) warnLines = text.wrap(Font::Medium, 17, d.warning, bodyW, 6);
 		if (!d.footnote.empty()) footLines = text.wrap(Font::Medium, 15, d.footnote, bodyW, 2);
@@ -790,8 +1018,11 @@ void App::drawDialog() {
 	const float gapParas = paras.size() > 1 ? 10.0f * (float)(paras.size() - 1) : 0.0f;
 	const float gapWarn = (!paras.empty() && !warnLines.empty()) ? 10.0f : 0.0f;
 	const float gapFoot = (!paras.empty() || !warnLines.empty()) && !footLines.empty() ? 12.0f : 0.0f;
-	float bodyH = msgLines * lh + gapParas + warnLines.size() * lh + footLines.size() * lhFoot + gapWarn + gapFoot + (d.kind == Dialog::Kind::Progress ? 56 : 0);
-	float ph = 34 + 34 + 12 + bodyH + 26 + 46 + 24;
+	const float gapLead = !leadLines.empty() && !paras.empty() ? 10.0f : 0.0f;
+	float bodyH = leadLines.size() * lh + gapLead + msgLines * lh + gapParas + warnLines.size() * lh + footLines.size() * lhFoot + gapWarn + gapFoot + (d.kind == Dialog::Kind::Progress ? 56 : 0);
+	const int nButtons = (int)d.buttons.size();
+	const float buttonsH = d.stacked && d.kind == Dialog::Kind::Message ? nButtons * 46.0f + (nButtons - 1) * 10.0f : 46.0f;
+	float ph = 34 + 34 + 12 + bodyH + 26 + buttonsH + 24;
 	if (d.kind == Dialog::Kind::Progress && !d.cancellable) ph -= 46;
 	float scale = 0.92f + 0.08f * a;
 	Rect p{W / 2 - pw * scale / 2, H / 2 - ph * scale / 2 + (1 - a) * 12, pw * scale, ph * scale};
@@ -801,6 +1032,18 @@ void App::drawDialog() {
 	float y = p.y + 30;
 	text.drawIn(Font::Bold, 22, d.title, {p.x + 32, y, p.w - 64, 34}, theme::text, Align::Center);
 	y += 34 + 12;
+	if (!leadLines.empty()) {
+		// The icon sits left of the first line, the block is centred as a whole: widest line + icon.
+		float widest = 0;
+		for (auto& l : leadLines) widest = std::max(widest, (float)text.width(Font::Bold, 17, l));
+		const float blockW = widest + 30, x0 = p.cx() - blockW / 2;
+		gfx.icon(Icon::Warning, {x0, y + (lh - 20) / 2, 20, 20}, theme::warn);
+		for (auto& l : leadLines) {
+			text.draw(Font::Bold, 17, l, x0 + 30, y, theme::text, Align::Left);
+			y += lh;
+		}
+		y += gapLead;
+	}
 	for (size_t pi = 0; pi < paras.size(); pi++) {
 		if (pi) y += 10;
 		for (auto& l : paras[pi]) {
@@ -844,9 +1087,10 @@ void App::drawDialog() {
 	}
 
 	int n = (int)d.buttons.size();
-	float bw = std::min(170.0f, (p.w - 64 - (n - 1) * 16) / n);
-	float bx = p.cx() - (n * bw + (n - 1) * 16) / 2;
-	float by = p.bottom() - 24 - 46;
+	const bool stack = d.stacked;
+	float bw = stack ? p.w - 64 : std::min(170.0f, (p.w - 64 - (n - 1) * 16) / n);
+	float bx = stack ? p.x + 32 : p.cx() - (n * bw + (n - 1) * 16) / 2;
+	float by = stack ? p.bottom() - 24 - buttonsH : p.bottom() - 24 - 46;
 	int chosen = -1;
 	// The D-pad's starting point: the primary button, else the cancel button, else the first one. Never the
 	// destructive button: pressing A at once must not delete anything. Set explicitly so Ui's own fallback (the first
@@ -855,15 +1099,17 @@ void App::drawDialog() {
 	int start = safe(d.focusIndex) ? d.focusIndex : safe(d.primaryIndex) ? d.primaryIndex : safe(d.cancelIndex) ? d.cancelIndex : -1;
 	for (int i = 0; start < 0 && i < n; i++) if (safe(i)) start = i;
 	for (int i = 0; i < n; i++) {
-		Id id = makeId("dialog:button", (uint32_t)i);
+		Id id = makeId("dialog:button", (uint32_t)i + d.idBase);
 		Pill style = i == d.destructiveIndex ? Pill::Destructive : i == d.primaryIndex ? Pill::Primary : Pill::Normal;
-		if (pillButton(ui, id, {bx + i * (bw + 16), by, bw, 46}, d.buttons[i], {.style = style})) chosen = i;
+		const Rect br = stack ? Rect{bx, by + i * 56, bw, 46} : Rect{bx + i * (bw + 16), by, bw, 46};
+		if (pillButton(ui, id, br, d.buttons[i], {.style = style})) chosen = i;
 		if (i != start) continue;
 		ui.setDefaultFocus(id);
 		// A non-destructive primary (or the dialog's own focusIndex: Cancel in the confirm dialogs) is focused straight away for D-pad /
 		// keyboard users (A answers at once). Only when no pointer is aimed and nothing is focused yet, so it never fights the Wii Remote.
 		if (d.focusIndex >= 0 || i == d.primaryIndex) ui.focusForDpad(id);
 	}
+	if (chosen >= 0 && !install::pointerChoiceAllowed(d.needPointerMove, d.pointerMoved, ui.pointerMode(), ui.in.pointerValid)) chosen = -1; // a click with a pointer that has not moved yet (review M1)
 	if (!armed && chosen >= 0) chosen = -1; // a job question ignores Confirm and clicks for its first moments (Dialog::armDelayMs); B still cancels
 	if (chosen < 0 && ui.pressed(BTN_BACK)) { chosen = d.cancelIndex; audio::play(audio::Sfx::Back); }
 	ui.popLayer();
@@ -941,7 +1187,9 @@ void App::pollScan() {
 // Finished Install / Update jobs update the index directly (no rescan): the manifest the job wrote records the catalog version the job
 // carried, in the folder the job reports. Oldest first, each job once.
 void App::pollJobIndex() {
-	lastIndexJob_ = install::applyFinishedJobs(index_, jobs_.snapshot(), lastIndexJob_, install::deviceId(appsDevice()), refs_);
+	int applied = 0;
+	lastIndexJob_ = install::applyFinishedJobs(index_, jobs_.snapshot(), lastIndexJob_, install::deviceId(appsDevice()), refs_, &applied);
+	if (applied > 0) refreshWanted_ = true; // the manifests changed on the card: a quiet re-scan refreshes what Delete's dialogs say (Increment 12)
 }
 
 void App::indexTick() {
@@ -954,7 +1202,13 @@ void App::indexTick() {
 	if (jobs_.running() && (!scanStarted_ || scanEpoch_ != appsDevice_.epoch())) startScan();
 	pollScan();
 	pollJobIndex();
+	// At most ONE quiet refresh scan in the line: jobs queued before it finish before it runs, so it reads the card after all of them.
+	if (refreshWanted_ && index_.ready() && jobs_.running() && hasAppsDevice() && !(refreshJob_ && jobs_.queue().find(refreshJob_))) {
+		refreshWanted_ = false;
+		refreshJob_ = jobs_.queueScan(appsRoot(), install::deviceId(appsDevice()), appsDevice_.epoch(), true);
+	}
 	devInstallRun();
+	devDeleteRun();
 }
 
 std::string App::myAppsBadge() const {

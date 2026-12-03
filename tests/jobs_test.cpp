@@ -21,6 +21,8 @@
 #include "Check.h"
 #include "install/AppsDevice.h"
 #include "install/Commit.h"
+#include "install/DeleteRunner.h"
+#include "install/Manifest.h"
 #include "install/InstallWorker.h"
 #include "install/ScanRunner.h"
 #include "install/Jobs.h"
@@ -981,7 +983,7 @@ static void testScanJob() {
 		g_reads = 0;
 		k.queueScan(sd, "sd", 10);
 		CHECK(pump(k, [&] { return allIdle(k); }, 20000));
-		CHECK(kbox->take(late) && late.epoch == 10 && g_reads == 62 && late.apps.size() == 62);
+		CHECK(kbox->take(late) && late.epoch == 10 && g_reads == 64 && late.apps.size() == 62); // 62 folders + the install journal and its backup (Delete's damaged-state check)
 		k.shutdown();
 		for (int i = 0; i < 60; i++) { std::error_code ec; fs::remove_all(sd + "/apps/many" + std::to_string(i), ec); }
 	}
@@ -1000,6 +1002,192 @@ static void testScanJob() {
 	CHECK(pump(j, [&] { return allIdle(j); }));
 	CHECK(box->take(r) && !r.listed && r.apps.empty());
 	j.shutdown();
+}
+
+// The Delete job (Increment 12) through the real job system: runs on the install worker as a USER job in the FIFO, refuses while a journal is
+// left, cannot be cancelled once it has started removing, reports the folder it left behind, and a stopped delete is finished by running it again.
+static void writeFoo(const std::string& root) {
+	Manifest m;
+	m.slug = "foo";
+	m.device = "sd";
+	m.version = "1.0";
+	m.installedAt = 1;
+	ManifestDir d;
+	d.path = "apps/foo";
+	d.created = true;
+	d.files = {{"apps/foo/boot.dol", true}, {"apps/foo/meta.xml", true}};
+	m.dirs.push_back(d);
+	m.files = {{"config/foo/x.ini", false}};
+	m.createdDirs = {{"config/foo", true}};
+	validateManifest(m);
+	CHECK(saveManifest(root, m));
+	put(root + "/apps/foo/boot.dol", "b");
+	put(root + "/apps/foo/meta.xml", "m");
+	put(root + "/config/foo/x.ini", "i");
+}
+static JobSpec deleteSpec(const std::string& root, DeleteScope sc = DeleteScope::OnlyInstalled) {
+	JobSpec s;
+	s.slug = "foo";
+	s.name = "Foo";
+	s.targetRoot = root;
+	s.device = "sd";
+	s.deleteScope = sc;
+	s.deleteDir = "foo";
+	return s;
+}
+
+static void testDeleteJob() {
+	Temp t;
+	const std::string root = t.path + "/sd";
+	fs::create_directories(root + "/apps");
+	DeleteRunnerConfig dc;
+	dc.removeRoots = {root};
+	Jobs j;
+	CHECK(j.start(cfgFor(root)));
+	j.setRunner(JobKind::Delete, makeDeleteRunner(dc));
+	// 1. a normal delete: the user's file in the app folder stays, the job reports the folder it left, the record is gone
+	writeFoo(root);
+	put(root + "/apps/foo/save.dat", "mine");
+	const JobId id = j.add(JobKind::Delete, deleteSpec(root));
+	CHECK(id != 0);
+	CHECK(pump(j, [&] { return allIdle(j); }));
+	CHECK(j.snapshot().history.size() == 1 && j.snapshot().history[0].kind == JobKind::Delete && j.snapshot().history[0].state == JobState::Done);
+	CHECK(j.snapshot().history[0].dir == "foo" && j.snapshot().history[0].error.empty());
+	CHECK(j.snapshot().history[0].deleteDir == "foo"); // the folder the user was asked about: how the index finds the entry of a delete that has no slug (review M2)
+	CHECK(there(root + "/apps/foo/save.dat") && !there(root + "/apps/foo/boot.dol") && !there(root + "/config/foo") && there(root + "/config") && !there(root + "/apps/OpenShop/installed/foo.json"));
+	// 2. nothing left behind: no dir reported
+	writeFoo(root);
+	fs::remove(root + "/apps/foo/save.dat");
+	j.add(JobKind::Delete, deleteSpec(root));
+	CHECK(pump(j, [&] { return allIdle(j); }));
+	CHECK(j.snapshot().history[0].state == JobState::Done && j.snapshot().history[0].dir.empty() && !there(root + "/apps/foo"));
+	// 3. a journal from an interrupted install: refused with the reason, nothing deleted
+	writeFoo(root);
+	CHECK(writeStartJournal(root, "sd", 3, JournalKind::Install, "foo"));
+	j.add(JobKind::Delete, deleteSpec(root));
+	CHECK(pump(j, [&] { return allIdle(j); }));
+	CHECK(j.snapshot().history[0].state == JobState::Failed && j.snapshot().history[0].error.find("Restart OpenShop") != std::string::npos);
+	CHECK(there(root + "/apps/foo/boot.dol") && there(root + "/config/foo/x.ini"));
+	fs::remove(journalPath(root));
+	// 3b. a journal that CANNOT BE READ (user decision 2026-12-02, round 2): the job still runs, but only as the confirmed whole-folder delete of the app's
+	// own folder; anything else fails naming the journal, nothing deleted; a journal that names the app blocks it; the journal and staging are never touched.
+	{
+		writeFoo(root);
+		put(root + "/apps/OpenShop/staging/4/x", "staged");
+		put(root + "/" + journalRelPath(), "{ not a journal");
+		JobSpec normal = deleteSpec(root);
+		j.add(JobKind::Delete, normal);
+		CHECK(pump(j, [&] { return allIdle(j); }));
+		CHECK(j.snapshot().history[0].state == JobState::Failed && j.snapshot().history[0].error.find("journal couldn't be read") != std::string::npos);
+		CHECK(there(root + "/apps/foo/boot.dol") && there(root + "/config/foo/x.ini"));
+		JobSpec whole = deleteSpec(root);
+		whole.deleteWhole = true;
+		j.add(JobKind::Delete, whole);
+		CHECK(pump(j, [&] { return allIdle(j); }));
+		CHECK(j.snapshot().history[0].state == JobState::Done && !there(root + "/apps/foo") && there(root + "/config/foo/x.ini"));
+		CHECK(!there(root + "/apps/OpenShop/installed/foo.json") && there(root + "/apps/OpenShop/staging/4/x") && there(root + "/" + journalRelPath()));
+		// the journal names the app: refused
+		writeFoo(root);
+		put(root + "/" + journalRelPath(), "{ \"slug\":\"foo\" garbage");
+		j.add(JobKind::Delete, whole);
+		CHECK(pump(j, [&] { return allIdle(j); }));
+		CHECK(j.snapshot().history[0].state == JobState::Failed && j.snapshot().history[0].error.find("may be about this app") != std::string::npos && there(root + "/apps/foo/boot.dol"));
+		// an Install is still blocked by the same journal
+		JobSpec inst = deleteSpec(root);
+		j.add(JobKind::Install, inst);
+		CHECK(pump(j, [&] { return allIdle(j); }));
+		CHECK(j.snapshot().history[0].kind == JobKind::Install && j.snapshot().history[0].state == JobState::Failed);
+		fs::remove(root + "/" + journalRelPath());
+		fs::remove_all(root + "/apps/OpenShop/staging");
+	}
+	// 4. a queued Delete behind a running job can be cancelled: nothing is deleted
+	j.queueDevSleeps(1, 300, false, false, root);
+	const JobId q = j.add(JobKind::Delete, deleteSpec(root));
+	j.update();
+	CHECK(j.cancel(q));
+	CHECK(pump(j, [&] { return allIdle(j); }));
+	CHECK(there(root + "/apps/foo/boot.dol"));
+	// 5. a Delete shares the FIFO: it starts only after the job ahead of it
+	j.queueDevSleeps(1, 150, false, false, root);
+	const JobId q2 = j.add(JobKind::Delete, deleteSpec(root));
+	j.update();
+	CHECK(j.queue().find(q2) && j.queue().find(q2)->state == JobState::Queued && j.queue().position(q2) == 1);
+	CHECK(pump(j, [&] { return allIdle(j); }));
+	CHECK(!there(root + "/apps/foo/boot.dol") && j.snapshot().history[0].kind == JobKind::Delete && j.snapshot().history[0].state == JobState::Done);
+	j.shutdown();
+
+	// 6. once it removes things a Delete cannot be cancelled (it entered the commit phase); a stop hook ends it like a power cut, leaving the
+	// record, and running it again finishes the job.
+	{
+		Jobs k;
+		DeleteRunnerConfig slow = dc;
+		slow.stepDelayMs = 120;
+		CHECK(k.start(cfgFor(root)));
+		k.setRunner(JobKind::Delete, makeDeleteRunner(slow));
+		writeFoo(root);
+		const JobId s1 = k.add(JobKind::Delete, deleteSpec(root));
+		CHECK(pump(k, [&] { const JobEntry* e = k.queue().find(s1); return e && e->cell->inCommit(); }));
+		CHECK(!k.cancel(s1));
+		CHECK(pump(k, [&] { return allIdle(k); }, 8000));
+		CHECK(k.snapshot().history[0].state == JobState::Done && !there(root + "/apps/foo"));
+		k.shutdown();
+	}
+	{
+		Jobs k;
+		DeleteRunnerConfig cut = dc;
+		cut.abortAfterStep = 2;
+		CHECK(k.start(cfgFor(root)));
+		k.setRunner(JobKind::Delete, makeDeleteRunner(cut));
+		writeFoo(root);
+		k.add(JobKind::Delete, deleteSpec(root));
+		CHECK(pump(k, [&] { return allIdle(k); }));
+		CHECK(k.snapshot().history[0].state == JobState::Failed && k.snapshot().history[0].cardMaybeChanged);
+		CHECK(there(root + "/apps/OpenShop/installed/foo.json")); // the record stays: the delete can be run again
+		k.setRunner(JobKind::Delete, makeDeleteRunner(dc));
+		k.add(JobKind::Delete, deleteSpec(root));
+		CHECK(pump(k, [&] { return allIdle(k); }));
+		CHECK(k.snapshot().history[0].state == JobState::Done && !there(root + "/apps/foo") && !there(root + "/apps/OpenShop/installed/foo.json"));
+		k.shutdown();
+	}
+	// 6b. the app is closing while a delete runs (review L2): it stops at the next removal (it could not be cancelled), the record stays, and the exit
+	// does not wait for the rest. Running Delete again finishes it.
+	{
+		Jobs k;
+		DeleteRunnerConfig slow = dc;
+		slow.stepDelayMs = 150;
+		CHECK(k.start(cfgFor(root)));
+		k.setRunner(JobKind::Delete, makeDeleteRunner(slow));
+		writeFoo(root);
+		for (int i = 0; i < 6; i++) put(root + "/config/foo/f" + std::to_string(i), "x"); // not in the record: they keep config/foo (and make no extra steps)
+		const JobId s1 = k.add(JobKind::Delete, deleteSpec(root));
+		CHECK(pump(k, [&] { const JobEntry* e = k.queue().find(s1); return e && e->cell->inCommit(); }));
+		k.shutdown(); // beginShutdown: RunCtx::shuttingDown turns true
+		const std::deque<JobEntry>& h = k.queue().history();
+		CHECK(!h.empty() && h[0].kind == JobKind::Delete && h[0].state == JobState::Failed && h[0].error.find("stopped") != std::string::npos);
+		CHECK(there(root + "/apps/OpenShop/installed/foo.json"));
+		Jobs again;
+		CHECK(again.start(cfgFor(root)));
+		again.setRunner(JobKind::Delete, makeDeleteRunner(dc));
+		again.add(JobKind::Delete, deleteSpec(root));
+		CHECK(pump(again, [&] { return allIdle(again); }));
+		CHECK(again.snapshot().history[0].state == JobState::Done && !there(root + "/apps/OpenShop/installed/foo.json") && !there(root + "/apps/foo"));
+		again.shutdown();
+	}
+	// 7. the quiet refresh scan carries its flag; a normal one does not
+	{
+		Jobs k;
+		CHECK(k.start(cfgFor(root)));
+		auto box = std::make_shared<ScanMailbox>();
+		k.setRunner(JobKind::Scan, makeScanRunner(box));
+		CHECK(k.queueScan(root, "sd", 3, true) != 0);
+		CHECK(pump(k, [&] { return allIdle(k); }));
+		ScanResult r;
+		CHECK(box->take(r) && r.refresh && r.epoch == 3);
+		CHECK(k.queueScan(root, "sd", 4) != 0);
+		CHECK(pump(k, [&] { return allIdle(k); }));
+		CHECK(box->take(r) && !r.refresh && r.epoch == 4);
+		k.shutdown();
+	}
 }
 
 int main() {
@@ -1022,5 +1210,6 @@ int main() {
 	testBusyGuard();
 	testConfirmationChannel();
 	testScanJob();
+	testDeleteJob();
 	return checkReport("jobs_test");
 }

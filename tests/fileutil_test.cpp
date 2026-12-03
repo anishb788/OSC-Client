@@ -5,6 +5,7 @@
 // guards run before any filesystem call), so nothing ever touches a real "sd:".
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -399,6 +400,119 @@ static void testStagingOnly() {
 	CHECK(r.ok && r.existed && !there(t.sub("apps/OpenShop/staging/1")) && there(t.sub("apps/OpenShop/installed/x.json")));
 }
 
+// RemoveKind::File and RemoveKind::EmptyDir (Increment 12): single entries only, with every removeTree guard.
+static void testRemoveKinds() {
+	TempDir t;
+	const std::vector<std::string> roots = {t.path};
+	const std::string apps = t.sub("apps");
+	// File: a file goes, a folder at the path is refused whole (and keeps everything in it), a symlink is unlinked and its target survives.
+	touch(t.sub("apps/foo/boot.dol"));
+	touch(t.sub("apps/foo/sub/deep.txt"));
+	touch(t.sub("outside/target.txt"));
+	CHECK(symlink(t.sub("outside/target.txt").c_str(), t.sub("apps/foo/link.txt").c_str()) == 0);
+	CHECK(symlink(t.sub("outside").c_str(), t.sub("apps/foo/linkdir").c_str()) == 0);
+	RemoveResult r = removeTree(t.sub("apps/foo/boot.dol"), t.sub("apps/foo"), roots, {}, nullptr, RemoveKind::File);
+	CHECK(r.ok && r.files == 1 && r.dirs == 0 && !there(t.sub("apps/foo/boot.dol")));
+	r = removeTree(t.sub("apps/foo/boot.dol"), t.sub("apps/foo"), roots, {}, nullptr, RemoveKind::File); // gone already: fine
+	CHECK(r.ok && !r.existed && r.files == 0);
+	r = removeTree(t.sub("apps/foo/sub"), t.sub("apps/foo"), roots, {}, nullptr, RemoveKind::File);
+	CHECK(!r.ok && r.refused && there(t.sub("apps/foo/sub/deep.txt")));
+	r = removeTree(t.sub("apps/foo/link.txt"), t.sub("apps/foo"), roots, {}, nullptr, RemoveKind::File);
+	CHECK(r.ok && !there(t.sub("apps/foo/link.txt")) && there(t.sub("outside/target.txt")));
+	r = removeTree(t.sub("apps/foo/linkdir"), t.sub("apps/foo"), roots, {}, nullptr, RemoveKind::File); // a link to a folder is a link: unlinked, never entered
+	CHECK(r.ok && !there(t.sub("apps/foo/linkdir")) && there(t.sub("outside/target.txt")));
+	// The same guards: not outside mustBeUnder, not a root, not apps/OpenShop.
+	touch(t.sub("apps/OpenShop/installed/x.json"));
+	touch(t.sub("apps/foo2/f"));
+	for (RemoveKind k : {RemoveKind::File, RemoveKind::EmptyDir}) {
+		CHECK(removeTree(t.sub("apps/foo2/f"), t.sub("apps/foo"), roots, {}, nullptr, k).refused);
+		CHECK(removeTree(t.sub("apps/OpenShop/installed/x.json"), t.sub("apps/OpenShop/installed"), roots, {}, nullptr, k).refused);
+		CHECK(removeTree(t.sub("apps/OpenShop"), apps, roots, {}, nullptr, k).refused);
+		CHECK(removeTree(apps, t.path, roots, {}, nullptr, k).refused);
+		CHECK(removeTree(t.path, t.path, roots, {}, nullptr, k).refused);
+		CHECK(removeTree(t.sub("apps/foo/../foo2/f"), apps, roots, {}, nullptr, k).refused);
+	}
+	CHECK(there(t.sub("apps/foo2/f")) && there(t.sub("apps/OpenShop/installed/x.json")));
+	// EmptyDir: an empty folder goes, a non-empty one stays (notEmpty, no error), a file or a symlink there is refused.
+	fs::create_directories(t.sub("apps/foo/empty"));
+	fs::create_directories(t.sub("apps/foo/full"));
+	touch(t.sub("apps/foo/full/user.sav"));
+	touch(t.sub("apps/foo/afile"));
+	CHECK(symlink(t.sub("outside").c_str(), t.sub("apps/foo/lnk2").c_str()) == 0);
+	r = removeTree(t.sub("apps/foo/empty"), t.sub("apps/foo"), roots, {}, nullptr, RemoveKind::EmptyDir);
+	CHECK(r.ok && r.dirs == 1 && !there(t.sub("apps/foo/empty")));
+	r = removeTree(t.sub("apps/foo/full"), t.sub("apps/foo"), roots, {}, nullptr, RemoveKind::EmptyDir);
+	CHECK(!r.ok && r.notEmpty && r.errors == 0 && !r.refused && there(t.sub("apps/foo/full/user.sav")));
+	r = removeTree(t.sub("apps/foo/afile"), t.sub("apps/foo"), roots, {}, nullptr, RemoveKind::EmptyDir);
+	CHECK(!r.ok && r.refused && there(t.sub("apps/foo/afile")));
+	r = removeTree(t.sub("apps/foo/lnk2"), t.sub("apps/foo"), roots, {}, nullptr, RemoveKind::EmptyDir);
+	CHECK(!r.ok && r.refused && there(t.sub("apps/foo/lnk2")) && there(t.sub("outside/target.txt")));
+	r = removeTree(t.sub("apps/foo/nothing"), t.sub("apps/foo"), roots, {}, nullptr, RemoveKind::EmptyDir);
+	CHECK(r.ok && !r.existed);
+	// EmptyDir alone may name the root as mustBeUnder (a root-level folder OpenShop created); the root, apps and apps/OpenShop stay refused.
+	fs::create_directories(t.sub("Snes9xRX"));
+	r = removeTree(t.sub("Snes9xRX"), t.path, roots, {}, nullptr, RemoveKind::EmptyDir);
+	CHECK(r.ok && !there(t.sub("Snes9xRX")));
+	fs::create_directories(t.sub("Other"));
+	touch(t.sub("Other/keep.txt"));
+	r = removeTree(t.sub("Other"), t.path, roots, {}, nullptr, RemoveKind::EmptyDir);
+	CHECK(r.notEmpty && there(t.sub("Other/keep.txt")));
+	CHECK(removeTree(t.sub("Other"), t.path, roots, {}, nullptr, RemoveKind::File).refused); // File and Tree never get the relaxation
+	CHECK(removeTree(t.sub("Other"), t.path, roots, {}, nullptr, RemoveKind::Tree).refused);
+	CHECK(removeTree(t.sub("apps"), t.path, roots, {}, nullptr, RemoveKind::EmptyDir).refused);
+	CHECK(removeTree(t.sub("apps/OpenShop"), t.path, roots, {}, nullptr, RemoveKind::EmptyDir).refused);
+	CHECK(removeTree(t.sub("apps/OpenShop/staging"), t.path, roots, {}, nullptr, RemoveKind::EmptyDir).refused);
+	CHECK(removeTree(t.path, t.path, roots, {}, nullptr, RemoveKind::EmptyDir).refused);
+	CHECK(removeTree(t.sub("elsewhere"), t.sub("sub2"), roots, {}, nullptr, RemoveKind::EmptyDir).refused);
+	// Review L1: with the root as mustBeUnder the target must be DIRECTLY under the root (a deeper folder needs a mustBeUnder of its own top folder).
+	{
+		fs::create_directories(t.sub("a/b/c"));
+		fs::create_directories(t.sub("private/wii/x"));
+		fs::create_directories(t.sub("apps/Foo/bar"));
+		for (const char* deep : {"a/b/c", "a/b", "private/wii/x", "private/wii", "apps/Foo/bar", "apps/Foo"}) {
+			r = removeTree(t.sub(deep), t.path, roots, {}, nullptr, RemoveKind::EmptyDir);
+			if (!r.refused || !there(t.sub(deep))) std::printf("  EmptyDir %s with the root as mustBeUnder was not refused\n", deep);
+			CHECK(r.refused && there(t.sub(deep)));
+		}
+		CHECK(removeTree(t.sub("a/b/c"), t.sub("a"), roots, {}, nullptr, RemoveKind::EmptyDir).ok && !there(t.sub("a/b/c")));  // its own top folder: fine
+		CHECK(removeTree(t.sub("a/b"), t.sub("a"), roots, {}, nullptr, RemoveKind::EmptyDir).ok);
+		CHECK(removeTree(t.sub("a"), t.path, roots, {}, nullptr, RemoveKind::EmptyDir).ok && !there(t.sub("a"))); // directly under the root: fine
+		CHECK(there(t.sub("private/wii/x")) && there(t.sub("apps/Foo/bar")));
+	}
+	// By path (injected FileOps): the same answers.
+	{
+		FileOps ops;
+		static std::vector<std::string> removed;
+		removed.clear();
+		ops.stat = [](const char* p, FileStat* o) {
+			*o = FileStat{};
+			std::string s(p);
+			o->exists = s.find("missing") == std::string::npos;
+			o->isDir = s.find("dir") != std::string::npos;
+			o->isLink = s.find("lnk") != std::string::npos;
+			return 0;
+		};
+		ops.list = [](const std::string& d, std::vector<std::string>& n) { n.clear(); if (d.find("full") != std::string::npos) n.push_back("x"); return true; };
+		ops.remove = [](const char* p) { removed.push_back(p); return 0; };
+		ops.rmdir = [](const char* p) { removed.push_back(std::string("rmdir ") + p); return 0; };
+		const std::vector<std::string> dev = {"sd:"};
+		CHECK(removeTree("sd:/apps/foo/f.dol", "sd:/apps/foo", dev, ops, nullptr, RemoveKind::File).ok);
+		CHECK(removeTree("sd:/apps/foo/dir1", "sd:/apps/foo", dev, ops, nullptr, RemoveKind::File).refused);
+		CHECK(removeTree("sd:/apps/foo/lnkdir", "sd:/apps/foo", dev, ops, nullptr, RemoveKind::File).ok); // a symlink to a folder: unlinked
+		CHECK(removeTree("sd:/apps/foo/dir2", "sd:/apps/foo", dev, ops, nullptr, RemoveKind::EmptyDir).ok);
+		RemoveResult e = removeTree("sd:/apps/foo/dir_full", "sd:/apps/foo", dev, ops, nullptr, RemoveKind::EmptyDir);
+		CHECK(!e.ok && e.notEmpty);
+		CHECK(removeTree("sd:/apps/foo/f2", "sd:/apps/foo", dev, ops, nullptr, RemoveKind::EmptyDir).refused);
+		CHECK(removeTree("sd:/apps/foo/lnk_dir", "sd:/apps/foo", dev, ops, nullptr, RemoveKind::EmptyDir).refused);
+		CHECK(removeTree("sd:/Snes9xRX", "sd:", dev, ops, nullptr, RemoveKind::EmptyDir).refused); // not a dir by the stub ("dir" is not in the name)
+		CHECK(removeTree("sd:/dirX", "sd:", dev, ops, nullptr, RemoveKind::EmptyDir).ok);
+		CHECK(removeTree("sd:/dirX", "sd:", dev, ops, nullptr, RemoveKind::File).refused);
+		CHECK(removeTree("sd:/dirX/dirY", "sd:", dev, ops, nullptr, RemoveKind::EmptyDir).refused); // review L1: deeper than directly under the root
+		CHECK(removed.size() == 4 && removed[0] == "sd:/apps/foo/f.dol" && removed[1] == "sd:/apps/foo/lnkdir" && removed[2] == "rmdir sd:/apps/foo/dir2" &&
+		      removed[3] == "rmdir sd:/dirX");
+	}
+}
+
 static void testBadRoots() {
 	TempDir t;
 	touch(t.sub("apps/foo/f"));
@@ -616,7 +730,27 @@ static void testSmallHelpers() {
 	CHECK(fs::file_size(t.sub("sync.bin")) == 5);
 }
 
+// forEachEntry (Increment 12 round 2, L4): one name at a time, stops when the visitor says so, false when the directory cannot be opened.
+static void testForEachEntry() {
+	TempDir t;
+	for (int i = 0; i < 20; i++) touch(t.path + "/d/f" + std::to_string(i), "x");
+	std::vector<std::string> seen;
+	CHECK(forEachEntry(t.path + "/d", [&](const std::string& n) { seen.push_back(n); return true; }));
+	CHECK(seen.size() == 20 && std::find(seen.begin(), seen.end(), ".") == seen.end() && std::find(seen.begin(), seen.end(), "..") == seen.end());
+	size_t n = 0;
+	CHECK(forEachEntry(t.path + "/d", [&](const std::string&) { return ++n < 5; }) && n == 5); // stopped at the fifth
+	CHECK(!forEachEntry(t.path + "/missing", [](const std::string&) { return true; }));
+	CHECK(!forEachEntry(t.path + "/d/f1", [](const std::string&) { return true; })); // a file
+	FileOps ops;
+	ops.list = [](const std::string&, std::vector<std::string>& names) { names = {"a", "b", "c"}; return true; };
+	n = 0;
+	CHECK(forEachEntry("whatever", [&](const std::string&) { return ++n < 2; }, ops) && n == 2); // an injected listing is visited the same way
+	ops.list = [](const std::string&, std::vector<std::string>&) { return false; };
+	CHECK(!forEachEntry("whatever", [](const std::string&) { return true; }, ops));
+}
+
 int main() {
+	testForEachEntry();
 	testRemoveRefusals();
 	testRemoveWorks();
 	testRemoveSymlinks();
@@ -626,6 +760,7 @@ int main() {
 	testDeviceNormalisation();
 	testFatAliases();
 	testStagingOnly();
+	testRemoveKinds();
 	testBadRoots();
 	testDirPrimitives();
 	testCommitDir();

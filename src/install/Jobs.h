@@ -83,6 +83,9 @@ struct RunCtx {
 	// Runs the Cleanup routine (the one the Cleanup job runs: cleanStaging with the claims of `root` as active ids, polling this job's
 	// cancel flag) right now, inside this runner. Dev probe and tests; a normal runner never needs it.
 	std::function<TaskOutcome(const std::string& root, const std::string& device)> cleanup;
+	// True once the app is shutting down (Jobs::beginShutdown). A runner in its commit phase cannot be cancelled, so a long one (Delete's whole-folder
+	// removal, Increment 12 review L2) polls this and stops at a safe point instead of making the exit wait for the end of the work.
+	std::function<bool()> shuttingDown;
 };
 using Runner = std::function<TaskOutcome(const JobSpec&, RunCtx&)>;
 
@@ -92,6 +95,7 @@ struct JobView {
 	JobState state = JobState::Queued;
 	std::string slug, name, version;
 	std::string dir;        // Done: the real folder under apps/ ("" when unknown); the toasts name it
+	std::string deleteDir;  // Delete jobs: the folder the user asked about (JobSpec::deleteDir): how the index finds the entry of a delete that has no slug
 	std::string device;     // "sd" | "usb" the job acts on ("" for the dev Sleep jobs); the toasts name it
 	Stage stageId = Stage::Waiting; // the raw stage a running job reports (Waiting while Queued or finished)
 	const char* stage = ""; // UI-ready label of what the worker reports ("" while Queued or finished)
@@ -165,8 +169,9 @@ public:
 	JobId queueCleanup(const std::string& root, const std::string& device);
 	// Internal: the installed-apps scan of the apps device (Increment 11). `epoch` is AppsDeviceSetting::epoch() now; the result (ScanRunner.h)
 	// carries it so a result that outlived a device switch is dropped. Scan jobs do not count for busy(). 0 when the system is not running.
-	JobId queueScan(const std::string& root, const std::string& device, uint32_t epoch);
+	JobId queueScan(const std::string& root, const std::string& device, uint32_t epoch, bool refresh = false);
 	// Cancels every queued and running Scan job (a device switch: their result is of no use). Returns how many were asked.
+	// `refresh`: a quiet re-scan (Increment 12), queued after a finished Install / Update / Delete so the index's per-app Delete facts are fresh.
 	int cancelScans();
 	bool cancel(JobId id) { return q_.cancel(id); }
 	bool remove(JobId id) { return q_.remove(id); }

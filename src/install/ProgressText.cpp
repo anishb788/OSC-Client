@@ -98,7 +98,7 @@ SnapshotPick pickFromSnapshot(const JobSnapshot& snap, const std::string& slug) 
 	PrimaryInput& in = p.in;
 	const JobView* active = nullptr;
 	for (const JobView& v : snap.line)
-		if (!v.internal && v.slug == slug && v.kind != JobKind::Delete) {
+		if (!v.internal && v.slug == slug) {
 			active = &v;
 			break;
 		}
@@ -112,6 +112,7 @@ SnapshotPick pickFromSnapshot(const JobSnapshot& snap, const std::string& slug) 
 		j.total = active->total;
 		j.inCommit = active->inCommit;
 		j.cancelling = active->cancelling;
+		j.isDelete = active->kind == JobKind::Delete;
 		j.position = active->position;
 		if (active->position > 0)
 			for (const JobView& v : snap.line)
@@ -123,7 +124,10 @@ SnapshotPick pickFromSnapshot(const JobSnapshot& snap, const std::string& slug) 
 	}
 	for (const JobView& v : snap.history) { // newest first
 		if (v.slug != slug) continue;
-		if (v.kind == JobKind::Delete) break; // the app was deleted since: nothing to show about its install
+		if (v.kind == JobKind::Delete) { // the app was deleted since (nothing to show about its install), or the delete failed (the app is still there)
+			if (v.state == JobState::Failed) in.deleteFailure = v.error.empty() ? std::string("Something went wrong.") : v.error;
+			break;
+		}
 		if (v.state == JobState::Done) in.last = PrimaryInput::Last::Done;
 		else if (v.state == JobState::Failed) {
 			in.last = PrimaryInput::Last::Failed;
@@ -150,6 +154,14 @@ PrimaryView workingView(const PrimaryInput& in, const ActiveJob& a) {
 		const bool fetching = a.state == JobState::Downloading || a.state == JobState::Verifying || a.stage == Stage::Downloading ||
 		                      a.stage == Stage::Verifying || a.stage == Stage::Checking;
 		v.caption.push_back({fetching ? "Stopping the download" : "Stopping…"});
+		return v;
+	}
+	if (a.isDelete) {
+		// Deleting has no download or check: one removal after another (a whole folder is ONE step, so a total of 2 or less has no useful bar).
+		v.label = "Deleting…";
+		v.fraction = a.total > 2 ? fraction(a.done, a.total) : -1;
+		v.chip = percentChip(v.fraction);
+		v.caption.push_back({keepPoweredText(in.device)});
 		return v;
 	}
 	switch (a.state) {
@@ -202,7 +214,8 @@ PrimaryView primaryView(const PrimaryInput& in) {
 		if (a.state == JobState::Queued && !a.cancelling) {
 			v.kind = PrimaryKind::Queued;
 			v.label = a.position >= 0 ? "Queued · " + ordinal(a.position + 1) + " in line" : "Queued";
-			v.caption.push_back({a.aheadName.empty() ? "Starts soon" : "Starts after " + a.aheadName});
+			if (a.isDelete) v.caption.push_back({a.aheadName.empty() ? "Deleting soon" : "Deletes after " + a.aheadName});
+			else v.caption.push_back({a.aheadName.empty() ? "Starts soon" : "Starts after " + a.aheadName});
 			return v;
 		}
 		return workingView(in, a);
@@ -241,6 +254,12 @@ PrimaryView primaryView(const PrimaryInput& in) {
 		v.kind = PrimaryKind::Update;
 		v.label = cat.empty() ? "Update" : "Update to " + cat;
 		v.caption.push_back({(had.empty() ? std::string("Installed version unknown") : had + " installed") + " · " + formatSize(in.archiveSize) + " download"});
+		return v;
+	}
+	if (in.index == PrimaryInput::Index::Leftover) { // a partial Delete kept the user's files: the app is not installed, Reinstall puts it back over them
+		v.kind = PrimaryKind::Reinstall;
+		v.label = "Reinstall";
+		v.caption.push_back({"Your files are still in " + in.leftoverPath});
 		return v;
 	}
 	if (in.last == PrimaryInput::Last::Done) { // the scan has not answered (yet): this session's own install

@@ -180,6 +180,119 @@ ConfirmText folderConfirmText(const ConfirmRequest& req, const std::string& name
 	return t;
 }
 
+// ---- Delete (Increment 12) ----
+std::string unreadableRecordsText(const std::vector<std::string>& records) {
+	std::string s;
+	const size_t n = std::min<size_t>(records.size(), 3);
+	for (size_t i = 0; i < n; i++) s += (i ? ", " : "") + cutTo(shown(records[i]), 48);
+	if (records.size() > n) s += " and " + std::to_string(records.size() - n) + " more";
+	return s;
+}
+
+std::string damageText(const DeleteDamage& d) {
+	std::string s;
+	auto add = [&](const std::string& t) { s += (s.empty() ? "" : " ") + t; };
+	if (!d.records.empty()) add("Can't read: " + unreadableRecordsText(d.records) + ".");
+	if (d.listing) add("The app records folder couldn't be listed.");
+	if (d.tooMany) add("There are too many app records to read.");
+	if (d.journal) add("An unfinished install's journal couldn't be read.");
+	return s;
+}
+
+std::string deleteErrorText(DeleteError e, Device device, const DeleteDamage& damage) {
+	const std::string card = device == Device::None ? "card" : deviceName(device);
+	const std::string named = damage.any() ? " " + damageText(damage) : std::string();
+	switch (e) {
+	case DeleteError::RecordsUnreadable:
+		if (damage.records.size() == 0 && !damage.listing && !damage.tooMany && !damage.journal)
+			return "OpenShop can't read all of its app records on your " + card + ", so it can't tell which files other apps share. Nothing was deleted.";
+		if (damage.records.empty() && !damage.listing && !damage.tooMany) // only the journal
+			return "OpenShop can't tell which files other apps share on your " + card + ", because an unfinished install can't be read. Nothing was deleted." + named;
+		return "OpenShop can't read all of its app records on your " + card + ", so it can't tell which files other apps share. Nothing was deleted." + named;
+	case DeleteError::NoRecord: return "OpenShop has no record of this app any more. Nothing was deleted." + named;
+	case DeleteError::FolderOwned: return "Another app you installed uses this folder too. Nothing was deleted." + named;
+	case DeleteError::RecordChanged: return "This app changed while you were deciding. Nothing was deleted; please try again.";
+	case DeleteError::Incomplete: return "Some files or folders couldn't be deleted. Try again.";
+	case DeleteError::Unavailable: return "Deleting isn't available right now.";
+	case DeleteError::Busy: return "Another question is waiting for your answer.";
+	case DeleteError::NotReady: return "OpenShop is still checking this app's files. Try again in a moment.";
+	case DeleteError::NotInstalled: return "This app isn't on your " + card + " any more.";
+	case DeleteError::Stopped: return "Deleting was stopped before it finished. Delete the app again to finish.";
+	case DeleteError::JournalPending: return kJournalRestartText;
+	case DeleteError::JournalNamesApp:
+		return "An unfinished install on your " + card + " may be about this app, and OpenShop can't read it. Nothing was deleted. "
+		       "Remove apps/OpenShop/installed/.journal, or use the other device.";
+	}
+	return "Something went wrong.";
+}
+
+std::string deleteErrorText(DeleteError e, Device device, const std::vector<std::string>& records) {
+	DeleteDamage d;
+	d.records = records;
+	return deleteErrorText(e, device, d);
+}
+
+std::string deleteFolderLine(const std::vector<std::string>& dirs, const std::string& deviceIdText) {
+	if (dirs.empty()) return deviceIdText + ":/apps";
+	std::string s = deviceIdText + ":/apps/" + cutTo(shown(dirs[0]), 28);
+	if (dirs.size() > 1) s += " and " + std::to_string(dirs.size() - 1) + " more folder" + (dirs.size() > 2 ? "s" : "");
+	return s;
+}
+
+DeleteConfirmText deleteConfirmText(const DeleteDialogInput& in) {
+	DeleteConfirmText t;
+	const std::string app = titleName(in.appName);
+	const std::string where = deleteFolderLine(in.dirs, in.deviceIdText);
+	t.title = "Delete " + app + "?";
+	t.confirmLabel = "Delete";
+	if (in.damaged()) {
+		// Something the ownership of files depends on could not be read (user decisions 2026-12-02): who owns what is unknown, so only the app's own
+		// folder can go, as a whole, and nothing else.
+		DeleteDamage dm;
+		dm.records = in.unreadableRecords;
+		dm.listing = in.listingFailed;
+		dm.tooMany = in.tooManyRecords;
+		dm.journal = in.journalUnreadable;
+		const bool onlyRecords = dm.records.size() && !dm.listing && !dm.tooMany && !dm.journal;
+		t.lead = onlyRecords ? "Some of OpenShop's app records couldn't be read." : std::string("OpenShop couldn't check everything on your ") + deviceName(in.device) + ".";
+		t.message = "OpenShop can't tell which files are the app's. The whole " + where +
+		            " folder will be deleted, including any saves or settings in it, or files another app keeps there.\n\n" + damageText(dm);
+		if (in.leavesElsewhere) t.message += "\n\nFiles " + app + " put in other folders stay on your " + deviceName(in.device) + ".";
+		return t;
+	}
+	if (!in.hasManifest) {
+		// A hand install or a "Not in catalog" folder (user decision 2026-11-26): the whole folder goes, and OpenShop says it cannot tell what is the app's.
+		if (in.leftover) {
+			t.lead = app + " isn't installed any more; only your own files are left.";
+			t.message = "The whole " + where + " folder will be deleted, including any saves or settings in it.";
+			return t;
+		}
+		t.lead = app + " wasn't installed with OpenShop.";
+		t.message = "OpenShop didn't install this app, so it can't tell which files are the app's. The whole " + where +
+		            " folder will be deleted, including any saves or settings in it.";
+		return t;
+	}
+	t.message = "This deletes " + app + " from " + where + (in.sizeText.empty() ? std::string() : " (" + in.sizeText + ")") + "." +
+	            (in.inCatalog ? " You can download it again later." : "");
+	if (in.outsideFiles > 0)
+		t.message += "\n\nIt also removes " + std::to_string(in.outsideFiles) + (in.outsideFiles == 1 ? " file" : " files") + " OpenShop installed in other folders.";
+	if (in.everythingDirs.empty()) t.message += "\n\nFiles the app saved in its folder are kept.";
+	return t;
+}
+
+DeleteScopeText deleteScopeText(const DeleteDialogInput& in) {
+	DeleteScopeText t;
+	const std::string app = titleName(in.appName);
+	const std::string where = deleteFolderLine(in.everythingDirs, in.deviceIdText);
+	t.title = "How much should be deleted?";
+	t.message = app + " may have saved files in " + where + ", such as saves or settings. \"Only what OpenShop installed\" keeps them. "
+	            "\"Everything in the app's folder\" deletes them too, and they can't be recovered.";
+	t.onlyLabel = "Only what OpenShop installed";
+	t.everythingLabel = "Everything in the app's folder";
+	t.cancelLabel = "Cancel";
+	return t;
+}
+
 std::string downloadErrorText(HttpError e, int status) {
 	switch (e) {
 	case HttpError::None: return "";

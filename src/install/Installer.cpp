@@ -285,7 +285,7 @@ TaskOutcome extractAndCommit(const Installer::Config& c, const JobSpec& spec, Ru
 	zo.uncompressedSize = spec.uncompressedSize; // informational: logged, never a limit
 	{
 		const std::string slug = spec.slug;
-		zo.ownsDir = [owners, slug](const std::string& folded) { return dirOwners(*owners, "apps/" + folded, slug).empty(); };
+		zo.ownsDir = [owners, slug](const std::string& folded) { return manifestsClaiming(*owners, "apps/" + folded, slug).empty(); };
 	}
 	zo.cancel = [&ctx] { return ctx.cell.cancelled(); }; // polled by open() every few entries: Cancel works during a big validation
 	zo.removeRoots = c.removeRoots;

@@ -27,6 +27,7 @@ struct PillSpec {
 	std::optional<Icon> icon = std::nullopt;
 	int fontSize = 18;
 	std::optional<Color> iconColor = std::nullopt; // defaults to the label colour
+	std::optional<Color> labelColor = std::nullopt; // defaults to the preset's text colour (Delete's red label on a Normal pill)
 	bool leftAlign = false;     // icon and label start at padLeft instead of being centred
 	float padLeft = 18;
 	float contentDy = 0;        // shifts the icon and label vertically

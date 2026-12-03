@@ -48,6 +48,7 @@ Runner makeScanRunner(std::shared_ptr<ScanMailbox> box, const FileOps& ops, std:
 		opt.cancelled = [cell] { return cell->cancelled(); };
 		ScanResult r = scanDevice(spec.targetRoot, spec.device, opt);
 		r.epoch = spec.scanEpoch;
+		r.refresh = spec.scanRefresh;
 		if (r.cancelled || cell->cancelled()) return TaskOutcome{JobState::Cancelled, {}};
 		box->put(std::move(r));
 		return TaskOutcome{};

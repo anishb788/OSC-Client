@@ -345,20 +345,93 @@ ManifestList listManifests(const std::string& root, std::string_view device, con
 }
 
 // ---- queries ------------------------------------------------------------------------------------------------------------
+namespace {
+void addTo(std::unordered_map<std::string, std::vector<std::string>>& map, const std::string& key, const std::string& slug) {
+	std::vector<std::string>& v = map[key];
+	if (std::find(v.begin(), v.end(), slug) == v.end()) v.push_back(slug);
+}
+// "apps/foo" for a claim key "apps/foo" or "apps/foo/anything", else "".
+std::string appFolderOfKey(const std::string& key) {
+	if (key.size() < 6 || key.compare(0, 5, "apps/") != 0) return {};
+	const size_t slash = key.find('/', 5);
+	return slash == std::string::npos ? key : key.substr(0, slash);
+}
+// Does a claimKey segment (lower case) have the shape of a FAT short alias: 1-6 name characters, '~', digits, optional '.' + 1-3 characters? Gives the base.
+bool aliasBase(const std::string& seg, std::string& base) {
+	const size_t t = seg.find('~');
+	if (t == std::string::npos || t == 0 || t > 6) return false;
+	size_t i = t + 1;
+	if (i >= seg.size() || seg[i] < '0' || seg[i] > '9') return false;
+	while (i < seg.size() && seg[i] >= '0' && seg[i] <= '9') i++;
+	if (i < seg.size()) {
+		if (seg[i] != '.' || seg.size() - i - 1 < 1 || seg.size() - i - 1 > 3) return false;
+		if (seg.find('.', i + 1) != std::string::npos) return false;
+	}
+	if (seg.find('.') < t) return false;
+	base = seg.substr(0, t);
+	return true;
+}
+// Could the (lower-case) name `seg` be the long name behind an alias with this base? The alias drops spaces, dots and a few punctuation characters and
+// turns other unusual characters into '_' (claimKey shows non-ASCII as \x01), so those compare as wildcards.
+bool aliasMatches(const std::string& base, const std::string& seg) {
+	size_t j = 0;
+	for (size_t i = 0; i < base.size(); i++) {
+		while (j < seg.size() && (seg[j] == ' ' || seg[j] == '.' || seg[j] == '+' || seg[j] == ',' || seg[j] == ';' || seg[j] == '=' || seg[j] == '[' || seg[j] == ']')) j++;
+		if (j >= seg.size()) return false;
+		const bool wild = base[i] == '_' || base[i] == '\x01';
+		if (!wild && base[i] != seg[j] && seg[j] != '_' && seg[j] != '\x01') return false;
+		j++;
+	}
+	return true;
+}
+// Slugs of the alias claims that could name `key` (a claimKey).
+void aliasHits(const ManifestIndex& ix, const std::string& key, std::vector<std::string>& out) {
+	if (ix.aliases.empty()) return;
+	for (const ManifestIndex::AliasClaim& a : ix.aliases) {
+		size_t at = 0;
+		if (!a.parent.empty()) {
+			if (key.size() <= a.parent.size() || key.compare(0, a.parent.size(), a.parent) != 0 || key[a.parent.size()] != '/') continue;
+			at = a.parent.size() + 1;
+		}
+		const size_t end = key.find('/', at);
+		if (aliasMatches(a.base, key.substr(at, end == std::string::npos ? std::string::npos : end - at)) &&
+		    std::find(out.begin(), out.end(), a.slug) == out.end())
+			out.push_back(a.slug);
+	}
+}
+} // namespace
+
+void indexAddClaim(ManifestIndex& ix, const std::string& path, const std::string& slug, bool isDir) {
+	const std::string key = claimKey(path);
+	addTo(isDir ? ix.dirs : ix.paths, key, slug);
+	const std::string folder = appFolderOfKey(key);
+	if (!folder.empty()) addTo(ix.folders, folder, slug);
+	size_t at = 0;
+	while (at <= key.size()) {
+		size_t end = key.find('/', at);
+		if (end == std::string::npos) end = key.size();
+		std::string base;
+		if (aliasBase(key.substr(at, end - at), base)) {
+			const std::string parent = at == 0 ? std::string() : key.substr(0, at - 1);
+			const bool dup = std::any_of(ix.aliases.begin(), ix.aliases.end(), [&](const ManifestIndex::AliasClaim& a) { return a.parent == parent && a.base == base && a.slug == slug; });
+			if (!dup) ix.aliases.push_back({parent, base, slug});
+		}
+		at = end + 1;
+	}
+}
+
 ManifestIndex buildManifestIndex(const std::vector<Manifest>& all) {
 	ManifestIndex ix;
-	auto add = [](std::unordered_map<std::string, std::vector<std::string>>& map, const std::string& path, const std::string& slug) {
-		std::vector<std::string>& v = map[foldKeyUnicode(path)];
-		if (v.empty() || v.back() != slug) v.push_back(slug); // manifests are added one at a time, so only the last can repeat
-	};
+	// EVERY path counts as a claim, valid or not (Increment 12 review M4): this index answers "does another app's record name this?", and a record
+	// whose entry fails the path rules (hand-edited, damaged) still says something; ignoring it could only ever lose a file.
 	for (const Manifest& m : all) {
 		for (const ManifestDir& d : m.dirs) {
-			if (d.valid) add(ix.dirs, d.path, m.slug);
-			for (const ManifestPath& p : d.files) if (p.valid) add(ix.paths, p.path, m.slug);
-			for (const ManifestPath& p : d.createdSubdirs) if (p.valid) add(ix.paths, p.path, m.slug);
+			indexAddClaim(ix, d.path, m.slug, true);
+			for (const ManifestPath& p : d.files) indexAddClaim(ix, p.path, m.slug, false);
+			for (const ManifestPath& p : d.createdSubdirs) indexAddClaim(ix, p.path, m.slug, false);
 		}
-		for (const ManifestPath& p : m.createdDirs) if (p.valid) add(ix.paths, p.path, m.slug);
-		for (const ManifestFile& f : m.files) if (f.valid) add(ix.paths, f.path, m.slug);
+		for (const ManifestPath& p : m.createdDirs) indexAddClaim(ix, p.path, m.slug, false);
+		for (const ManifestFile& f : m.files) indexAddClaim(ix, f.path, m.slug, false);
 	}
 	return ix;
 }
@@ -367,19 +440,42 @@ namespace {
 std::vector<std::string> lookup(const std::unordered_map<std::string, std::vector<std::string>>& map, std::string_view path,
                                 std::string_view exceptSlug) {
 	std::vector<std::string> out;
-	auto it = map.find(foldKeyUnicode(path));
-	if (it == map.end()) return out;
-	for (const std::string& s : it->second)
-		if (exceptSlug.empty() || !slugEq(s, exceptSlug)) out.push_back(s);
+	const std::string key = claimKey(path);
+	auto it = map.find(key);
+	if (it != map.end())
+		for (const std::string& s : it->second)
+			if (exceptSlug.empty() || !slugEq(s, exceptSlug)) out.push_back(s);
 	return out;
+}
+// Add the alias claims that could name `path` (see ManifestIndex::aliases).
+void addAliasHits(std::vector<std::string>& out, const ManifestIndex& ix, std::string_view path, std::string_view exceptSlug) {
+	std::vector<std::string> hits;
+	aliasHits(ix, claimKey(path), hits);
+	for (const std::string& s : hits)
+		if ((exceptSlug.empty() || !slugEq(s, exceptSlug)) && std::none_of(out.begin(), out.end(), [&](const std::string& o) { return slugEq(o, s); })) out.push_back(s);
 }
 } // namespace
 
 std::vector<std::string> manifestsReferencing(const ManifestIndex& index, std::string_view path, std::string_view exceptSlug) {
-	return lookup(index.paths, path, exceptSlug);
+	std::vector<std::string> out = lookup(index.paths, path, exceptSlug);
+	addAliasHits(out, index, path, exceptSlug);
+	return out;
 }
 std::vector<std::string> dirOwners(const ManifestIndex& index, std::string_view dir, std::string_view exceptSlug) {
-	return lookup(index.dirs, dir, exceptSlug);
+	std::vector<std::string> out = lookup(index.dirs, dir, exceptSlug);
+	addAliasHits(out, index, dir, exceptSlug);
+	return out;
+}
+std::vector<std::string> manifestsClaiming(const ManifestIndex& index, std::string_view path, std::string_view exceptSlug) {
+	std::vector<std::string> out = lookup(index.paths, path, exceptSlug);
+	auto merge = [&](const std::vector<std::string>& more) {
+		for (const std::string& s : more)
+			if (std::none_of(out.begin(), out.end(), [&](const std::string& o) { return slugEq(o, s); })) out.push_back(s);
+	};
+	merge(lookup(index.dirs, path, exceptSlug));
+	if (appFolderOfKey(claimKey(path)) == claimKey(path)) merge(lookup(index.folders, path, exceptSlug)); // asked about an app folder: claims inside it count
+	addAliasHits(out, index, path, exceptSlug);
+	return out;
 }
 std::vector<std::string> manifestsReferencing(const std::vector<Manifest>& all, std::string_view path, std::string_view exceptSlug) {
 	return manifestsReferencing(buildManifestIndex(all), path, exceptSlug);

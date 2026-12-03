@@ -42,6 +42,7 @@
 
 #include "core/FileUtil.h"
 #include "install/JobQueue.h"
+#include "install/UninstallPlan.h" // DeleteFacts
 #include "install/Version.h"
 
 namespace install {
@@ -57,20 +58,29 @@ struct ScanApp {
 	std::string manifestSlug; // "" = no OpenShop manifest (a hand install)
 	bool hasMeta = false;     // a meta.xml was read
 	bool metaUnreadable = false; // a meta.xml exists but could not be read (I/O error or over the size cap): the version is UNKNOWN, not absent
+	// A "leftover" (Increment 12, user decision 2026-12-02, D2): a folder with NO meta.xml and no boot.dol / boot.elf in its top level, which is what a Delete of
+	// "only what OpenShop installed" leaves when the user's own files are kept. Matched to a catalog app by its name, it is NOT an installed app: no "Update to...",
+	// not in the Home count, Detail offers "Reinstall". Only folders without a meta.xml are listed (one listing each), so the scan stays cheap.
+	bool leftoverCandidate = false;
+	DeleteFacts facts;        // Delete's dialogs (Increment 12): from the app's manifest at scan time; known=false for an app the scan has not described
 };
 
 struct ScanResult {
 	uint32_t epoch = 0;       // AppsDeviceSetting::epoch() the scan started under
 	std::string device;       // "sd" | "usb"
 	bool listed = false;      // apps/ could be listed (false: it is missing or unreadable, and nothing was found by folder)
+	bool refresh = false;     // a quiet re-scan (JobSpec::scanRefresh): applied in place to a Ready index
 	bool cancelled = false;   // the job was cancelled (the apps are what was found so far; do not use it)
+	std::vector<std::string> corruptRecords; // "apps/OpenShop/installed/<slug>.json" of the records that could not be used (at most 8): Delete's D1 dialog names them
 	bool foldersTruncated = false;   // more folders than kMaxScanFolders / kMaxScanApps: some were not looked at
 	bool manifestsTruncated = false; // ManifestList::truncated: the manifest list was cut short
+	bool recordsListFailed = false;  // apps/OpenShop/installed exists but cannot be listed (Delete's damaged state)
+	bool journalUnreadable = false;  // the install journal is there and cannot be read (journalState Unreadable): Delete's damaged state
 	std::vector<ScanApp> apps;
 	// statistics (logged, and tested)
 	int folders = 0;          // names listed in apps/
 	int manifests = 0, corrupt = 0, stale = 0; // read / unusable (or for the other device) / whose folder is gone
-	int metaOpened = 0, statCalls = 0;
+	int metaOpened = 0, statCalls = 0, folderListings = 0; // folderListings: top-level listings of folders without a meta.xml (leftover detection)
 	uint32_t listMs = 0, manifestMs = 0, metaMs = 0, totalMs = 0;
 };
 
@@ -102,6 +112,7 @@ struct InstalledApp : ScanApp {
 	std::string slug;           // the matched catalog slug, "" = not in the catalog
 	std::string catalogVersion; // the catalog's version at the last match
 	AppStatus status = AppStatus::NotInCatalog;
+	bool leftover = false;      // matched by folder name only, and the folder is a leftover (see ScanApp::leftoverCandidate): not installed, status Installed, never updatable
 	bool updatable = false;     // status == UpdateAvailable AND the catalog entry is installable AND ownershipKnown(): what the UI offers
 	bool hasManifest() const { return !manifestSlug.empty(); }
 };
@@ -123,6 +134,16 @@ public:
 	// A scan result arrived. `currentEpoch` is AppsDeviceSetting::epoch() now: a result of another epoch, or a cancelled one, is DROPPED
 	// (returns false, nothing changes). Otherwise the index becomes Ready with those apps, matched against `refs`.
 	bool applyScan(ScanResult&& r, uint32_t currentEpoch, const CatalogRefs& refs);
+	// (Increment 12) False when some app record could not be read or the list was truncated: Delete refuses everything then (it could not tell
+	// what other apps share). Distinct from ownershipKnown(): an unreadable record does not stop updates.
+	bool recordsReadable() const { return recordsReadable_; }
+	// (Increment 12, D1) The unreadable record files of the last scan ("apps/OpenShop/installed/<name>.json", at most 8), and whether the record list was cut
+	// short. With any of these (and the two below) Delete offers only the whole-folder delete of an app's own folder (see Uninstall.h).
+	const std::vector<std::string>& unreadableRecords() const { return corruptRecords_; }
+	bool recordsTruncated() const { return recordsTruncated_; }
+	// Round 2 of the same decision: the other things that put Delete into whole-folder-only mode. recordsReadable() is false for each of them.
+	bool recordsListFailed() const { return recordsListFailed_; }
+	bool journalUnreadable() const { return journalUnreadable_; }
 	// The scan job failed or was cancelled for good: Ready and empty, so the UI stops saying "Checking...".
 	void scanFailed();
 
@@ -135,11 +156,15 @@ public:
 	// A Delete job finished (Increment 12): the entries matched to that slug are gone. `remainingDir` ("" = none): the app folder the job
 	// left on the device (user files were kept, or the no-manifest scope): that folder stays as a hand install (no manifest, version
 	// unknown until a rescan reads its meta.xml) and is matched again against `refs`.
-	void jobDeleted(const std::string& slug, const std::string& remainingDir, const CatalogRefs& refs);
+	// `deletedDir` is the folder the job was asked about (JobSpec::deleteDir): a Delete with no slug (a "Not in catalog" folder) matches ONLY the entry of that
+	// folder, never "every entry without a slug" (review M2).
+	void jobDeleted(const std::string& slug, const std::string& remainingDir, const std::string& deletedDir, const CatalogRefs& refs);
 
 	// ---- queries (O(1) unless noted) ----
 	// The entry matched to catalog app `slug` (exact catalog spelling), or null.
 	const InstalledApp* find(const std::string& slug) const;
+	// The entry whose app folder is `dir` (case-insensitive, Unicode-folded), whatever it matched: for a "Not in catalog" folder (Increment 14a).
+	const InstalledApp* findByDir(const std::string& dir) const;
 	const std::vector<InstalledApp>& apps() const { return apps_; }
 	int updateCount() const { return updates_; } // entries with `updatable`
 	int matchedCount() const { return matched_; }
@@ -154,6 +179,8 @@ private:
 	State state_ = State::Idle;
 	uint32_t epoch_ = 0;
 	bool ownershipKnown_ = true;
+	bool recordsReadable_ = true, recordsTruncated_ = false, recordsListFailed_ = false, journalUnreadable_ = false;
+	std::vector<std::string> corruptRecords_;
 	std::vector<InstalledApp> apps_;
 	std::unordered_map<std::string, size_t> bySlug_; // matched slug -> apps_ index
 	int updates_ = 0, matched_ = 0;
@@ -164,8 +191,10 @@ struct JobSnapshot; // Jobs.h
 // The history -> index step, pure (App::indexTick calls it once per frame): every FINISHED (Done), non-internal Install / Update / Delete job of
 // `snap.history` (newest first) with an id above `lastSeen` and for the apps device `appsDeviceId`, oldest first, is fed to jobInstalled() /
 // jobDeleted() once. A job of the other device, a dev job (slug "devjob...") and failed / cancelled jobs change nothing. Returns the new
-// `lastSeen` (the largest history id looked at, whatever its outcome). Delete passes no remaining folder yet (Increment 12 adds it).
-JobId applyFinishedJobs(InstalledIndex& ix, const JobSnapshot& snap, JobId lastSeen, const std::string& appsDeviceId, const CatalogRefs& refs);
+// `lastSeen` (the largest history id looked at, whatever its outcome).
+// `applied` (optional) gets the number of Install / Update / Delete jobs fed to the index (App then queues a quiet refresh scan).
+// A Delete job's JobView::dir is the app folder it LEFT on the device (user files kept), "" when none: it is passed on as `remainingDir`.
+JobId applyFinishedJobs(InstalledIndex& ix, const JobSnapshot& snap, JobId lastSeen, const std::string& appsDeviceId, const CatalogRefs& refs, int* applied = nullptr);
 
 // The status of an installed version against the catalog's: Same or CatalogOlder -> Installed; CatalogNewer, Different -> UpdateAvailable.
 AppStatus statusFor(const std::string& installed, const std::string& catalog);

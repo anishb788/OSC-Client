@@ -160,6 +160,24 @@ bool listDir(const std::string& dir, std::vector<std::string>& names, const File
 	return ops.list ? ops.list(dir, names) : realList(dir, names);
 }
 
+bool forEachEntry(const std::string& dir, const std::function<bool(const std::string&)>& visit, const FileOps& ops) {
+	if (ops.list) { // an injected listing returns everything at once; the visitor still stops early
+		std::vector<std::string> names;
+		if (!ops.list(dir, names)) return false;
+		for (const std::string& n : names)
+			if (!visit(n)) break;
+		return true;
+	}
+	DIR* d = ::opendir(dir.c_str());
+	if (!d) return false;
+	while (const dirent* e = ::readdir(d)) {
+		if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
+		if (!visit(e->d_name)) break;
+	}
+	::closedir(d);
+	return true;
+}
+
 bool isEmptyDir(const std::string& dir, const FileOps& ops) {
 	const Fs fs(ops);
 	FileStat st;
@@ -336,6 +354,26 @@ struct Remover {
 	}
 };
 
+// RemoveKind::File / EmptyDir by path (injected FileOps, and the Wii). Never recurses.
+void removeLeafByPath(const Fs& fs, const std::string& path, RemoveKind kind, RemoveResult& res) {
+	FileStat st;
+	if (fs.stat(path.c_str(), &st) != 0) { res.errors = 1; res.error = "stat failed: " + path; return; }
+	if (!st.exists) { res.ok = true; return; }
+	res.existed = true;
+	if (kind == RemoveKind::File) {
+		if (st.isDir && !st.isLink) { res.refused = true; res.error = "refused: a folder, not a file: " + path; return; }
+		if (fs.remove(path.c_str()) == 0) { res.files++; res.ok = true; }
+		else { res.errors = 1; res.error = "remove failed: " + path; }
+		return;
+	}
+	if (!st.isDir || st.isLink) { res.refused = true; res.error = "refused: not a real folder: " + path; return; }
+	std::vector<std::string> names;
+	if (!fs.list(path, names)) { res.errors = 1; res.error = "cannot list: " + path; return; }
+	if (!names.empty()) { res.notEmpty = true; return; }
+	if (fs.rmdir(path.c_str()) == 0) { res.dirs++; res.ok = true; }
+	else { res.errors = 1; res.error = "rmdir failed: " + path; }
+}
+
 // The descriptor walk is PC only: FAT has no symlinks to swap in, and libfat has no openat/fstatat/unlinkat, so the Wii
 // keeps the path walk above.
 #ifndef __wii__
@@ -387,7 +425,8 @@ void fdWalkContents(Remover& rm, int dirfd, const std::string& path, int depth, 
 }
 
 // `real` is a plain (non-device) path, `below` the number of its trailing components that lie under the trusted root.
-RemoveResult fdRemove(const std::string& real, size_t below, void (*hook)(const std::string&), const std::function<bool()>& stop) {
+RemoveResult fdRemove(const std::string& real, size_t below, void (*hook)(const std::string&), const std::function<bool()>& stop,
+                      RemoveKind kind) {
 	RemoveResult res;
 	const Fs realFs{FileOps{}};
 	Remover rm{realFs, res, &stop};
@@ -433,6 +472,23 @@ RemoveResult fdRemove(const std::string& real, size_t below, void (*hook)(const 
 		return res;
 	}
 	res.existed = true;
+	if (kind == RemoveKind::File) {
+		if (S_ISDIR(st.st_mode)) { res.refused = true; res.error = "refused: a folder, not a file: " + full; }
+		else if (::unlinkat(fd, name.c_str(), 0) == 0) res.files++;
+		else rm.fail("remove failed", full);
+		::close(fd);
+		res.ok = res.errors == 0 && !res.refused;
+		return res;
+	}
+	if (kind == RemoveKind::EmptyDir) {
+		if (!S_ISDIR(st.st_mode)) { res.refused = true; res.error = "refused: not a real folder: " + full; }
+		else if (::unlinkat(fd, name.c_str(), AT_REMOVEDIR) == 0) res.dirs++;
+		else if (errno == ENOTEMPTY || errno == EEXIST) res.notEmpty = true;
+		else rm.fail("rmdir failed", full);
+		::close(fd);
+		res.ok = res.errors == 0 && !res.refused && !res.notEmpty;
+		return res;
+	}
 	if (!S_ISDIR(st.st_mode)) {
 		if (::unlinkat(fd, name.c_str(), 0) == 0) res.files++;
 		else rm.fail("remove failed", full);
@@ -455,7 +511,7 @@ RemoveResult fdRemove(const std::string& real, size_t below, void (*hook)(const 
 } // namespace
 
 RemoveResult removeTree(const std::string& path, const std::string& mustBeUnder, const std::vector<std::string>& roots,
-                        const FileOps& ops, const std::function<bool()>& stop) {
+                        const FileOps& ops, const std::function<bool()>& stop, RemoveKind kind) {
 	if (path.empty()) return refuse("empty path");
 	if (mustBeUnder.empty()) return refuse("empty mustBeUnder");
 	if (roots.empty()) return refuse("no roots given");
@@ -483,7 +539,12 @@ RemoveResult removeTree(const std::string& path, const std::string& mustBeUnder,
 		if (!found || rp.comps.size() > root.comps.size()) { root = rp; found = true; }
 	}
 	if (!found) return refuse("not on a known root");
-	if (!pathroot::under(root, mp, icase) || mp.comps.size() <= root.comps.size()) return refuse("mustBeUnder is a root or off the root");
+	// EmptyDir alone may name the device root as mustBeUnder (an empty folder directly under it); `path` is then still strictly below it.
+	const bool rootOk = kind == RemoveKind::EmptyDir && mp.comps.size() == root.comps.size();
+	if (!pathroot::under(root, mp, icase) || (mp.comps.size() <= root.comps.size() && !rootOk)) return refuse("mustBeUnder is a root or off the root");
+	// ... and then ONLY for a folder directly under the root ("<root>/Snes9xRX"), never one further down (Increment 12 review L1): a deeper path
+	// needs a mustBeUnder of its own top folder, so a wrong guard cannot reach "<root>/private/wii/x".
+	if (rootOk && pp.comps.size() != root.comps.size() + 1) return refuse("EmptyDir with the root as mustBeUnder must be directly under the root");
 
 	const size_t n = root.comps.size(); // path's components from here on are relative to the root
 	if (pp.comps.size() == n) return refuse("path is a root");
@@ -511,11 +572,15 @@ RemoveResult removeTree(const std::string& path, const std::string& mustBeUnder,
 	RemoveResult res;
 #ifndef __wii__
 	if (pp.device.empty() && !ops.stat && !ops.list && !ops.remove && !ops.rmdir) {
-		res = fdRemove(real, pp.comps.size() - n, ops.walkHook, stop);
+		res = fdRemove(real, pp.comps.size() - n, ops.walkHook, stop, kind);
 		return res;
 	}
 #endif
 	const Fs fs(ops);
+	if (kind != RemoveKind::Tree) {
+		removeLeafByPath(fs, real, kind, res);
+		return res;
+	}
 	FileStat st;
 	if (fs.stat(real.c_str(), &st) != 0) {
 		res.error = "stat failed: " + real;

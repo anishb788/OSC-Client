@@ -959,11 +959,12 @@ static void testManifestPathFlags() {
 	CHECK(l.status == LoadStatus::Ok);
 	CHECK(l.manifest.files.size() == m.files.size() && l.manifest.files[4].path == "a\\b" && !l.manifest.files[4].valid);
 	CHECK(l.manifest.dirs.size() == 4 && !l.manifest.dirs[1].valid && l.manifest.dirs[3].valid);
-	// Invalid paths never answer a query.
+	// Invalid paths DO answer the ownership queries since Increment 12 (review M4): an entry that fails the path rules is still a statement of the record, and
+	// ignoring it could only ever lose a file (Delete never ACTS on an invalid path; that is the planner's rule, tested in delete_test).
 	std::vector<Manifest> all{l.manifest};
-	CHECK(manifestsReferencing(all, "private/x").empty());
-	CHECK(manifestsReferencing(all, "apps/OpenShop/x").empty());
-	CHECK(dirOwners(all, "apps/OpenShop").empty());
+	CHECK(manifestsReferencing(all, "private/x").size() == 1);
+	CHECK(manifestsReferencing(all, "apps/OpenShop/x").size() == 1);
+	CHECK(dirOwners(all, "apps/OpenShop").size() == 1);
 	CHECK(manifestsReferencing(all, "config/shared.ini").size() == 1);
 }
 
@@ -1634,7 +1635,7 @@ static void testManifestDeviceAndFlags() {
 	m.createdDirs = {{"config"}};
 	validateManifest(m);
 	CHECK(!m.files[0].valid && !m.files[1].valid && m.files[2].valid && m.createdDirs[0].valid);
-	CHECK(manifestsReferencing(std::vector<Manifest>{m}, "boot.elf").empty());
+	CHECK(manifestsReferencing(std::vector<Manifest>{m}, "boot.elf").size() == 1); // an invalid entry still claims (review M4)
 }
 
 static void testJournalBindings() {
@@ -2425,22 +2426,56 @@ static JobView jv(JobId id, const char* slug, JobState st, JobKind kind = JobKin
 
 // pickFromSnapshot: what Detail derives from the snapshot (Increment 9 review: moved out of the screen so it can be tested).
 static void testPickFromSnapshot() {
-	{ // the app's own user job wins; another app's, an internal one and a Delete are not it
+	{ // the app's own user job wins; another app's and an internal one are not it
 		JobSnapshot s;
 		JobView other = jv(1, "Other", JobState::Downloading);
 		other.position = 0;
 		JobView clean = jv(2, "Mine", JobState::Installing, JobKind::Cleanup);
 		clean.internal = true;
-		JobView del = jv(3, "Mine", JobState::Installing, JobKind::Delete);
 		JobView mine = jv(4, "Mine", JobState::Queued);
 		mine.position = 1;
-		s.line = {other, clean, del, mine};
+		s.line = {other, clean, mine};
 		s.history = {jv(9, "Mine", JobState::Failed)};
 		const SnapshotPick p = pickFromSnapshot(s, "Mine");
 		CHECK(p.in.hasActive && p.activeId == 4 && p.failedId == 0 && p.in.active.state == JobState::Queued);
 		CHECK(p.in.active.position == 1 && p.in.active.aheadName == "Name of Other"); // "Starts after <the job ahead>"
 		CHECK(primaryView(p.in).kind == PrimaryKind::Queued && primaryView(p.in).label == "Queued · 2nd in line");
 		CHECK(!pickFromSnapshot(s, "Nobody").in.hasActive);
+	}
+	{ // a Delete job of the app is its active job (Increment 12): "Deleting…" with no percentage for a one-step delete, "Queued" behind another job
+		JobSnapshot s;
+		JobView del = jv(3, "Mine", JobState::Installing, JobKind::Delete);
+		del.stageId = Stage::Deleting;
+		del.position = 0;
+		del.done = 0;
+		del.total = 2;
+		s.line = {del};
+		SnapshotPick p = pickFromSnapshot(s, "Mine");
+		CHECK(p.in.hasActive && p.activeId == 3 && p.in.active.isDelete);
+		PrimaryView v = primaryView(p.in);
+		CHECK(v.kind == PrimaryKind::Working && v.label == "Deleting…" && v.fraction < 0 && v.chip.empty());
+		CHECK(v.caption.size() == 1 && v.caption[0].text.find("don't turn off") != std::string::npos);
+		s.line[0].total = 12;
+		s.line[0].done = 6;
+		v = primaryView(pickFromSnapshot(s, "Mine").in);
+		CHECK(v.fraction > 0.49f && v.fraction < 0.51f && v.chip == "50%");
+		JobView other = jv(1, "Other", JobState::Downloading);
+		other.position = 0;
+		del.state = JobState::Queued;
+		del.stageId = Stage::Waiting;
+		del.position = 1;
+		s.line = {other, del};
+		v = primaryView(pickFromSnapshot(s, "Mine").in);
+		CHECK(v.kind == PrimaryKind::Queued && v.label == "Queued · 2nd in line" && v.caption[0].text == "Deletes after Name of Other");
+		// A Failed Delete in the history leaves the app as it was, with the reason for the Delete pill; a Done one (the app is gone) leaves nothing.
+		JobSnapshot h;
+		JobView fd = jv(7, "Mine", JobState::Failed, JobKind::Delete);
+		fd.error = "Some files or folders couldn't be deleted. Try again.";
+		h.history = {fd, jv(5, "Mine", JobState::Done)};
+		const SnapshotPick hp = pickFromSnapshot(h, "Mine");
+		CHECK(!hp.in.hasActive && hp.in.last == PrimaryInput::Last::None && hp.in.deleteFailure == fd.error && hp.failedId == 0);
+		h.history = {jv(8, "Mine", JobState::Done, JobKind::Delete), jv(5, "Mine", JobState::Failed)};
+		CHECK(pickFromSnapshot(h, "Mine").in.deleteFailure.empty() && pickFromSnapshot(h, "Mine").in.last == PrimaryInput::Last::None);
 	}
 	{ // a running job: the stage and the numbers come over
 		JobSnapshot s;
@@ -3147,6 +3182,351 @@ static ScanApp sa(const std::string& dir, const std::string& version, const std:
 	return a;
 }
 
+// Increment 12: per-app Delete facts from the scan, the quiet refresh scan, recordsReadable, the folder a Delete leaves behind.
+static void testDeleteFactsAndRefresh() {
+	{
+		RecTemp t;
+		const std::string& R = t.path;
+		Manifest a = sampleManifest("alpha"), b = sampleManifest("beta");
+		a.device = b.device = "sd";
+		a.dirs = {ManifestDir{"apps/alpha", true, false, {{"apps/alpha/boot.dol"}}, {}, true}};
+		b.dirs = {ManifestDir{"apps/beta", false, false, {{"apps/beta/boot.dol"}}, {}, true}};
+		a.files = {{"config/alpha.ini", false}, {"config/shared.ini", false}, {"config/pre.ini", true}};
+		b.files = {{"config/shared.ini", false}};
+		a.createdDirs = {{"config"}};
+		b.createdDirs.clear();
+		validateManifest(a);
+		validateManifest(b);
+		CHECK(saveManifest(R, a) && saveManifest(R, b));
+		put(R + "/apps/alpha/boot.dol", "x");
+		put(R + "/apps/beta/boot.dol", "x");
+		const ScanResult r = scanDevice(R, "sd");
+		const ScanApp* fa = scanFind(r, "alpha");
+		const ScanApp* fb = scanFind(r, "beta");
+		CHECK(fa && fa->facts.known && fa->facts.dirs == std::vector<std::string>{"alpha"} && fa->facts.everythingDirs == std::vector<std::string>{"alpha"});
+		CHECK(fa && fa->facts.outsideFiles == 1); // config/alpha.ini only: shared.ini is beta's too, pre.ini was there before
+		CHECK(fb && fb->facts.known && fb->facts.dirs == std::vector<std::string>{"beta"} && fb->facts.everythingDirs.empty() && fb->facts.outsideFiles == 0);
+		// A hand install has no facts (it has no record).
+		put(R + "/apps/hand/boot.dol", "x");
+		const ScanResult handScan = scanDevice(R, "sd");
+		const ScanApp* fh = scanFind(handScan, "hand");
+		CHECK(fh && !fh->facts.known && fh->manifestSlug.empty());
+		// One unreadable record anywhere: ownership is unknown, so no app has facts, and the index says its records are not readable.
+		put(R + "/apps/OpenShop/installed/junk.json", "{ nope");
+		const ScanResult bad = scanDevice(R, "sd");
+		CHECK(bad.corrupt == 1 && scanFind(bad, "alpha") && !scanFind(bad, "alpha")->facts.known && !scanFind(bad, "beta")->facts.known);
+		InstalledIndex ix;
+		ix.beginScan(1);
+		ScanResult copy = bad;
+		copy.epoch = 1;
+		CHECK(ix.applyScan(std::move(copy), 1, refsOf({{"alpha", "1.0"}})) && !ix.recordsReadable() && ix.ownershipKnown()); // updates stay available
+		ix.beginScan(2);
+		CHECK(ix.recordsReadable()); // a new scan starts from "readable"
+		ScanResult good = r;
+		good.epoch = 2;
+		CHECK(ix.applyScan(std::move(good), 2, refsOf({{"alpha", "1.0"}})) && ix.recordsReadable() && ix.find("alpha")->facts.known);
+	}
+	{ // the quiet refresh scan: only into a Ready index of the same epoch, no "Checking..."; a full scan is not disturbed
+		const CatalogRefs refs = refsOf({{"wiimc", "1.0"}});
+		InstalledIndex ix;
+		ScanResult r;
+		r.epoch = 4;
+		r.device = "sd";
+		r.listed = true;
+		r.apps = {sa("WiiMC", "1.0", "wiimc")};
+		r.refresh = true;
+		CHECK(!ix.applyScan(ScanResult(r), 4, refs));                    // Idle: nothing to refresh
+		ix.beginScan(4);
+		CHECK(!ix.applyScan(ScanResult(r), 4, refs) && ix.state() == InstalledIndex::State::Scanning); // a full scan is out: it reads the card itself
+		r.refresh = false;
+		CHECK(ix.applyScan(ScanResult(r), 4, refs) && ix.ready());
+		ScanResult f = r;
+		f.refresh = true;
+		f.apps = {sa("WiiMC", "1.0", "wiimc"), sa("New", "1.0")};
+		CHECK(ix.applyScan(ScanResult(f), 4, refs) && ix.ready() && ix.size() == 2);          // replaced in place, still Ready
+		f.epoch = 3;
+		f.apps.clear();
+		CHECK(!ix.applyScan(ScanResult(f), 4, refs) && ix.size() == 2);                       // another device epoch: dropped
+		f.epoch = 4;
+		f.cancelled = true;
+		CHECK(!ix.applyScan(ScanResult(f), 4, refs) && ix.size() == 2);
+	}
+	{ // a Delete that left its folder behind (user files kept): the folder stays as a hand install; the count of applied jobs is reported
+		const CatalogRefs refs = refsOf({{"wiimc", "1.0"}});
+		InstalledIndex ix;
+		ix.beginScan(1);
+		ScanResult r;
+		r.epoch = 1;
+		r.device = "sd";
+		r.listed = true;
+		r.apps = {sa("WiiMC", "1.0", "wiimc")};
+		CHECK(ix.applyScan(std::move(r), 1, refs) && ix.find("wiimc"));
+		JobSnapshot snap;
+		JobView d = jv(5, "wiimc", JobState::Done, JobKind::Delete);
+		d.device = "sd";
+		d.dir = "WiiMC";
+		snap.history = {d};
+		int applied = 0;
+		CHECK(applyFinishedJobs(ix, snap, 0, "sd", refs, &applied) == 5 && applied == 1);
+		const InstalledApp* left = ix.find("wiimc");
+		CHECK(left && !left->hasManifest() && left->dir == "WiiMC" && left->version.empty()); // a hand install now, version unknown
+		CHECK(left && !left->facts.known);
+		// The same Delete with nothing left behind: the entry is gone.
+		ix.jobInstalled("wiimc", "WiiMC", "1.0", refs);
+		d.dir.clear();
+		d.id = 6;
+		snap.history = {d};
+		applied = 0;
+		CHECK(applyFinishedJobs(ix, snap, 5, "sd", refs, &applied) == 6 && applied == 1 && ix.find("wiimc") == nullptr);
+		// A Delete on the other device or a failed one changes nothing and is not counted.
+		ix.jobInstalled("wiimc", "WiiMC", "1.0", refs);
+		d.id = 7;
+		d.device = "usb";
+		JobView f = jv(8, "wiimc", JobState::Failed, JobKind::Delete);
+		f.device = "sd";
+		snap.history = {f, d};
+		applied = 0;
+		CHECK(applyFinishedJobs(ix, snap, 6, "sd", refs, &applied) == 8 && applied == 0 && ix.find("wiimc"));
+		CHECK(ix.findByDir("wimc") == nullptr && ix.findByDir("wiimc") == ix.find("wiimc") && ix.findByDir("WIIMC") == ix.find("wiimc"));
+	}
+	{ // the dev options
+		DevOptions o;
+		DevOptions::parseFile("delete=wiimc:everything\ndeletestepms=1500\ndeleteabort=3\n", o);
+		CHECK(o.deleteSlug == "wiimc:everything" && o.deleteStepMs == 1500 && o.deleteAbortAfter == 3);
+		CHECK(o.active().find("delete=wiimc:everything") != std::string::npos && o.active().find("deletestepms=1500") != std::string::npos &&
+		      o.active().find("deleteabort=3") != std::string::npos && o.describe().find("deleteabort=3") != std::string::npos);
+		DevOptions p;
+		DevOptions::parseFile("deletestepms=999999\ndeleteabort=-4\n", p);
+		CHECK(p.deleteStepMs == 60000 && p.deleteAbortAfter == 0);
+		CHECK(DevOptions().active().find("delete") == std::string::npos && DevOptions().describe().find("delete") == std::string::npos);
+	}
+}
+
+// Increment 12, review of 2026-12-02: M2 (a Delete with no slug), D2 (leftovers), D1 (the unreadable records the index carries), M1 (the pure dialog rules).
+static void testReview2() {
+	const CatalogRefs refs = refsOf({{"wiimc", "2.0"}, {"tiny", "2.0"}});
+	{ // M2 (the reviewer's ix.cpp): a finished no-record Delete (slug "") of one folder removes THAT folder's entry only
+		InstalledIndex ix;
+		ix.beginScan(1);
+		ScanResult r;
+		r.epoch = 1;
+		r.device = "sd";
+		r.listed = true;
+		for (const char* d : {"HandA", "HandB", "HandC"}) r.apps.push_back(sa(d, "1"));
+		r.apps.push_back(sa("Gone", "1", "gone-from-catalog"));
+		CHECK(ix.applyScan(std::move(r), 1, refs) && ix.size() == 4);
+		ix.jobDeleted("", "", "", refs); // no slug and no folder: nothing is matched (it used to remove every entry without a slug)
+		CHECK(ix.size() == 4);
+		ix.jobDeleted("", "", "handa", refs); // the folder the job was asked about (any case)
+		CHECK(ix.size() == 3 && ix.findByDir("HandA") == nullptr && ix.findByDir("HandB") && ix.findByDir("HandC") && ix.findByDir("Gone"));
+		ix.jobDeleted("", "HandB", "HandB", refs); // it left its folder behind: that entry stays (as a hand install)
+		CHECK(ix.size() == 3 && ix.findByDir("HandB"));
+		ix.jobDeleted("", "", "Gone", refs); // an entry WITH a record is not a "no slug" entry: untouched
+		CHECK(ix.size() == 3 && ix.findByDir("Gone"));
+		// Through the history step: JobView::deleteDir carries the folder.
+		JobSnapshot snap;
+		JobView d = jv(9, "", JobState::Done, JobKind::Delete);
+		d.device = "sd";
+		d.deleteDir = "HandC";
+		snap.history = {d};
+		int applied = 0;
+		CHECK(applyFinishedJobs(ix, snap, 0, "sd", refs, &applied) == 9 && applied == 1 && ix.size() == 2 && ix.findByDir("HandC") == nullptr && ix.findByDir("HandB"));
+	}
+	{ // D2: what the scan says about folders without a meta.xml (RecTemp; only those are listed)
+		RecTemp t;
+		const std::string& R = t.path;
+		put(R + "/apps/wiimc/save.dat", "the user's");                 // no meta.xml, no boot: a leftover candidate
+		put(R + "/apps/Tiny/boot.elf", "x");                          // no meta.xml but a boot file (any case): not a leftover
+		put(R + "/apps/hasmeta/readme.txt", "x");                     // no boot, but it has a meta.xml: an app
+		put(R + "/apps/hasmeta/meta.xml", metaXml("Has Meta", "1"));
+		fs::create_directories(R + "/apps/emptydir");                 // an empty folder: a candidate too
+		put(R + "/apps/BOOTCASE/BOOT.DOL", "x");
+		const ScanResult sc = scanDevice(R, "sd");
+		CHECK(scanFind(sc, "wiimc") && scanFind(sc, "wiimc")->leftoverCandidate && !scanFind(sc, "wiimc")->hasMeta);
+		CHECK(scanFind(sc, "Tiny") && !scanFind(sc, "Tiny")->leftoverCandidate);
+		CHECK(scanFind(sc, "hasmeta") && !scanFind(sc, "hasmeta")->leftoverCandidate && scanFind(sc, "hasmeta")->hasMeta);
+		CHECK(scanFind(sc, "emptydir") && scanFind(sc, "emptydir")->leftoverCandidate);
+		CHECK(scanFind(sc, "BOOTCASE") && !scanFind(sc, "BOOTCASE")->leftoverCandidate);
+		CHECK(sc.folderListings == 4); // one listing for each folder without a meta.xml, none for the one with
+		// A listing that fails is "unknown", never "leftover".
+		ScanOptions o;
+		o.ops.list = [](const std::string& dir, std::vector<std::string>& names) {
+			if (dir.find("/apps/wiimc") != std::string::npos) return false;
+			std::error_code ec;
+			names.clear();
+			for (const auto& e : fs::directory_iterator(dir, ec)) names.push_back(e.path().filename().string());
+			return !ec;
+		};
+		const ScanResult bad = scanDevice(R, "sd", o);
+		CHECK(scanFind(bad, "wiimc") && !scanFind(bad, "wiimc")->leftoverCandidate);
+		// The index: matched by name, a leftover is not an update, not counted, not "Installed"-looking for the list chip (leftover flag), and Detail's input says Leftover.
+		InstalledIndex ix;
+		ix.beginScan(1);
+		ScanResult copy = sc;
+		copy.epoch = 1;
+		CHECK(ix.applyScan(std::move(copy), 1, refs));
+		const InstalledApp* lw = ix.find("wiimc");
+		CHECK(lw && lw->leftover && lw->status == AppStatus::Installed && !lw->updatable && ix.updateCount() == 1);
+		const InstalledApp* tn = ix.find("tiny");
+		CHECK(tn && !tn->leftover && tn->status == AppStatus::UpdateAvailable && tn->updatable && ix.updateCount() == 1); // a real hand install still offers its update
+		ix.rematch(refs);
+		CHECK(ix.find("wiimc")->leftover && ix.updateCount() == 1);
+		// An Install over it makes it a real app again.
+		ix.jobInstalled("wiimc", "wiimc", "2.0", refs);
+		CHECK(ix.find("wiimc") && !ix.find("wiimc")->leftover && ix.find("wiimc")->hasManifest() && ix.find("wiimc")->status == AppStatus::Installed);
+		// A leftover that is not in the catalog is just a folder.
+		InstalledIndex nx;
+		nx.beginScan(1);
+		ScanResult c2 = sc;
+		c2.epoch = 1;
+		CHECK(nx.applyScan(std::move(c2), 1, refsOf({{"other", "1"}})) && nx.findByDir("wiimc") && !nx.findByDir("wiimc")->leftover);
+	}
+	{ // D2 (round 2, L4): a partial Delete (user files kept) is NOT a leftover before the quiet re-scan has looked: it may hold a boot.dol of the user's own
+		InstalledIndex ix;
+		ix.beginScan(1);
+		ScanResult r;
+		r.epoch = 1;
+		r.device = "sd";
+		r.listed = true;
+		r.apps = {sa("WiiMC", "1.0", "wiimc")};
+		CHECK(ix.applyScan(std::move(r), 1, refs) && ix.updateCount() == 1);
+		ix.jobDeleted("wiimc", "WiiMC", "WiiMC", refs);
+		CHECK(ix.find("wiimc") && !ix.find("wiimc")->leftover && ix.find("wiimc")->status == AppStatus::Installed && !ix.find("wiimc")->updatable && ix.updateCount() == 0 && !ix.find("wiimc")->hasManifest());
+	}
+	{ // round 2, L4: the leftover look is bounded: it stops at a boot file, and a folder with 256 or more entries is "unknown", never a leftover
+		RecTemp t;
+		const std::string& R = t.path;
+		for (int i = 0; i < 255; i++) put(R + "/apps/few/f" + std::to_string(i), "x");
+		for (int i = 0; i < 256; i++) put(R + "/apps/many/f" + std::to_string(i), "x");
+		for (int i = 0; i < 300; i++) put(R + "/apps/huge/f" + std::to_string(i), "x");
+		for (int i = 0; i < 300; i++) put(R + "/apps/bootlast/f" + std::to_string(i), "x");
+		put(R + "/apps/bootlast/Boot.Dol", "x");
+		const ScanResult sc = scanDevice(R, "sd");
+		CHECK(scanFind(sc, "few") && scanFind(sc, "few")->leftoverCandidate);
+		CHECK(scanFind(sc, "many") && !scanFind(sc, "many")->leftoverCandidate);
+		CHECK(scanFind(sc, "huge") && !scanFind(sc, "huge")->leftoverCandidate);
+		CHECK(scanFind(sc, "bootlast") && !scanFind(sc, "bootlast")->leftoverCandidate);
+		// With an injected listing the visitor stops early too (the count of names it was handed is not bounded, the decision is the same).
+		ScanOptions o;
+		o.ops.list = [](const std::string& dir, std::vector<std::string>& names) {
+			std::error_code ec;
+			names.clear();
+			for (const auto& e : fs::directory_iterator(dir, ec)) names.push_back(e.path().filename().string());
+			return !ec;
+		};
+		const ScanResult sc2 = scanDevice(R, "sd", o);
+		CHECK(scanFind(sc2, "few")->leftoverCandidate && !scanFind(sc2, "many")->leftoverCandidate && !scanFind(sc2, "bootlast")->leftoverCandidate);
+	}
+	{ // round 2: what the scan reports as damaged (Delete's whole-folder-only mode): an unreadable install journal, an installed/ folder that cannot be listed
+		RecTemp t;
+		const std::string& R = t.path;
+		put(R + "/apps/foo/meta.xml", metaXml("Foo", "1"));
+		const CatalogRefs refs = refsOf({{"foo", "1"}});
+		auto apply = [&](ScanResult sc, InstalledIndex& ix) { ix.beginScan(1); sc.epoch = 1; return ix.applyScan(std::move(sc), 1, refs); };
+		{
+			InstalledIndex ix;
+			const ScanResult sc = scanDevice(R, "sd");
+			CHECK(!sc.journalUnreadable && !sc.recordsListFailed && apply(sc, ix) && ix.recordsReadable() && !ix.journalUnreadable() && !ix.recordsListFailed());
+		}
+		put(R + "/apps/OpenShop/installed/.journal", "{ not a journal");
+		{
+			InstalledIndex ix;
+			const ScanResult sc = scanDevice(R, "sd");
+			CHECK(sc.journalUnreadable && apply(sc, ix) && !ix.recordsReadable() && ix.journalUnreadable() && !ix.recordsListFailed() && ix.unreadableRecords().empty());
+			ix.beginScan(2); // a new scan starts clean
+			CHECK(ix.recordsReadable() && !ix.journalUnreadable());
+		}
+		fs::remove(R + "/apps/OpenShop/installed/.journal");
+		put(R + "/apps/OpenShop/installed/.journal.bak", "only a damaged backup");
+		CHECK(scanDevice(R, "sd").journalUnreadable);
+		fs::remove(R + "/apps/OpenShop/installed/.journal.bak");
+		CHECK(!scanDevice(R, "sd").journalUnreadable); // cleanly missing
+		ScanOptions o;
+		o.ops.list = [](const std::string& dir, std::vector<std::string>& names) {
+			if (dir.size() >= 10 && dir.compare(dir.size() - 10, 10, "/installed") == 0) return false;
+			std::error_code ec;
+			names.clear();
+			for (const auto& e : fs::directory_iterator(dir, ec)) names.push_back(e.path().filename().string());
+			return !ec;
+		};
+		{
+			InstalledIndex ix;
+			const ScanResult sc = scanDevice(R, "sd", o);
+			CHECK(sc.recordsListFailed && !sc.journalUnreadable && apply(sc, ix) && !ix.recordsReadable() && ix.recordsListFailed() && !ix.recordsTruncated());
+		}
+		fs::remove_all(R + "/apps/OpenShop");
+		CHECK(!scanDevice(R, "sd", o).recordsListFailed); // no installed/ folder at all: nothing is recorded, nothing is damaged
+	}
+	{ // D2: Detail's wording
+		PrimaryInput in;
+		in.archiveSize = 11 * 1024 * 1024;
+		in.uncompressedSize = 34 * 1024 * 1024;
+		in.device = Device::Sd;
+		in.index = PrimaryInput::Index::Leftover;
+		in.leftoverPath = "sd:/apps/WiiMC";
+		in.installedVersion = "";
+		in.catalogVersion = "2.0";
+		PrimaryView v = primaryView(in);
+		CHECK(v.kind == PrimaryKind::Reinstall && v.label == "Reinstall" && v.enabled);
+		CHECK(v.caption.size() == 1 && v.caption[0].text == "Your files are still in sd:/apps/WiiMC");
+		in.refusal = InstallRefusal::NoArchiveUrl; // an app that cannot be installed today says so
+		CHECK(primaryView(in).kind == PrimaryKind::CantInstall);
+		in.refusal = InstallRefusal::None;
+		in.last = PrimaryInput::Last::Failed;
+		in.lastError = "boom";
+		CHECK(primaryView(in).kind == PrimaryKind::Failed);
+		in.last = PrimaryInput::Last::None;
+		in.hasActive = true;
+		in.active.state = JobState::Downloading;
+		in.active.stage = Stage::Downloading;
+		CHECK(primaryView(in).kind == PrimaryKind::Working);
+		// The no-record warning for a leftover says so, and still warns about saves and settings.
+		DeleteDialogInput di;
+		di.appName = "WiiMC";
+		di.dirs = {"WiiMC"};
+		di.hasManifest = false;
+		di.leftover = true;
+		const DeleteConfirmText ct = deleteConfirmText(di);
+		CHECK(ct.lead.find("isn't installed any more") != std::string::npos && ct.message.find("The whole sd:/apps/WiiMC folder will be deleted, including any saves or settings in it.") != std::string::npos);
+	}
+	{ // D1: the index carries the unreadable records' names (and whether the list was cut short)
+		RecTemp t;
+		const std::string& R = t.path;
+		putManifest(R, "wiimc", "1.0", "wiimc");
+		put(R + "/apps/wiimc/boot.dol", "x");
+		put(R + "/apps/OpenShop/installed/zzz.json", "{ nope");
+		const ScanResult sc = scanDevice(R, "sd");
+		CHECK(sc.corrupt == 1 && sc.corruptRecords.size() == 1 && sc.corruptRecords[0] == "apps/OpenShop/installed/zzz.json");
+		InstalledIndex ix;
+		ix.beginScan(1);
+		ScanResult c = sc;
+		c.epoch = 1;
+		CHECK(ix.applyScan(std::move(c), 1, refs) && !ix.recordsReadable() && !ix.recordsTruncated() && ix.unreadableRecords() == std::vector<std::string>{"apps/OpenShop/installed/zzz.json"});
+		ix.beginScan(2);
+		CHECK(ix.recordsReadable() && ix.unreadableRecords().empty());
+		ScanResult cut;
+		cut.epoch = 2;
+		cut.manifestsTruncated = true;
+		CHECK(ix.applyScan(std::move(cut), 2, refs) && ix.recordsTruncated() && !ix.recordsReadable());
+		ix.beginScan(3);
+		ix.scanFailed();
+		CHECK(ix.recordsTruncated() && !ix.recordsReadable()); // nothing known: no delete at all
+	}
+	{ // M1: the pure rules behind the scope dialog
+		CHECK(kScopeArmMs >= 800 && kScopeArmMs > 250);
+		CHECK(!confirmArmed(1000 + kScopeArmMs - 1, 1000 + kScopeArmMs) && confirmArmed(1000 + kScopeArmMs, 1000 + kScopeArmMs));
+		CHECK(!pointerMovedSince(true, 100, 100, true, 103, 102) && pointerMovedSince(true, 100, 100, true, 108, 100) && pointerMovedSince(true, 100, 100, true, 100, 90));
+		CHECK(!pointerMovedSince(true, 100, 100, false, 500, 500));  // no pointer on screen: not a move
+		CHECK(pointerMovedSince(false, 0, 0, true, 5, 5));           // it was not aimed at the screen and now is
+		CHECK(!pointerMovedSince(false, 0, 0, false, 0, 0));
+		// A pointer click before the pointer has moved is ignored; a D-pad / keyboard choice and a dialog that does not ask for it are not.
+		CHECK(!pointerChoiceAllowed(true, false, true, true));
+		CHECK(pointerChoiceAllowed(true, true, true, true));
+		CHECK(pointerChoiceAllowed(true, false, false, true) && pointerChoiceAllowed(true, false, true, false));
+		CHECK(pointerChoiceAllowed(false, false, true, true));
+	}
+}
+
 static void testInstalledIndex() {
 	// version status
 	CHECK(statusFor("1.0", "1.0") == AppStatus::Installed && statusFor("v1.0", "1.0.0") == AppStatus::Installed);
@@ -3213,7 +3593,7 @@ static void testInstalledIndex() {
 	CHECK(ix.find("Eject_DVD")->status == AppStatus::Installed && ix.find("Eject_DVD")->hasManifest() && ix.updateCount() == 0 && ix.size() == 6);
 	ix.jobInstalled("newapp", "newapp", "1", refsOf({{"newapp", "1"}})); // a first install adds an entry
 	CHECK(ix.size() == 7 && ix.find("newapp") && ix.find("newapp")->status == AppStatus::Installed);
-	ix.jobDeleted("newapp", "", refs);
+	ix.jobDeleted("newapp", "", "", refs);
 	CHECK(ix.size() == 6 && ix.find("newapp") == nullptr);
 
 	// A stale scan (the apps device changed meanwhile) or a cancelled one is dropped and changes nothing.
@@ -3434,22 +3814,23 @@ static void testIndexReviewFixes() {
 	{
 		const CatalogRefs refs = refsOf({{"wiimc", "2.0"}, {"tiny", "2.0"}});
 		InstalledIndex ix;
-		ix.jobDeleted("wiimc", "", refs); // Idle: nothing happens
+		ix.jobDeleted("wiimc", "", "", refs); // Idle: nothing happens
 		CHECK(ix.size() == 0 && ix.state() == InstalledIndex::State::Idle);
 		ix.beginScan(1);
 		ScanResult r;
 		r.epoch = 1;
 		r.apps = {sa("WiiMC", "1.0", "wiimc"), sa("tiny", "1.0", "tiny"), sa("other", "1")};
 		CHECK(ix.applyScan(std::move(r), 1, refs) && ix.size() == 3 && ix.updateCount() == 2);
-		ix.jobDeleted("tiny", "", refs); // the folder is gone too
+		ix.jobDeleted("tiny", "", "", refs); // the folder is gone too
 		CHECK(ix.size() == 2 && ix.find("tiny") == nullptr && ix.updateCount() == 1);
-		ix.jobDeleted("wiimc", "wiimc", refs); // the folder stays (case-insensitive name)
+		ix.jobDeleted("wiimc", "wiimc", "", refs); // the folder stays (case-insensitive name)
 		CHECK(ix.size() == 2 && ix.find("wiimc") && !ix.find("wiimc")->hasManifest() && ix.find("wiimc")->dir == "WiiMC" && ix.find("wiimc")->version.empty());
-		CHECK(ix.find("wiimc")->status == AppStatus::UpdateAvailable); // what a rescan would say for a folder with no version
-		ix.jobDeleted("nothing", "x", refs); // an unknown slug changes nothing
+		// D2 + round 2 L4: the folder a partial Delete leaves is "unknown" until a rescan has looked (never a leftover without evidence): no "Update to...", not counted.
+		CHECK(!ix.find("wiimc")->leftover && ix.find("wiimc")->status == AppStatus::Installed && !ix.find("wiimc")->updatable && ix.updateCount() == 0);
+		ix.jobDeleted("nothing", "x", "", refs); // an unknown slug changes nothing
 		CHECK(ix.size() == 2);
 		ix.beginScan(2);
-		ix.jobDeleted("wiimc", "", refs); // Scanning: the scan that is out sees the card as it is
+		ix.jobDeleted("wiimc", "", "", refs); // Scanning: the scan that is out sees the card as it is
 		CHECK(ix.size() == 0 && ix.state() == InstalledIndex::State::Scanning);
 	}
 	// L8: the history -> index step, pure. Newest first in the snapshot, applied oldest first, each job once, only Done jobs of the apps device.
@@ -3477,7 +3858,7 @@ static void testIndexReviewFixes() {
 		                internal,                                            // 8 internal
 		                done(7, "wiimc", JobKind::Update, "7.7", "WiiMC", "usb"), // 7 other device
 		                done(6, "devjob1", JobKind::Install, "1", "x"),      // 6 dev job
-		                done(5, "gone", JobKind::Delete, "", "gone"),        // 5 delete: the entry goes
+		                done(5, "gone", JobKind::Delete, "", ""),            // 5 delete (nothing left behind): the entry goes
 		                done(4, "newapp", JobKind::Install, "1", "newapp"),  // 4 a first install
 		                done(3, "wiimc", JobKind::Update, "1.3.0", "WiiMC"), // 3 update (older than 4..: applied first)
 		                done(2, "wiimc", JobKind::Install, "1.1.0", "WiiMC")}; // 2 applied before 3
@@ -3600,6 +3981,8 @@ int main() {
 	testInstallDevOption();
 	testScanDevice();
 	testScanEdges();
+	testDeleteFactsAndRefresh();
+	testReview2();
 	testInstalledIndex();
 	testIndexPrimaryViews();
 	testIndexReviewFixes();

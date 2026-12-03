@@ -41,7 +41,7 @@ bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& s
 	Rect g = r.inset(-2.0f * hov);
 	float rad = spec.radius >= 0 ? std::min(spec.radius, std::min(g.w, g.h) / 2) : std::min(g.w, g.h) / 2;
 	const theme::Gloss& gloss = glossFor(spec.style);
-	Color fg = gloss.text;
+	Color fg = spec.labelColor.value_or(gloss.text);
 	const int fontSize = spec.fontSize;
 	const std::optional<Icon>& icon = spec.icon;
 

@@ -301,6 +301,47 @@ JournalLoad loadJournal(const std::string& root, std::string_view device, const 
 	return r;
 }
 
+JournalState journalState(const std::string& root, std::string_view device, const FileOps& ops) {
+	const JournalLoad jl = loadJournal(root, device, ops);
+	if (jl.status == LoadStatus::Corrupt) return JournalState::Unreadable;
+	if (jl.status != LoadStatus::Missing) return JournalState::Readable;
+	const std::string jp = journalPath(root);
+	// "Missing" must be a clean ENOENT on both files; a stat error, or a backup with no journal, cannot be told apart from damage.
+	if (presenceOf(jp, ops) != Presence::Absent || presenceOf(jp + ".bak", ops) != Presence::Absent) return JournalState::Unreadable;
+	return JournalState::Clear;
+}
+
+bool journalTextNames(const std::string& root, const std::string& slug, const std::string& dir, const FileOps& ops) {
+	// Lower case, every backslash a '/', runs of '/' one: "Apps\\\\Foo", the JSON-escaped "apps\\/foo" and "apps/foo" read alike.
+	auto flat = [](const std::string& t) {
+		std::string o;
+		o.reserve(t.size());
+		for (char c : t) {
+			if (c == '\\') c = '/';
+			if (c == '/' && !o.empty() && o.back() == '/') continue;
+			o += (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+		}
+		return o;
+	};
+	// A match counts only when the name ends there (round 3, L1): "apps/foo.old" and "apps/foo2" are other folders, "apps/foo/", "apps/foo\"" and "apps/foo\\" are not.
+	auto nameChar = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'; };
+	auto hasName = [&](const std::string& t, const std::string& needle) {
+		for (size_t at = t.find(needle); at != std::string::npos; at = t.find(needle, at + 1)) {
+			const size_t e = at + needle.size();
+			if (e >= t.size() || !nameChar(t[e])) return true;
+		}
+		return false;
+	};
+	const std::string quoted = "\"" + flat(slug), folder = "apps/" + flat(dir); // (the closing quote of a slug may be "\\\"" once flattened: the boundary check covers both)
+	for (const std::string& p : {journalPath(root), journalPath(root) + ".bak"}) {
+		const rec::Read rd = rec::readRecord(p, kMaxJournalBytes, ops);
+		if (rd.result != rec::ReadResult::Ok) continue;
+		const std::string t = flat(rd.text);
+		if ((!slug.empty() && hasName(t, quoted)) || (!dir.empty() && hasName(t, folder))) return true;
+	}
+	return false;
+}
+
 bool removeJournal(const std::string& root, const FileOps& ops) { return rec::removeRecord(journalPath(root), ops); }
 
 } // namespace install

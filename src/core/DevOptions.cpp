@@ -96,6 +96,9 @@ void DevOptions::parseFile(const std::string& text, DevOptions& o) {
 		else if (key == "install") o.installSlug = val;
 		else if (key == "badmd5") o.testBadMd5 = truthy(val);
 		else if (key == "undeclared") o.undeclared = val;
+		else if (key == "delete") o.deleteSlug = val;
+		else if (key == "deletestepms") o.deleteStepMs = std::clamp(parseNonNegative(val), 0, 60000);
+		else if (key == "deleteabort") o.deleteAbortAfter = std::clamp(parseNonNegative(val), 0, 100000);
 	}
 }
 
@@ -137,6 +140,9 @@ DevOptions DevOptions::load(const std::string& dataDir) {
 	if (const char* v = std::getenv("OPENSHOP_DEV_INSTALL"); v && *v) o.installSlug = trim(v);
 	if (const char* v = std::getenv("OPENSHOP_TEST_BAD_MD5"); v && *v) o.testBadMd5 = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_UNDECLARED"); v && *v) o.undeclared = trim(v);
+	if (const char* v = std::getenv("OPENSHOP_DEV_DELETE"); v && *v) o.deleteSlug = trim(v);
+	if (const char* v = std::getenv("OPENSHOP_DELETE_STEP_MS"); v && *v) o.deleteStepMs = std::clamp(parseNonNegative(v), 0, 60000);
+	if (const char* v = std::getenv("OPENSHOP_DELETE_ABORT"); v && *v) o.deleteAbortAfter = std::clamp(parseNonNegative(v), 0, 100000);
 	return o;
 }
 
@@ -163,7 +169,9 @@ std::string DevOptions::describe() const {
 	                    : std::string()) +
 	       (devToast.empty() ? std::string() : " devtoast=" + devToast) +
 	       (installSlug.empty() ? std::string() : " install=" + installSlug) + (testBadMd5 ? " badmd5=1" : "") +
-	       (undeclared.empty() ? std::string() : " undeclared=" + undeclared) +
+	       (undeclared.empty() ? std::string() : " undeclared=" + undeclared) + (deleteSlug.empty() ? std::string() : " delete=" + deleteSlug) +
+	       (deleteStepMs > 0 ? " deletestepms=" + std::to_string(deleteStepMs) : std::string()) +
+	       (deleteAbortAfter > 0 ? " deleteabort=" + std::to_string(deleteAbortAfter) : std::string()) +
 	       (nettest.empty() && nettestBg.empty() ? std::string() : " nettest=" + nettest + " nettestbg=" + nettestBg + " nettestquit=" + (nettestQuit ? "1" : "0"));
 }
 
@@ -201,6 +209,9 @@ std::string DevOptions::active() const {
 	if (devJobs > 0 && !devJobFailKind.empty()) add("devjobfailkind=" + devJobFailKind);
 	if (!devToast.empty()) add("devtoast=" + devToast);
 	if (!undeclared.empty()) add("undeclared=" + undeclared);
+	if (!deleteSlug.empty()) add("delete=" + deleteSlug);
+	if (deleteStepMs > 0) add("deletestepms=" + std::to_string(deleteStepMs));
+	if (deleteAbortAfter > 0) add("deleteabort=" + std::to_string(deleteAbortAfter));
 	if (testBadMd5) add("badmd5=1"); // it also applies to Detail's Download and Try again, so it counts without install=
 	if (!nettest.empty() || !nettestBg.empty() || nettestQuit) add("nettest=" + nettest + " nettestbg=" + nettestBg);
 	return out;

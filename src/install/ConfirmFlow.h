@@ -39,4 +39,22 @@ inline ConfirmDecision decideConfirmation(const JobSnapshot& snap, bool dialogOp
 // A job-question dialog ignores Confirm and clicks until `armAtMs` (wrap-safe); 0 = armed from the start.
 inline bool confirmArmed(uint32_t now, uint32_t armAtMs) { return armAtMs == 0 || static_cast<int32_t>(now - armAtMs) >= 0; }
 
+// Delete's scope dialog (Increment 12 review M1): it arms later than the other questions, and ignores POINTER clicks until the pointer has moved
+// since the dialog's first drawn frame (a click that opened it, or a held A, then cannot land on one of its stacked buttons).
+constexpr uint32_t kScopeArmMs = 800;
+constexpr float kPointerMovedPx = 8.0f;
+// The pointer counts as moved when it was not aimed at the screen when the dialog opened and is now, or when it is now more than kPointerMovedPx
+// (Manhattan distance, layout pixels) from where it was.
+inline bool pointerMovedSince(bool armValid, float armX, float armY, bool valid, float x, float y) {
+	if (!valid) return false;
+	if (!armValid) return true;
+	const float dx = x > armX ? x - armX : armX - x, dy = y > armY ? y - armY : armY - y;
+	return dx + dy >= kPointerMovedPx;
+}
+// A choice made by a click is let through unless the dialog wants the pointer to move first, no move has happened, and the choice came from the pointer
+// (pointer mode with a pointer on the screen). D-pad and keyboard choices are governed by the arming delay alone.
+inline bool pointerChoiceAllowed(bool needPointerMove, bool pointerMoved, bool pointerMode, bool pointerValid) {
+	return !needPointerMove || pointerMoved || !pointerMode || !pointerValid;
+}
+
 } // namespace install

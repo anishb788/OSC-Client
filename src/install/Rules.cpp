@@ -272,6 +272,66 @@ std::string foldKeyUnicode(std::string_view path) {
 	return out;
 }
 
+namespace {
+// The spelling-insensitive form claimKey works on: '\\' -> '/', a leading "sd:" / "usb:" (any case) dropped, empty and "." segments dropped, trailing dots
+// and spaces of every segment stripped (a segment that is then empty is dropped), no leading '/'. Segments are joined with '/'.
+std::string normaliseClaim(std::string_view path) {
+	std::string s(path);
+	for (char& c : s)
+		if (c == '\\') c = '/';
+	size_t start = 0;
+	for (const char* dev : {"sd:", "usb:"}) {
+		const size_t n = std::char_traits<char>::length(dev);
+		if (s.size() >= n && ieq(std::string_view(s).substr(0, n), dev)) { start = n; break; }
+	}
+	std::string out;
+	out.reserve(s.size());
+	size_t i = start;
+	while (i <= s.size()) {
+		size_t j = s.find('/', i);
+		if (j == std::string::npos) j = s.size();
+		size_t e = j;
+		while (e > i && (s[e - 1] == '.' || s[e - 1] == ' ')) e--;
+		if (e > i) {
+			if (!out.empty()) out += '/';
+			out.append(s, i, e - i);
+		}
+		i = j + 1;
+	}
+	return out;
+}
+} // namespace
+
+std::string claimKey(std::string_view rawPath) {
+	const std::string norm = normaliseClaim(rawPath);
+	const std::string_view path = norm;
+	std::string out;
+	out.reserve(path.size());
+	for (size_t i = 0; i < path.size();) {
+		const unsigned char b = (unsigned char)path[i];
+		if (b < 0x80) { out += (char)lowerChar((char)b); i++; continue; }
+		const size_t len = (b >= 0xC2 && b <= 0xDF) ? 2 : (b >= 0xE0 && b <= 0xEF) ? 3 : (b >= 0xF0 && b <= 0xF4) ? 4 : 1;
+		size_t used = 1;
+		uint32_t cp = len == 2 ? (b & 0x1Fu) : len == 3 ? (b & 0x0Fu) : len == 4 ? (b & 0x07u) : 0;
+		bool ok = len > 1 && i + len <= path.size();
+		for (size_t k = 1; ok && k < len; k++) {
+			const unsigned char cb = (unsigned char)path[i + k];
+			if ((cb & 0xC0) != 0x80) ok = false;
+			else cp = (cp << 6) | (cb & 0x3Fu);
+		}
+		if (ok) used = len;
+		char c = '\x01';
+		if (ok) {
+			if (cp == 0x130 || cp == 0x131) c = 'i';
+			else if (cp == 0x17F) c = 's';
+			else if (cp == 0x212A) c = 'k';
+		}
+		out += c;
+		i += used;
+	}
+	return out;
+}
+
 bool isAppsRoot(std::string_view topSegment) { return ieq(topSegment, "apps"); }
 
 bool isSystemRoot(std::string_view topSegment) {

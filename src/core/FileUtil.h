@@ -79,6 +79,10 @@ bool makeDirs(const std::string& dir, const FileOps& ops = {});
 // The names (not paths) of the entries in `dir`, without "." and "..". False if the directory cannot be opened.
 bool listDir(const std::string& dir, std::vector<std::string>& names, const FileOps& ops = {});
 
+// Visits the entry names of `dir` one at a time (no "." / ".."), stopping when `visit` returns false: a listing that never holds the whole directory in
+// memory and can stop early. False if the directory cannot be opened.
+bool forEachEntry(const std::string& dir, const std::function<bool(const std::string&)>& visit, const FileOps& ops = {});
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Directory helpers (Increment 2a). Every disk step of M3 (staging cleanup, commit, Delete) goes through these.
 
@@ -123,8 +127,22 @@ struct RemoveResult {
 	size_t dirs = 0;       // directories removed (including `path`)
 	size_t errors = 0;     // entries that could not be removed
 	bool stopped = false;  // the `stop` poll answered true: the walk ended early, ok is false and the tree is partly gone
+	bool notEmpty = false; // RemoveKind::EmptyDir only: the directory has entries, so it was left alone (ok is false, errors 0)
 	std::string error;     // the first problem (why it was refused, or the first failing path and step)
 };
+
+// What removeTree may remove at `path` (M3 Increment 12: Delete removes the files and empty folders a manifest lists one by one, and must not
+// be able to take a whole tree when a listed "file" is a folder by now, or a listed "empty folder" has gained the user's files).
+//   Tree      the path and everything below it (the default, the behaviour above).
+//   File      exactly one non-directory: a regular file, or a symlink (unlinked, never followed). A directory at `path` is REFUSED
+//             (refused=true, nothing touched).
+//   EmptyDir  exactly one real directory, only when it has no entries (rmdir; on PC the unlink is atomic with the emptiness test). A file or
+//             symlink at `path` is REFUSED; a non-empty directory is left alone (notEmpty=true, ok=false, errors 0). The one relaxation:
+//             `mustBeUnder` may be the device root itself, so an empty folder OpenShop created directly under it ("<root>/Snes9xRX") can go,
+//             and then ONLY a folder directly under the root (a deeper `path` is refused, review L1); `path` is still never the root,
+//             "<root>/apps" or "<root>/apps/OpenShop" (or inside it).
+// Every guard below (roots, normalisation, ".." and FAT alias refusal, strictly under mustBeUnder, the apps/OpenShop rule) applies to all kinds.
+enum class RemoveKind { Tree, File, EmptyDir };
 
 // Removes `path` and everything below it, deepest first, one entry at a time. Nothing outside `path` is touched, and a
 // symlink (PC) is unlinked, never followed. It REFUSES (refused=true, nothing touched) unless all of this holds:
@@ -166,7 +184,7 @@ struct RemoveResult {
 // and the tree is left partly deleted (the directories on the way down are NOT removed, so what remains is an ordinary, smaller
 // tree). That state is safe to retry: removeTree on the same path later finishes the job.
 RemoveResult removeTree(const std::string& path, const std::string& mustBeUnder, const std::vector<std::string>& roots,
-                        const FileOps& ops = {}, const std::function<bool()>& stop = nullptr);
+                        const FileOps& ops = {}, const std::function<bool()>& stop = nullptr, RemoveKind kind = RemoveKind::Tree);
 
 // ---- commitDir -------------------------------------------------------------------------------------------------------
 

@@ -6,6 +6,8 @@
 
 #include "core/Log.h"
 #include "install/Jobs.h"
+#include "install/Journal.h"
+#include "install/RecordIo.h"
 #include "install/Manifest.h"
 #include "install/MetaXml.h"
 #include "install/Rules.h"
@@ -22,6 +24,20 @@ std::string dirOf(const std::string& p) {
 	if (slash == std::string::npos || slash + 1 >= p.size()) return {};
 	return p.substr(slash + 1);
 }
+
+// The ownership lookup the Delete facts need, WITHOUT the per-file index of every manifest (that would cost tens of MB on the Wii for a few
+// numbers): the app dirs of every manifest, and only the paths OUTSIDE apps/ (files and created dirs), which are few.
+ManifestIndex liteIndex(const std::vector<Manifest>& all) {
+	ManifestIndex ix;
+	for (const Manifest& m : all) {
+		for (const ManifestDir& d : m.dirs) indexAddClaim(ix, d.path, m.slug, true); // every path claims, valid or not (see buildManifestIndex)
+		for (const ManifestPath& p : m.createdDirs) indexAddClaim(ix, p.path, m.slug, false);
+		for (const ManifestFile& f : m.files) indexAddClaim(ix, f.path, m.slug, false);
+	}
+	return ix;
+}
+
+constexpr size_t kLeftoverLookMax = 256; // entries of a folder's top level looked at before the leftover check gives up ("unknown")
 
 enum class MetaRead { Found, NotThere, Unreadable };
 
@@ -75,13 +91,34 @@ ScanResult scanDevice(const std::string& root, const std::string& device, const 
 	// ---- 2. the manifests of THIS device (a record for the other device comes back in corrupt[]: a copied card is foreign) ----
 	ManifestList ml = listManifests(root, device, opt.ops);
 	r.manifestsTruncated = ml.truncated;
+	if (!ml.listed) { // not listed is "no apps recorded" only when installed/ is really absent
+		const Presence ip = presenceOf(rec::installedDir(root), opt.ops);
+		r.recordsListFailed = ip != Presence::Absent;
+	}
+	r.journalUnreadable = journalState(root, device, opt.ops) == JournalState::Unreadable;
 	r.corrupt = (int)ml.corrupt.size();
+	for (const std::string& c : ml.corrupt)
+		if (r.corruptRecords.size() < 8) r.corruptRecords.push_back(manifestRelPath(c));
 	r.manifests = (int)ml.manifests.size();
 	const uint32_t t2 = now(opt);
 	r.manifestMs = t2 - t1;
 	if (isCancelled(opt)) { r.cancelled = true; return r; }
 
 	std::unordered_set<std::string> covered; // folded names of every folder a manifest lists, installed or not
+	const ManifestIndex lite = liteIndex(ml.manifests);
+	Ownership own;
+	own.known = !ml.truncated && ml.corrupt.empty() && !r.recordsListFailed; // an unreadable record could own anything: Delete's dialogs then offer nothing
+	own.others = &lite;
+	// Delete's L3 check (a folder not named like the app qualifies for "Everything" only while one of its listed files is still there): a stat or two.
+	const FsView fsView = [&](const std::string& rel) {
+		FileStat st;
+		switch (presenceOf(root + "/" + rel, opt.ops, &st)) {
+		case Presence::Absent: return PathKind::Absent;
+		case Presence::Error: return PathKind::Error;
+		case Presence::Present: break;
+		}
+		return st.isLink ? PathKind::Link : st.isDir ? PathKind::Dir : PathKind::File;
+	};
 	for (const Manifest& m : ml.manifests) {
 		const std::string slugKey = foldKeyUnicode(m.slug);
 		std::string primary;       // the real folder name of the app's own folder
@@ -110,6 +147,8 @@ ScanResult scanDevice(const std::string& root, const std::string& device, const 
 		a.dir = primary;
 		a.manifestSlug = m.slug;
 		a.version = m.version;
+		own.exceptSlug = m.slug;
+		a.facts = deleteFacts(m, own, fsView);
 		if (a.version.empty()) { // no version in the record: the meta.xml may have one (one open)
 			MetaInfo mi;
 			r.metaOpened++;
@@ -147,6 +186,17 @@ ScanResult scanDevice(const std::string& root, const std::string& device, const 
 			FileStat st;
 			r.statCalls++;
 			if (presenceOf(appsDir + "/" + n, opt.ops, &st) != Presence::Present || !st.isDir) continue;
+			// A folder without a meta.xml: is it what a partial Delete leaves (the user's own files, nothing that runs)? A bounded look at its top level: it
+			// stops at the first boot file (not a leftover) and after kLeftoverLookMax entries (unknown, so NOT a leftover: only evidence marks one).
+			r.folderListings++;
+			bool boot = false;
+			size_t seen = 0;
+			const bool opened = forEachEntry(appsDir + "/" + n, [&](const std::string& e) {
+				const std::string k = foldKey(e);
+				if (k == "boot.dol" || k == "boot.elf") { boot = true; return false; }
+				return ++seen < kLeftoverLookMax;
+			}, opt.ops);
+			a.leftoverCandidate = opened && !boot && seen < kLeftoverLookMax;
 		}
 		r.apps.push_back(std::move(a));
 	}
@@ -180,6 +230,10 @@ void InstalledIndex::beginScan(uint32_t epoch) {
 	apps_.shrink_to_fit();
 	rebuildLookup();
 	ownershipKnown_ = true;
+	recordsReadable_ = true;
+	recordsTruncated_ = false;
+	recordsListFailed_ = journalUnreadable_ = false;
+	corruptRecords_.clear();
 	epoch_ = epoch;
 	state_ = State::Scanning;
 }
@@ -189,11 +243,22 @@ void InstalledIndex::clear() {
 	apps_.shrink_to_fit();
 	rebuildLookup();
 	ownershipKnown_ = true;
+	recordsReadable_ = true;
+	recordsTruncated_ = false;
+	recordsListFailed_ = journalUnreadable_ = false;
+	corruptRecords_.clear();
 	state_ = State::Idle;
 }
 
 bool InstalledIndex::applyScan(ScanResult&& r, uint32_t currentEpoch, const CatalogRefs& refs) {
-	if (r.cancelled || r.epoch != currentEpoch || state_ != State::Scanning || r.epoch != epoch_) {
+	if (r.refresh) {
+		// A quiet re-scan: it replaces the list in place, but only into a Ready index of the same device epoch. During a full scan it is dropped
+		// (that scan reads the card as it is now), and after a switch it is stale.
+		if (r.cancelled || r.epoch != currentEpoch || state_ != State::Ready || r.epoch != epoch_) {
+			LOG("scan[%s]: refresh dropped (%s)", r.device.c_str(), r.cancelled ? "cancelled" : r.epoch != currentEpoch ? "the apps device changed meanwhile" : "no index to refresh");
+			return false;
+		}
+	} else if (r.cancelled || r.epoch != currentEpoch || state_ != State::Scanning || r.epoch != epoch_) {
 		LOG("scan[%s]: result dropped (%s)", r.device.c_str(), r.cancelled ? "cancelled" : r.epoch != currentEpoch ? "the apps device changed meanwhile" : "no scan is waiting for it");
 		return false;
 	}
@@ -205,6 +270,11 @@ bool InstalledIndex::applyScan(ScanResult&& r, uint32_t currentEpoch, const Cata
 		apps_.push_back(std::move(ia));
 	}
 	ownershipKnown_ = !r.foldersTruncated && !r.manifestsTruncated;
+	recordsReadable_ = !r.manifestsTruncated && r.corrupt == 0 && !r.recordsListFailed && !r.journalUnreadable;
+	recordsTruncated_ = r.manifestsTruncated;
+	recordsListFailed_ = r.recordsListFailed;
+	journalUnreadable_ = r.journalUnreadable;
+	corruptRecords_ = std::move(r.corruptRecords);
 	state_ = State::Ready;
 	rematch(refs);
 	return true;
@@ -215,6 +285,10 @@ void InstalledIndex::scanFailed() {
 	rebuildLookup();
 	state_ = State::Ready;
 	ownershipKnown_ = false;
+	recordsReadable_ = false;
+	recordsTruncated_ = true; // nothing is known (the list is empty, so no app can be asked about anyway)
+	recordsListFailed_ = journalUnreadable_ = false;
+	corruptRecords_.clear();
 }
 
 void InstalledIndex::rematch(const CatalogRefs& refs) {
@@ -222,6 +296,13 @@ void InstalledIndex::rematch(const CatalogRefs& refs) {
 	auto apply = [&](InstalledApp& a, const CatalogRef& c) {
 		a.slug = c.slug;
 		a.catalogVersion = c.version;
+		// A leftover (a folder named like the app with nothing of the app in it) is not an installed app (D2): never an update.
+		if (a.leftoverCandidate && !a.hasManifest()) {
+			a.leftover = true;
+			a.status = AppStatus::Installed;
+			a.updatable = false;
+			return;
+		}
 		// An unreadable meta.xml means an UNKNOWN version, which is not the same as a missing one: no false "Update available".
 		a.status = a.metaUnreadable && a.version.empty() ? AppStatus::Installed : statusFor(a.version, c.version);
 		a.updatable = a.status == AppStatus::UpdateAvailable && c.installable && ownershipKnown_;
@@ -231,6 +312,7 @@ void InstalledIndex::rematch(const CatalogRefs& refs) {
 		a.catalogVersion.clear();
 		a.status = AppStatus::NotInCatalog;
 		a.updatable = false;
+		a.leftover = false;
 	};
 	// Pass 1: apps with a manifest, by the manifest's slug. A slug that is not in the catalog (the app left it) stays unmatched.
 	for (InstalledApp& a : apps_) {
@@ -271,6 +353,13 @@ const InstalledApp* InstalledIndex::find(const std::string& slug) const {
 	return it == bySlug_.end() ? nullptr : &apps_[it->second];
 }
 
+const InstalledApp* InstalledIndex::findByDir(const std::string& dir) const {
+	const std::string key = foldKeyUnicode(dir);
+	for (const InstalledApp& a : apps_)
+		if (foldKeyUnicode(a.dir) == key) return &a;
+	return nullptr;
+}
+
 void InstalledIndex::jobInstalled(const std::string& slug, const std::string& dir, const std::string& version, const CatalogRefs& refs) {
 	if (state_ == State::Idle) return; // no apps device: nothing is shown
 	const std::string slugKey = foldKey(slug), dirKey = foldKeyUnicode(dir.empty() ? slug : dir);
@@ -288,23 +377,35 @@ void InstalledIndex::jobInstalled(const std::string& slug, const std::string& di
 	at->manifestSlug = slug;
 	at->version = version;
 	at->metaUnreadable = false;
+	at->leftoverCandidate = false;
+	at->facts = DeleteFacts(); // unknown until the quiet re-scan after this job has read the new record
 	// meta.xml facts of a hand install no longer matter (the manifest's version is the installed one); keep the name for "not in catalog".
 	if (state_ == State::Scanning) return; // the scan that is out will see the new state itself (the job ran before it was queued)
 	rematch(refs);
 }
 
-void InstalledIndex::jobDeleted(const std::string& slug, const std::string& remainingDir, const CatalogRefs& refs) {
+void InstalledIndex::jobDeleted(const std::string& slug, const std::string& remainingDir, const std::string& deletedDir, const CatalogRefs& refs) {
 	if (state_ == State::Idle) return;
 	const std::string key = foldKey(slug), keep = remainingDir.empty() ? std::string() : foldKeyUnicode(remainingDir);
+	const std::string dirKey = deletedDir.empty() ? std::string() : foldKeyUnicode(deletedDir);
 	for (auto it = apps_.begin(); it != apps_.end();) {
 		InstalledApp& a = *it;
-		if (!((a.hasManifest() && foldKey(a.manifestSlug) == key) || foldKey(a.slug) == key)) { ++it; continue; }
+		// An entry belongs to the job by its slug. A job with NO slug (a "Not in catalog" folder, Increment 12 review M2) belongs to the entry of the folder it
+		// was asked about and to no other: never "every entry without a slug".
+		bool mine = false;
+		if (!slug.empty()) mine = (a.hasManifest() && foldKey(a.manifestSlug) == key) || (!a.slug.empty() && foldKey(a.slug) == key);
+		else mine = !dirKey.empty() && !a.hasManifest() && foldKeyUnicode(a.dir) == dirKey;
+		if (!mine) { ++it; continue; }
 		if (!keep.empty() && foldKeyUnicode(a.dir) == keep) {
 			// The folder is still on the device: it is a hand install now (its manifest is gone), and its version is unknown until a
-			// rescan reads its meta.xml (which Delete may have removed too).
+			// rescan reads its meta.xml (which Delete may have removed too). Until then it is NOT marked a leftover (D2) without evidence: the folder may hold a boot.dol
+			// of the user's own, and "Reinstall" must never show for one. Its version is unknown (Installed, never "Update to...") until the quiet re-scan has looked.
 			a.manifestSlug.clear();
 			a.version.clear();
 			a.hasMeta = false;
+			a.leftoverCandidate = false; // no evidence yet (the folder may hold a boot.dol of the user's own): the quiet re-scan decides; never "Reinstall" before it has looked
+			a.metaUnreadable = true;     // version unknown, so no "Update to..." either (statusFor is not asked: Installed until the re-scan)
+			a.facts = DeleteFacts();
 			++it;
 		} else {
 			it = apps_.erase(it);
@@ -314,7 +415,7 @@ void InstalledIndex::jobDeleted(const std::string& slug, const std::string& rema
 	rematch(refs);
 }
 
-JobId applyFinishedJobs(InstalledIndex& ix, const JobSnapshot& snap, JobId lastSeen, const std::string& appsDeviceId, const CatalogRefs& refs) {
+JobId applyFinishedJobs(InstalledIndex& ix, const JobSnapshot& snap, JobId lastSeen, const std::string& appsDeviceId, const CatalogRefs& refs, int* applied) {
 	JobId newest = lastSeen;
 	for (auto it = snap.history.rbegin(); it != snap.history.rend(); ++it) {
 		const JobView& v = *it;
@@ -325,11 +426,14 @@ JobId applyFinishedJobs(InstalledIndex& ix, const JobSnapshot& snap, JobId lastS
 		if (v.kind == JobKind::Install || v.kind == JobKind::Update) {
 			if (v.slug.empty() || v.slug.rfind("devjob", 0) == 0) continue;
 			ix.jobInstalled(v.slug, v.dir, v.version, refs);
+			if (applied) (*applied)++;
 			LOG("index: %s %s, now %s in apps/%s%s", v.slug.c_str(), v.kind == JobKind::Update ? "updated" : "installed", v.version.c_str(), v.dir.c_str(),
 			    ix.find(v.slug) ? "" : " (not matched to the catalog)");
 		} else if (v.kind == JobKind::Delete) {
-			// Increment 12: Delete reports the app folder it left behind (user files kept), which stays as a hand install; "" until then.
-			ix.jobDeleted(v.slug, std::string(), refs);
+			// A Delete reports the app folder it left behind (user files kept) in `dir`; that folder stays as a hand install, "" = nothing left.
+			ix.jobDeleted(v.slug, v.dir, v.deleteDir, refs);
+			if (applied) (*applied)++;
+			LOG("index: %s deleted%s%s", v.slug.c_str(), v.dir.empty() ? "" : ", the folder apps/", v.dir.empty() ? "" : (v.dir + " is still on the device").c_str());
 		}
 	}
 	return newest;

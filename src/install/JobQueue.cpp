@@ -45,6 +45,7 @@ const char* stageLabel(Stage s) {
 	case Stage::Cleaning: return "Cleaning up";
 	case Stage::Scanning: return "Checking installed apps";
 	case Stage::Sleeping: return "Working";
+	case Stage::Deleting: return "Deleting";
 	}
 	return "?";
 }
@@ -61,7 +62,8 @@ JobState stateForStage(Stage s) {
 	case Stage::Committing:
 	case Stage::Cleaning:
 	case Stage::Scanning:
-	case Stage::Sleeping: return JobState::Installing;
+	case Stage::Sleeping:
+	case Stage::Deleting: return JobState::Installing;
 	}
 	return JobState::Installing;
 }

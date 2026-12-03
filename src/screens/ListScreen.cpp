@@ -131,7 +131,8 @@ private:
 		// "Update available" only for `updatable` (installable, ownership known): the same rule as the Home count; any other matched app reads
 		// "Installed" (Detail shows "Can't be installed" for a non-installable one).
 		float nameW = textW;
-		if (const install::InstalledApp* ia = app.installed().find(a.slug)) {
+		// A "leftover" (only the user's own files are left after a partial Delete) gets no chip: the app is not installed (Detail says "Reinstall").
+		if (const install::InstalledApp* ia = app.installed().find(a.slug); ia && !ia->leftover) {
 			const bool upd = ia->updatable;
 			const char* label = upd ? "Update available" : "Installed";
 			const float cw = chipWidth(ui, label, !upd);

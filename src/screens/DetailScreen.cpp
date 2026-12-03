@@ -46,11 +46,39 @@ public:
 		if (activated) onPrimary(app, a, pv.kind);
 		drawCaption(ui, pv, m, pr.bottom() + 6, lw);
 
+		// Delete (Increment 12): under the primary capsule and its caption, only for an app on the apps device with no job of its own in the line
+		// (a Delete job shows as the capsule above). Never the default focus; D-pad Down from the primary capsule reaches it.
+		float deleteBottom = pr.bottom();
+		const bool cancelledAsk = app.takeDeleteCancelled();
+		if (const install::InstalledApp* ia = app.installed().find(a.slug); ia && pv.kind != install::PrimaryKind::Working && pv.kind != install::PrimaryKind::Queued) {
+			const float lh = captionLineH(ui);
+			const float dy = pr.bottom() + 6 + lh * (float)capLines_.size() + 10;
+			const Rect dr{m, dy, lw, 44};
+			const Id delId = makeId("detail:delete");
+			if (pillButton(ui, delId, dr, "Delete",
+			               {.style = Pill::Normal, .icon = Icon::Trash, .fontSize = 18, .iconColor = kDeleteRed, .labelColor = kDeleteRed}))
+				app.requestDelete({a.slug, a.name, "", true, a.uncompressedSize ? formatSize(a.uncompressedSize) : std::string()});
+			if (cancelledAsk && !ui.pointerMode()) ui.setFocus(delId); // a cancelled Delete question puts the focus back here
+			float cy = dr.bottom() + 5;
+			const std::string where = std::string(install::deviceId(app.appsDevice())) + ":/apps/" + (ia->facts.dirs.empty() ? ia->dir : ia->facts.dirs[0]) +
+			                          (ia->facts.dirs.size() > 1 ? " +" + std::to_string(ia->facts.dirs.size() - 1) : std::string()) +
+			                          (a.uncompressedSize ? " · " + formatSize(a.uncompressedSize) : std::string());
+			ui.t.drawIn(Font::Medium, kCaptionFont, where, {m, cy, lw, lh}, theme::textMuted, Align::Center);
+			cy += lh;
+			if (!pv_deleteFailure_.empty()) {
+				for (const std::string& ln : ui.t.wrap(Font::Medium, kCaptionFont, pv_deleteFailure_, (int)lw, 2)) {
+					ui.t.draw(Font::Medium, kCaptionFont, ln, m + lw / 2, cy, theme::orange, Align::Center);
+					cy += lh;
+				}
+			}
+			deleteBottom = cy;
+		}
+
 		// Flags: chips that flow left to right and wrap inside the column, at a FIXED y below the tallest caption (kCaptionMaxLines), so
 		// they do not move between states and the worst case (three chips, two rows) ends above the bottom bar.
 		{
 			const float rowPitch = 26;
-			float fx = m, fy = pr.bottom() + 6 + captionLineH(ui) * install::kCaptionMaxLines + 2;
+			float fx = m, fy = std::max(pr.bottom() + 6 + captionLineH(ui) * install::kCaptionMaxLines + 2, deleteBottom + 6);
 			auto chip = [&](std::string_view label, Color c, std::optional<Icon> icon) {
 				const float cw = chipWidth(ui, label, icon.has_value());
 				if (fx > m && fx + cw > m + lw) { fx = m; fy += rowPitch; }
@@ -213,14 +241,20 @@ private:
 		// an Update, the same precedence the list chip and the Home count follow (they use `updatable`, which is false for it).
 		const install::InstalledIndex& ix = app.installed();
 		if (const install::InstalledApp* ia = ix.find(a.slug)) {
-			in.index = ia->status == install::AppStatus::UpdateAvailable && ix.ownershipKnown() ? install::PrimaryInput::Index::UpdateAvailable
-			                                                                                    : install::PrimaryInput::Index::Current;
+			if (ia->leftover) { // only the user's own files are left in the folder (a partial Delete): not installed, so no Update; Reinstall
+				in.index = install::PrimaryInput::Index::Leftover;
+				in.leftoverPath = std::string(install::deviceId(app.appsDevice())) + ":/apps/" + ia->dir;
+			} else {
+				in.index = ia->status == install::AppStatus::UpdateAvailable && ix.ownershipKnown() ? install::PrimaryInput::Index::UpdateAvailable
+				                                                                                    : install::PrimaryInput::Index::Current;
+			}
 			in.installedVersion = ia->version;
 			in.catalogVersion = a.version;
 		} else {
 			in.checking = ix.state() == install::InstalledIndex::State::Scanning; // the first answer is still out: no Download yet
 		}
 		failedId_ = pick.failedId;
+		pv_deleteFailure_ = pick.in.deleteFailure;
 		if (pick.activeId) {
 			if (rateJob_ != pick.activeId) { rateJob_ = pick.activeId; rate_.reset(); }
 			if (in.active.state == install::JobState::Downloading) {
@@ -250,6 +284,9 @@ private:
 		case install::PrimaryKind::Update:
 			clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Primary, .icon = Icon::Download, .fontSize = updateFont});
 			break;
+		case install::PrimaryKind::Reinstall:
+			clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Primary, .icon = Icon::Refresh, .fontSize = 20});
+			break;
 		case install::PrimaryKind::Installed:
 			clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Installed, .icon = Icon::Check, .fontSize = 18});
 			break;
@@ -263,7 +300,8 @@ private:
 
 	void onPrimary(App& app, const AppEntry& a, install::PrimaryKind kind) {
 		switch (kind) {
-		case install::PrimaryKind::Download: queue(app, a, 0); break;
+		case install::PrimaryKind::Download:
+		case install::PrimaryKind::Reinstall: queue(app, a, 0); break; // Reinstall is the normal install: it updates over the folder named like the app and keeps the extra files
 		case install::PrimaryKind::Update: queue(app, a, 0, /*update=*/true); break;
 		case install::PrimaryKind::Failed: queue(app, a, failedId_); break; // Try again replaces the Failed entry shown
 		case install::PrimaryKind::Queued:
@@ -376,6 +414,8 @@ private:
 		guarded_ = true;
 	}
 
+	static constexpr Color kDeleteRed{180, 35, 24}; // #B42318
+	std::string pv_deleteFailure_;                  // the reason of this app's latest Failed Delete (shown under the Delete pill)
 	const AppEntry& app_;
 	// The primary area's per-screen state: the Failed entry Try again replaces, the download rate (for the time left), the wrapped
 	// caption, and the snapshot a click queued a job at (a second click before the snapshot shows the job does nothing).

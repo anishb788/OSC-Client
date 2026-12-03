@@ -42,6 +42,10 @@ void testWording() {
 	CHECK(f.title == "Flapwii Bird couldn't be installed" && f.detail == "see Downloads" && f.tone == Tone::Failure && f.failed == 1 && f.ok == 0);
 	CHECK(resultToast(JobKind::Update, true, "A", "", "sd", "a").title == "A couldn't be updated");
 	CHECK(resultToast(JobKind::Delete, true, "A", "", "sd", "a").title == "A couldn't be deleted");
+	// A Delete that left the app folder behind (saved files kept) says where (Increment 12); one that removed everything says nothing more.
+	CHECK(resultToast(JobKind::Delete, false, "WiiMC", "", "usb", "wiimc", "WiiMC").detail == "Kept your files in usb:/apps/WiiMC");
+	CHECK(resultToast(JobKind::Delete, false, "WiiMC", "", "sd", "wiimc", "").detail.empty());
+	CHECK(resultToast(JobKind::Delete, true, "WiiMC", "", "sd", "wiimc", "WiiMC").detail == "see Downloads");
 	CHECK(resultToast(JobKind::Sleep, false, "Dev sleep job 1", "", "", "devjob1").title == "Dev sleep job 1 installed");
 	CHECK(resultToast(JobKind::Install, false, "", "", "sd", "slug_only").title == "slug_only installed"); // no name: the slug
 	CHECK(resultToast(JobKind::Install, true, "", "", "sd", "slug_only").title == "slug_only couldn't be installed");

@@ -525,6 +525,20 @@ SDL_Texture* Gfx::iconTexture(Icon kind, int size) {
 			f = [=](float x, float y) { return std::min(segDist(x, y, a, m), segDist(x, y, m, b)) - t * 1.25f; };
 			break;
 		}
+		case Icon::Trash: {
+			// A bin: a lid with a handle, a tapering body and two ribs.
+			const V2 l0 = P(0.15f, 0.27f), l1 = P(0.85f, 0.27f), h0 = P(0.38f, 0.27f), h1 = P(0.38f, 0.13f), h2 = P(0.62f, 0.13f), h3 = P(0.62f, 0.27f);
+			const V2 b0 = P(0.25f, 0.37f), b1 = P(0.30f, 0.87f), b2 = P(0.70f, 0.87f), b3 = P(0.75f, 0.37f);
+			const V2 r0 = P(0.43f, 0.5f), r1 = P(0.43f, 0.74f), r2 = P(0.57f, 0.5f), r3 = P(0.57f, 0.74f);
+			f = [=](float x, float y) {
+				float d = segDist(x, y, l0, l1);
+				d = std::min({d, segDist(x, y, h0, h1), segDist(x, y, h1, h2), segDist(x, y, h2, h3)});
+				d = std::min({d, segDist(x, y, b0, b1), segDist(x, y, b1, b2), segDist(x, y, b2, b3)});
+				d = std::min({d, segDist(x, y, r0, r1), segDist(x, y, r2, r3)});
+				return d - t * 0.9f;
+			};
+			break;
+		}
 		case Icon::Info: {
 			// A lower-case "i": a dot over a stem.
 			V2 d = P(0.5f, 0.24f), s0 = P(0.5f, 0.44f), s1 = P(0.5f, 0.8f);

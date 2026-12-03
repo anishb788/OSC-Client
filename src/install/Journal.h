@@ -143,6 +143,16 @@ struct JournalLoad {
 // `device` is the device `root` is: a journal written for the other one is Corrupt.
 JournalLoad loadJournal(const std::string& root, std::string_view device, const FileOps& ops = {});
 
+// What the device holds as an install journal, for the two callers that must tell the cases apart (the job gate in Jobs.cpp and Delete):
+//   Clear       cleanly missing (lstat ENOENT on ".journal" and its backup);
+//   Readable    present and parsed: an interrupted install that the next start recovers;
+//   Unreadable  anything else: corrupt, foreign (another device), too large, an I/O error, or a stat error / a lone backup that cannot be told from damage.
+enum class JournalState { Clear, Readable, Unreadable };
+JournalState journalState(const std::string& root, std::string_view device, const FileOps& ops = {});
+// For an Unreadable journal: whether its raw text (the file and its backup, any case) names `slug` as a quoted JSON string or mentions "apps/<dir>". Used by
+// Delete (a journal that may belong to the app's own install is not something to delete under). False when no text could be read at all (nothing is known).
+bool journalTextNames(const std::string& root, const std::string& slug, const std::string& dir, const FileOps& ops = {});
+
 // Removes the journal and its ".tmp"/".bak". True if none is left (a missing one counts).
 bool removeJournal(const std::string& root, const FileOps& ops = {});
 

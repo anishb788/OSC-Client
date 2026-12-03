@@ -9,7 +9,7 @@
 //      (mock, offline, refresh) are on unless the value is "0", "false", "no" or "off"; fail, topbar, mockdelay
 //      and ratelimit take the values described next to their fields.
 //   2. <dataDir>/devstart (Wii, written by `./dev`; env vars don't reach Dolphin): one key=value
-//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, ratelimit, cachettl, api, icons, autorefresh, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, devjobs, devjobms, devjobfail, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5, undeclared. A line without '=' is a bare screen name
+//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, ratelimit, cachettl, api, icons, autorefresh, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, devjobs, devjobms, devjobfail, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5, undeclared, delete, deletestepms, deleteabort. A line without '=' is a bare screen name
 //      (the old one-line format).
 struct DevOptions {
 	std::string screen; // "" = normal start; "detail:<slug>" opens that app's Detail screen (plain "detail" opens the featured app)
@@ -141,6 +141,18 @@ struct DevOptions {
 	// ignores it with a log line): the installer treats that one top-level folder as NOT listed by the shop, so an archive that really ships
 	// it (gxgeo, wii7800: their hint lists /gxgeo, /wii7800) reaches AwaitingConfirmation with it as an undeclared folder.
 	std::string undeclared;
+	// delete=<slug>[:installed|everything|whole] (env OPENSHOP_DEV_DELETE; M3 Increment 12, DEBUGTOOLS builds only: ./dev builds that variant by itself
+	// and a release ignores it with a log line): once the installed-apps scan has answered, queue a Delete job for that app the way the dialogs would
+	// after the user said yes: `installed` (the default) = only what OpenShop installed, `everything` = the whole app folder (asked for, the job
+	// re-checks that it qualifies), `whole` = a whole-folder delete of an app with no record (the user's confirmed warning). Fires once per launch.
+	// This replaces CLICKING through the dialogs and nothing else: the job runs the same planner and the same guards.
+	std::string deleteSlug;
+	// deletestepms=<ms> (env OPENSHOP_DELETE_STEP_MS; DEBUGTOOLS only): pause this long after every removal step of a Delete job, so a power cut
+	// can be staged by hand (stop the emulator in the middle). 0 / unset = off.
+	int deleteStepMs = 0;
+	// deleteabort=<n> (env OPENSHOP_DELETE_ABORT; DEBUGTOOLS only): after the n-th removal step of a Delete job the process exits at once
+	// (std::_Exit, no clean-up of any kind: a power cut as far as the card is concerned). 0 / unset = off.
+	int deleteAbortAfter = 0;
 
 	static DevOptions load(const std::string& dataDir);
 	// Parses the devstart file text into `o`. Exposed separately so it can be tested without files.

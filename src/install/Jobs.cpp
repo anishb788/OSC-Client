@@ -32,12 +32,11 @@ std::string journalBlocker(const std::string& root, const std::string& device, c
 	// The two texts live in Messages.h (the UI tells them from other failures).
 	static const char* const kRestart = kJournalRestartText;
 	static const char* const kUnreadable = kJournalUnreadableText;
-	const JournalLoad jl = loadJournal(root, device, ops);
-	if (jl.status == LoadStatus::Corrupt) return kUnreadable; // corrupt, unreadable or for another device: never overwritten
-	if (jl.status != LoadStatus::Missing) return kRestart;    // present and readable
-	const std::string jp = journalPath(root);
-	// "Missing" must be a clean ENOENT on both files; a stat error, or a backup with no journal, cannot be told apart from damage.
-	if (presenceOf(jp, ops) != Presence::Absent || presenceOf(jp + ".bak", ops) != Presence::Absent) return kUnreadable;
+	switch (journalState(root, device, ops)) {
+	case JournalState::Unreadable: return kUnreadable; // corrupt, unreadable, for another device, or a lone backup: never overwritten
+	case JournalState::Readable: return kRestart;      // present and readable
+	case JournalState::Clear: break;
+	}
 	return {};
 }
 
@@ -57,6 +56,7 @@ struct Jobs::Shared {
 	SDL_mutex* mutex = SDL_CreateMutex();
 	std::vector<Result> results; // worker -> main
 	std::vector<Claim> claims;   // staging dirs of live jobs
+	std::atomic<bool> stopping{false}; // set by beginShutdown(): RunCtx::shuttingDown (a runner that is in its commit phase and cannot be cancelled may still stop)
 	~Shared() {
 		if (mutex) SDL_DestroyMutex(mutex);
 	}
@@ -198,12 +198,13 @@ JobId Jobs::queueCleanup(const std::string& root, const std::string& device) {
 	return add(JobKind::Cleanup, std::move(s));
 }
 
-JobId Jobs::queueScan(const std::string& root, const std::string& device, uint32_t epoch) {
+JobId Jobs::queueScan(const std::string& root, const std::string& device, uint32_t epoch, bool refresh) {
 	JobSpec s;
 	s.name = "Scan";
 	s.targetRoot = root;
 	s.device = device;
 	s.scanEpoch = epoch;
+	s.scanRefresh = refresh;
 	return add(JobKind::Scan, std::move(s));
 }
 
@@ -268,13 +269,16 @@ void Jobs::startHead() {
 			cs.targetRoot = root;
 			cs.device = device;
 			return cleanFn(cs, *cell);
-		}};
+		}, [sh] { return sh->stopping.load(std::memory_order_acquire); }};
 		bool run = true;
 		if (writesJournal(kind)) {
 			// An interrupted job's journal must be recovered first: writeStartJournal would overwrite it.
 			cell->setStage(Stage::Checking);
 			const std::string why = journalBlocker(spec.targetRoot, spec.device, ops);
-			if (!why.empty()) {
+			// A Delete runs on an UNREADABLE journal (user decision 2026-12-02, round 2): runDelete re-reads it and limits itself to the whole-folder delete of the
+			// app's own folder (it never touches the journal or staging). A READABLE one (recovery pending) blocks every kind, Delete included.
+			const bool deleteOnDamagedJournal = kind == JobKind::Delete && why == kJournalUnreadableText;
+			if (!why.empty() && !deleteOnDamagedJournal) {
 				out = TaskOutcome{JobState::Failed, why, true}; // an earlier install's journal is still waiting for recovery
 				run = false;
 			}
@@ -336,6 +340,7 @@ JobView Jobs::view(const JobEntry& e) const {
 	v.version = e.spec.version;
 	v.device = e.spec.device;
 	v.dir = e.dir;
+	if (e.kind == JobKind::Delete) v.deleteDir = e.spec.deleteDir;
 	v.error = e.error;
 	v.cardMaybeChanged = e.cardMaybeChanged;
 	v.position = q_.position(e.id); // user jobs only; -1 for internal jobs and history entries (not in the line)
@@ -406,6 +411,7 @@ void Jobs::update() {
 void Jobs::beginShutdown() {
 	if (!started_ || stopping_) return;
 	stopping_ = true;
+	if (shared_) shared_->stopping.store(true, std::memory_order_release);
 	shutdownT0_ = cfg_.nowMs();
 	stuckAtShutdown_ = q_.cancelAll();
 	if (stuckAtShutdown_) LOG("shutdown: a job is committing; waiting for it (up to %u s)", cfg_.commitWaitMs / 1000);

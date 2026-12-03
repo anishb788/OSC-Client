@@ -18,6 +18,7 @@
 #include "install/InstalledIndex.h"
 #include "install/Installer.h"
 #include "install/Jobs.h"
+#include "install/Messages.h"
 #include "install/ScanRunner.h"
 #include "net/NetSelfTest.h"
 #include "net/Worker.h"
@@ -49,6 +50,11 @@ struct Dialog {
 	// warning is never confirmed by an A press that was meant for something else); it wins over primaryIndex, which then only colours.
 	// `maxBodyLines` caps the wrapped `message`.
 	std::string warning, footnote;
+	// `lead` (Increment 12's no-record Delete warning) is a muted warning line ABOVE the message: a warn-coloured icon and normal text, never red.
+	std::string lead;
+	// Buttons stacked full width, one under another (Delete's scope dialog: three labels do not fit side by side at 640 px). D-pad Up / Down and
+	// the pointer move between them.
+	bool stacked = false;
 	int focusIndex = -1;
 	int maxBodyLines = 6;
 	// Dialogs raised for a job's question (App::raiseConfirmDialog) only: `ownerJob` is the job they belong to (pollConfirmation closes
@@ -58,6 +64,12 @@ struct Dialog {
 	install::JobId ownerJob = 0;
 	uint32_t armDelayMs = 0;
 	uint32_t armAtMs = 0; // set by drawDialog on the first frame
+	// Delete's scope dialog (Increment 12 review M1): pointer clicks are ignored until the pointer has moved since the dialog's first frame (armPx/armPy: where it was then);
+	// `idBase` is added to the buttons' ids, so a focus or hover remembered from the dialog before it cannot carry over.
+	bool needPointerMove = false;
+	uint32_t idBase = 0;
+	float armPx = 0, armPy = 0;
+	bool armPointerValid = false, pointerMoved = false;
 	// Called with the chosen button's index when a Message dialog closes. Never called for a cancel; see onCancel.
 	std::function<void(int)> onChoose;
 	// Progress dialogs: the bar's fill (0..1), set by whoever owns the work (nothing advances it by itself). Nothing opens one today;
@@ -170,6 +182,20 @@ public:
 	// Updates the installed `app` on the apps device (M3 Increment 11): the same queue-time path as queueInstall (pre-flight, the combined
 	// flag confirmation, a copied JobSpec), as an Update job. Detail's "Update to v..." pill and My apps' Update (Increment 14a) call it.
 	bool queueUpdate(const AppEntry& app, std::string* why = nullptr, bool devBadMd5 = false);
+	// Delete (M3 Increment 12). Detail's Delete pill (and, in Increment 14a, My apps' "Delete folder") call this with the app they show. It never
+	// touches the card: it checks the InstalledIndex, then asks the user (dialog 1; for an app with a record whose folder qualifies for it, dialog 2
+	// "How much should be deleted?"), and only then queues a Delete job (a copied JobSpec). Returns false, with a notice dialog open (or `why`
+	// set when a dialog is already open), when it refused.
+	struct DeleteTarget {
+		std::string slug;      // the app; empty for a "Not in catalog" folder
+		std::string name;      // what the dialogs call it
+		std::string dir;       // for slug == "": the folder under apps/
+		bool inCatalog = true; // "You can download it again later."
+		std::string sizeText;  // "34.0 MB" or ""
+	};
+	bool requestDelete(const DeleteTarget& t, std::string* why = nullptr);
+	// True once after a Delete dialog was cancelled (button or B): DetailScreen puts the focus back on its Delete pill.
+	bool takeDeleteCancelled() { const bool b = deleteCancelled_; deleteCancelled_ = false; return b; }
 	// Which apps are on the apps device and their versions (Increment 11); ready() once the Scan job has answered. Plain values: screens
 	// ask by slug every frame and never keep the pointer. Main thread only.
 	const install::InstalledIndex& installed() const { return index_; }
@@ -220,6 +246,15 @@ private:
 	bool devInstallPending_ = false;
 	void devInstallTick();
 	void devInstallRun(); // the queueing itself, once the first scan has answered: an Update when the apps device already has the app
+	void devDeleteRun(); // delete=<slug>[:scope] (DEBUGTOOLS builds only), once the first scan has answered
+	install::DeleteDamage deleteDamage() const; // what is damaged on the apps device (the index's last scan), for Delete's whole-folder-only mode
+	bool queueDeleteJob(const std::string& slug, const std::string& name, const std::string& dir, install::DeleteScope scope, bool whole,
+	                    const std::vector<std::string>& everythingDirs, install::Device shown, std::string* why);
+	bool devDeleteDone_ = false;
+	bool deleteCancelled_ = false;
+	// A quiet re-scan after a finished Install / Update / Delete refreshes the index's per-app Delete facts (Increment 12).
+	bool refreshWanted_ = false;
+	install::JobId refreshJob_ = 0;
 	void devToastTick(); // devtoast=<list>: queues the listed toasts once, when the first catalog is in
 	void devToastFeed(); // and feeds them to the model one at a time
 	std::deque<std::string> devToastItems_;

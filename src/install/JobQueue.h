@@ -61,6 +61,7 @@ enum class Stage : uint8_t {
 	Cleaning,   // Cleanup job
 	Scanning,   // Scan job (Increment 11)
 	Sleeping,   // dev Sleep job
+	Deleting,   // Delete job (Increment 12): removing files and folders (it enters the commit phase first, so it cannot be cancelled from then on)
 };
 const char* stageLabel(Stage s); // UI-ready ("Downloading", "Installing", ...)
 JobState stateForStage(Stage s);
@@ -84,10 +85,23 @@ struct JobSpec {
 	uint8_t packageType = 0;        // Catalog's PackageType value
 	std::vector<std::string> dirs;  // the catalog's subdirectories hint (never a delete list)
 	std::string targetRoot;         // the device root the job acts on ("sd:", "./sdcard", ...), copied at queue time
+	bool scanRefresh = false;       // Scan only (Increment 12): a quiet re-scan after a finished Install/Update/Delete; its result replaces the index in place (no "Checking...")
 	uint32_t scanEpoch = 0;         // Scan only: AppsDeviceSetting::epoch() the scan started under (its result is dropped when that has moved on)
 	std::string device;             // "sd" | "usb": which device targetRoot is (the journal is bound to it)
 	uint32_t confirmedFlags = 0;    // the warnings the user confirmed before the job was queued (install::kFlagNand | kFlagDeprecated, Confirm.h)
 	DeleteScope deleteScope = DeleteScope::OnlyInstalled;
+	// Delete only (Increment 12; copied at queue time, re-checked by the job against the card):
+	//   deleteDir    the app folder the user was shown, a name under apps/ (the manifest must still list it; for a delete with no record it IS
+	//                the folder that goes);
+	//   deleteWhole  the user confirmed the whole-folder warning for an app OpenShop has no record of. Only then may a missing record lead to
+	//                removing a whole folder; a record that exists wins (the job then removes only what it lists) - except while some app records on the
+	//                device cannot be read: then this is the only delete allowed, the app's own folder apps/<slug> as a whole (user decision 2026-12-02).
+	//   deleteEverythingDirs  the folder names (under apps/) the scope dialog offered "Everything" for. At job time "Everything" is applied to those
+	//                folders only (and only if they still qualify): a folder an Update added between the dialog and the job gets "only what installed".
+	//                Empty = nothing was offered.
+	std::string deleteDir;
+	bool deleteWhole = false;
+	std::vector<std::string> deleteEverythingDirs;
 	// Cleanup: targetRoot and device only. Sleep (dev): how long, whether the last stretch counts as a commit, whether it fails.
 	uint32_t sleepMs = 3000;
 	bool sleepCommit = false;

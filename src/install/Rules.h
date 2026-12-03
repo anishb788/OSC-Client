@@ -52,6 +52,19 @@ std::string foldKey(std::string_view path);
 // Only the extraction's collision check uses it (foldKey stays ASCII-only for the other callers).
 std::string foldKeyUnicode(std::string_view path);
 
+// The OVER-CLAIMING key (Increment 12 review H1), for every question of the form "does another app's record claim this path": ASCII
+// lower case, and EVERY non-ASCII code point collapsed to one placeholder byte (0x01), whatever it is. FAT's up-case table folds more than
+// foldKeyUnicode knows (Armenian, Latin Extended Additional, fullwidth forms, ...), so two names that differ only in non-ASCII characters
+// are treated as ONE name here: a claim is then never missed, and a wrong claim only means Delete keeps something. The few non-ASCII
+// code points whose case partner is ASCII (U+0130 and U+0131 with 'i', U+017F with 's', U+212A with 'k') map to that letter. An invalid
+// UTF-8 byte counts as one code point. Never use it for identity (two different names share a key); only for "is it claimed?".
+// It also NORMALISES the spelling first (Increment 12 review round 2, M1), because a record is untrusted text: '\' counts as '/', a leading "sd:" or
+// "usb:" (any case) and a leading '/' are dropped, empty and "." segments are dropped and every segment loses its trailing dots and spaces. So
+// "apps/Foo/", "apps\\Foo", "./apps/Foo", "apps//Foo", "apps/Foo.", "apps/Foo ", "SD:/apps/Foo" and "/apps/Foo" all have the key of "apps/foo".
+// OVER-CLAIMING COSTS: two different folder names that differ only in same-length runs of non-ASCII characters share a key, so an Install of the
+// second can be refused as FolderOwned (the first app "owns" it). That is rare and fails safe (nothing is overwritten or deleted).
+std::string claimKey(std::string_view path);
+
 // topSegment is one path segment (no slashes), compared case-insensitively.
 // "apps", case-insensitive (a single segment).
 bool isAppsRoot(std::string_view topSegment);

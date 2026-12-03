@@ -23,7 +23,7 @@
 // treated as "no manifest"). The three FLAGS (created, adopted, preexisting) are lenient: a wrong type reads as the safe value
 // (created=false, adopted=false, preexisting=true: never remove what we cannot vouch for). A PATH that fails validation does not
 // make the file corrupt: it is kept as data with `valid=false`, so Delete can skip it with a log line instead of acting on it
-// (and still knows it was there). The queries below ignore invalid paths.
+// (and still knows it was there). The ownership queries below (manifestsReferencing, dirOwners) count them as claims (Increment 12 review M4); Delete itself never acts on them.
 //
 // IDENTITY: path comparisons (queries, merge, containment, duplicate dirs) use foldKeyUnicode, because FAT folds more than
 // ASCII ("config/Caf\xc3\xa9" and "config/CAF\xc3\x89" are one file). Slugs are always ASCII and use foldKey.
@@ -167,18 +167,35 @@ ManifestList listManifests(const std::string& root, std::string_view device, con
 
 // ---- queries over the manifests of one device ---------------------------------------------------------------------------
 // Slugs (in list order) of the manifests that list `path` anywhere: dirs[].files, dirs[].createdSubdirs, files[], createdDirs[]
-// (not dirs[].path: that is dirOwners). Compared with foldKeyUnicode; invalid paths never match. `exceptSlug` skips one
+// (not dirs[].path: that is dirOwners). Compared with the OVER-CLAIMING claimKey (Rules.h; Increment 12 review H1: names that differ only in
+// non-ASCII characters count as the same, so a claim is never missed and Delete only ever keeps more). Invalid paths of the OTHER records match too
+// (an entry that fails the path rules is still a statement: ignoring it could only lose a file). `exceptSlug` skips one
 // manifest (the app being deleted or updated).
 // Build a ManifestIndex once per scan (folded path -> slugs, O(total paths)) and query it any number of times; the vector
 // overloads build a throw-away index per call and suit a single query.
 struct ManifestIndex {
-	std::unordered_map<std::string, std::vector<std::string>> paths; // folded path (files, subdirs, outside files, created dirs)
-	std::unordered_map<std::string, std::vector<std::string>> dirs;  // folded dirs[].path
+	std::unordered_map<std::string, std::vector<std::string>> paths; // claimKey of the path (files, subdirs, outside files, created dirs)
+	std::unordered_map<std::string, std::vector<std::string>> dirs;  // claimKey of dirs[].path
+	// claimKey of "apps/<first segment>" of EVERY claim (listed path or dirs[].path) that lies in or is an app folder, valid or not (round 2, M1): a record
+	// that lists "apps/Foo/plugin.dol" claims the folder apps/Foo, whatever it says about the folder itself.
+	std::unordered_map<std::string, std::vector<std::string>> folders;
+	// FAT 8.3 short aliases (Increment 12, round 3, L4): a record that names "apps/FOOLON~1" may mean ANY folder whose long name starts with "foolon" (the card
+	// resolves the alias, we cannot). Every claim segment shaped like an alias is kept here as (claimKey of what lies above it, lower-case base before the '~',
+	// slug) and claims every path at that level whose name could have produced it. This only ever makes Delete keep more and the installer's ownsDir refuse more.
+	struct AliasClaim { std::string parent, base, slug; };
+	std::vector<AliasClaim> aliases;
 };
+// Add one claim to an index (buildManifestIndex and the scan's lite index use these; `isDir` = dirs[].path, else a listed path). Slugs of one manifest must be
+// added together.
+void indexAddClaim(ManifestIndex& ix, const std::string& path, const std::string& slug, bool isDir);
 ManifestIndex buildManifestIndex(const std::vector<Manifest>& all);
 std::vector<std::string> manifestsReferencing(const ManifestIndex& index, std::string_view path, std::string_view exceptSlug = {});
 std::vector<std::string> manifestsReferencing(const std::vector<Manifest>& all, std::string_view path,
                                               std::string_view exceptSlug = {});
+// Slugs of the manifests that claim `path` in ANY way: listed as a path (manifestsReferencing) or named as an app folder (dirOwners); when `path` is an
+// app folder ("apps/<dir>" after claimKey's normalisation), also any claim of a path inside it (the `folders` map). Delete and the installer ask
+// this when the question is "does another app's record name this?" (Increment 12 review M4: a folder a record lists as an outside path claims it too).
+std::vector<std::string> manifestsClaiming(const ManifestIndex& index, std::string_view path, std::string_view exceptSlug = {});
 // Slugs of the manifests with a dirs[].path equal to `dir` ("apps/WiiMC" finds a manifest that lists "apps/wiimc").
 std::vector<std::string> dirOwners(const ManifestIndex& index, std::string_view dir, std::string_view exceptSlug = {});
 std::vector<std::string> dirOwners(const std::vector<Manifest>& all, std::string_view dir, std::string_view exceptSlug = {});

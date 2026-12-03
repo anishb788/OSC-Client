@@ -9,6 +9,7 @@
 // only word for a failed one is "damaged". The same goes for the device labels: "SD card" and "USB drive" only.
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "catalog/Catalog.h" // InstallRefusal
 #include "install/AppsDevice.h"
@@ -101,6 +102,74 @@ inline constexpr const char* kJournalRestartText =
 inline constexpr const char* kJournalUnreadableText =
     "The apps folder on this device has an unfinished install that OpenShop can't read. "
     "Remove apps/OpenShop/installed/.journal, or use the other device.";
+
+
+// ---- Delete (Increment 12) ----
+// What went wrong with a Delete job (nothing is removed for the first four; Incomplete may have removed some, and the manifest is then kept so
+// Delete can simply be run again). `device` names the card.
+enum class DeleteError {
+	RecordsUnreadable, // the app records on the device cannot all be read, so what other apps share is unknown: nothing was deleted
+	NoRecord,          // the app has no record (and the user did not confirm a whole-folder delete): nothing was deleted
+	FolderOwned,       // another app's record names the folder: nothing was deleted
+	RecordChanged,     // the record no longer matches what the user was asked about: nothing was deleted
+	Incomplete,        // some files or folders could not be removed; the rest was
+	Unavailable,       // the job system is not running
+	Busy,              // a question is open, or no apps device
+	NotReady,          // the installed-apps scan has not described this app yet
+	NotInstalled,      // the app is not on the apps device (any more)
+	Stopped,           // the app was closing: the delete stopped part-way (the record is kept; Delete can be run again)
+	JournalPending,    // a readable install journal is waiting for recovery: a restart recovers it first (kJournalRestartText); nothing was deleted
+	JournalNamesApp,   // the install journal cannot be read and names this app or its folder: nothing was deleted
+};
+// What is damaged on the device when a Delete is limited to the whole folder of the app (user decisions 2026-12-02, D1 and the second one). Any one of them.
+struct DeleteDamage {
+	std::vector<std::string> records; // unreadable record files ("apps/OpenShop/installed/foo.json", at most 8)
+	bool listing = false;             // the installed/ folder exists but cannot be listed
+	bool tooMany = false;             // more app records than OpenShop reads (the list was cut short)
+	bool journal = false;             // an unfinished install's journal cannot be read
+	bool any() const { return !records.empty() || listing || tooMany || journal; }
+};
+// The sentences that name what is damaged, one per cause ("Can't read: apps/OpenShop/installed/foo.json.", "The app records folder couldn't be listed.", ...).
+std::string damageText(const DeleteDamage& d);
+// `records` (optional): the unreadable record files ("apps/OpenShop/installed/foo.json"); RecordsUnreadable and the refusals that came with
+// them name up to three.
+std::string deleteErrorText(DeleteError e, Device device, const DeleteDamage& damage);
+std::string deleteErrorText(DeleteError e, Device device = Device::None, const std::vector<std::string>& records = {});
+// "apps/OpenShop/installed/foo.json" or "... foo.json, bar.json and 2 more" (at most three names, each cut short).
+std::string unreadableRecordsText(const std::vector<std::string>& records);
+
+// What the two Delete dialogs are worded from (App fills it from the InstalledIndex's DeleteFacts and the catalog entry; plain values).
+struct DeleteDialogInput {
+	std::string appName;
+	std::string deviceIdText = "sd";        // "sd" | "usb": the prefix of "<dev>:/apps/<dir>"
+	Device device = Device::Sd;
+	std::vector<std::string> dirs;          // folder names under apps/ ("" list: not known)
+	std::vector<std::string> everythingDirs; // those that qualify for "Everything in the app's folder"
+	int outsideFiles = 0;                   // files outside apps/ that an OpenShop-recorded delete removes
+	bool hasManifest = true;                // false: a hand install, the whole folder goes
+	std::vector<std::string> unreadableRecords; // non-empty: app records on the device could not be read, so the whole folder goes (user decision 2026-12-02, D1); implies !hasManifest
+	bool listingFailed = false;             // likewise: the app records folder could not be listed
+	bool tooManyRecords = false;            // likewise: too many app records
+	bool journalUnreadable = false;         // likewise: an unfinished install's journal could not be read
+	bool leavesElsewhere = false;           // whole-folder mode, and the app's own readable record lists other folders or files outside apps/ (they stay)
+	bool damaged() const { return !unreadableRecords.empty() || listingFailed || tooManyRecords || journalUnreadable; }
+	bool inCatalog = true;
+	bool leftover = false;                  // a folder with only the user's files left (user decision 2026-12-02, D2): wording of the whole-folder warning
+	std::string sizeText;                   // "34.0 MB" or ""
+};
+// Dialog 1 (confirm). Cancel is the first button and focused, the second is `confirmLabel` ("Delete", destructive). `warning` is ignored here: the
+// no-record line is `lead` (shown above the body with a warning icon, muted, never red).
+struct DeleteConfirmText {
+	std::string title, lead, message, confirmLabel;
+};
+DeleteConfirmText deleteConfirmText(const DeleteDialogInput& in);
+// Dialog 2 (scope), shown only when in.everythingDirs is not empty and the app has a record.
+struct DeleteScopeText {
+	std::string title, message, onlyLabel, everythingLabel, cancelLabel;
+};
+DeleteScopeText deleteScopeText(const DeleteDialogInput& in);
+// "<dev>:/apps/wii64" or "<dev>:/apps/wii64 and 3 more folders" (names cut, never longer than a short line).
+std::string deleteFolderLine(const std::vector<std::string>& dirs, const std::string& deviceIdText);
 
 // The text for a failed download. `status` is HttpResult::status (used for HttpStatus). Cancelled -> "Cancelled." (the queue shows
 // cancelled jobs as such and never displays it as an error). Never mentions the transport, TLS or checksums.

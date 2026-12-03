@@ -62,6 +62,7 @@ enum class PrimaryKind {
 	Working,     // the progress capsule (downloading, checking, installing, finishing)
 	Failed,      // the blue Try again pill (or disabled when the app left the catalog), the reason in the caption
 	Update,      // the blue "Update to v<catalog version>" pill (Increment 11: the index says an update is available)
+	Reinstall,   // the blue "Reinstall" pill (Increment 12, D2): only the user's own files are left in the app's folder after a partial Delete
 	Checking,    // the disabled "Checking…" capsule while the apps device's first scan is out (no Download is offered meanwhile)
 	Installed,   // the green status capsule "Installed · v<version>" (the index, or this session's history while the scan has not answered)
 };
@@ -92,6 +93,7 @@ struct ActiveJob {
 	uint64_t done = 0, total = 0;
 	bool inCommit = false;
 	bool cancelling = false;
+	bool isDelete = false;     // a Delete job (Increment 12): "Deleting…", not an install
 	int position = -1;         // USER jobs only, 0 = the first (running or next); see JobView
 	std::string aheadName;     // Queued: the user job directly ahead ("" when there is none or it is not known)
 	double etaSeconds = -1;    // from a RateEstimator, -1 = unknown
@@ -110,9 +112,12 @@ struct PrimaryInput {
 	bool lastCardMaybeChanged = false; // Failed: the card may not be settled (JobView::cardMaybeChanged)
 	// What the InstalledIndex says about this app on the apps device (Increment 11): not installed (or the scan has not answered yet),
 	// installed and current, or installed with a different catalog version.
-	enum class Index { None, Current, UpdateAvailable } index = Index::None;
+	enum class Index { None, Current, UpdateAvailable, Leftover } index = Index::None;
 	std::string installedVersion; // the version found on the card ("" = unknown)
 	std::string catalogVersion;   // the catalog's version (the label of Update)
+	std::string leftoverPath;     // Index::Leftover: "sd:/apps/WiiMC", where the user's files still are
+	// The newest history entry of THIS app is a Failed Delete (Increment 12): its reason, shown under the Delete pill (the app is still installed).
+	std::string deleteFailure;
 	bool checking = false;        // the scan of the apps device is out and has not answered: the Download is replaced by a disabled "Checking…"
 };
 
@@ -126,8 +131,8 @@ struct SnapshotPick {
 	JobId activeId = 0;
 	JobId failedId = 0;
 };
-// The app's own user job in the line (not a Delete), else its newest Install/Update history entry (a Delete entry ends the search: the app
-// was deleted since). `in.active.etaSeconds` stays -1 (the screen's RateEstimator fills it).
+// The app's own user job in the line (Install, Update or Delete), else its newest Install/Update history entry (a Delete entry ends the search: the app
+// was deleted since; a FAILED Delete leaves its reason in `in.deleteFailure`). `in.active.etaSeconds` stays -1 (the screen's RateEstimator fills it).
 SnapshotPick pickFromSnapshot(const JobSnapshot& snap, const std::string& slug);
 
 // "SD card" / "USB drive"; "SD card or USB drive" when there is no device.

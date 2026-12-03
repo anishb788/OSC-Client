@@ -43,6 +43,8 @@ Toast resultToast(install::JobKind kind, bool failed, const std::string& name, c
 	t.title = who + " " + pastTense(t.verb);
 	if (t.verb == Verb::Installed) t.detail = (device.empty() ? "sd" : device) + ":/apps" + (dir.empty() ? "" : "/" + dir);
 	else if (t.verb == Verb::Updated && !version.empty()) t.detail = install::versionLabel(version); // the same rule as the Update label
+	// A Delete reports the app folder it left behind in `dir` (files the app saved were kept): say so, once, so "deleted" is not a surprise on the card.
+	else if (t.verb == Verb::Deleted && !dir.empty()) t.detail = "Kept your files in " + (device.empty() ? std::string("sd") : device) + ":/apps/" + dir;
 	return t;
 }
 

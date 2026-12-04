@@ -205,8 +205,9 @@ public:
 	// `failKind` (devjobfailkind=) picks the failure text of the last job: "" = "Dev job failed on purpose.", "restart", "unreadable"
 	// (the journal-blocker texts), "interrupted", "commit" (the Installer's texts); all but "commit" leave cardMaybeChanged set.
 	// `failFirst` (devjobfailfirst=): the FIRST job fails too (Downloads shows a failure while the others still run).
+	// `askLast` (devjobask=): the LAST job asks an undeclared-folder question when it starts and waits for the answer (AwaitingConfirmation).
 	void queueDevSleeps(int n, uint32_t ms, bool failLast, bool commit, const std::string& root, const std::string& appSlug = {},
-	                    const std::string& appName = {}, const std::string& failKind = {}, bool failFirst = false);
+	                    const std::string& appName = {}, const std::string& failKind = {}, bool failFirst = false, bool askLast = false);
 
 	size_t stackHighWater() const { return worker_.stackHighWater(); } // valid after shutdown() with measureStack
 

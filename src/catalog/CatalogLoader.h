@@ -47,6 +47,8 @@ struct LoaderOptions {
 	bool failStartup = false; // dev hook: the first startup attempt fails, retries succeed
 	bool failRefresh = false; // dev hook: every refresh fails
 	int mockDelayMs = -1;     // dev hook: artificial mock delay (-1 = default)
+	std::string mockDrop, mockBump; // dev hooks `mockdrop=` / `mockbump=` (MockRefresh.h): the mock catalog of a Refresh loses or bumps an app
+	int refreshNo = 0;        // Refresh mode: which Refresh this is (App::catalogGeneration() when it starts), 0 for the start-up load
 	std::string apiBase;      // dev hook `api=`: replaces oscapi::kBaseUrl ("" = the real server)
 	net::Worker* worker = nullptr; // the network worker the live loader submits to (set by App, not by from())
 	Mode mode = Mode::Startup;
@@ -62,6 +64,7 @@ struct LoaderOptions {
 std::unique_ptr<CatalogLoader> makeCatalogLoader(const LoaderOptions& opts, int attempt);
 
 // Mock data after a short artificial delay (so the loading screen is visible). With `fail` it fails instead.
-std::unique_ptr<CatalogLoader> makeMockLoader(bool fail, int delayMs = 300);
+// `opts` only supplies the mockdrop / mockbump knobs and the Refresh number (refreshNo 0 = untouched).
+std::unique_ptr<CatalogLoader> makeMockLoader(bool fail, int delayMs = 300, const LoaderOptions* opts = nullptr);
 // Waits `delayMs`, then reports Unchanged (take() is never called). For the rate-limited Refresh.
 std::unique_ptr<CatalogLoader> makeIdleLoader(int delayMs);

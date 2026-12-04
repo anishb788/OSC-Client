@@ -9,7 +9,7 @@
 //      (mock, offline, refresh) are on unless the value is "0", "false", "no" or "off"; fail, topbar, mockdelay
 //      and ratelimit take the values described next to their fields.
 //   2. <dataDir>/devstart (Wii, written by `./dev`; env vars don't reach Dolphin): one key=value
-//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, ratelimit, cachettl, api, icons, autorefresh, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, devjobs, devjobms, devjobfail, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort. A line without '=' is a bare screen name
+//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, mockdrop, mockbump, ratelimit, cachettl, api, icons, autorefresh, autorefreshany, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, devjobs, devjobms, devjobfail, devjobask, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort. A line without '=' is a bare screen name
 //      (the old one-line format).
 struct DevOptions {
 	std::string screen; // "" = normal start; "detail:<slug>" opens that app's Detail screen (plain "detail" opens the featured app)
@@ -41,6 +41,15 @@ struct DevOptions {
 	// autorefresh=<ms>: whenever Home has been the only screen for this long, trigger a Refresh by itself (like the
 	// top-bar button). Lets the Refresh path be checked where nothing can click (Dolphin, CI). -1 = off.
 	int autoRefreshMs = -1;
+	// autorefreshany=1 (env OPENSHOP_AUTOREFRESHANY; M3 Increment 13b): autorefresh= does not wait for Home to be the ONLY screen: it fires once the top screen
+	// (Detail, Downloads, a list...) has been up that long, so a Refresh can be watched with such a screen open. A user dialog still defers it; a job's
+	// own question does not (it is dropped with the screens and raised again).
+	bool autoRefreshAny = false;
+
+	// mockdrop=<slug>[:<from>[:<count>]] and mockbump=<slug>[:<from>[:<count>]] (env OPENSHOP_MOCKDROP / OPENSHOP_MOCKBUMP; M3 Increment 13b): with the mock catalog,
+	// the catalog of Refresh number <from> (1 = the first Refresh) and the next <count>-1 ones (0 = all later ones) lacks that app (drop), or carries it with
+	// the version "<version>+r<N>" (bump). Start-up loads are never touched. See catalog/MockRefresh.h. Needs a Refresh that reaches the loader (ratelimit=0).
+	std::string mockDrop, mockBump;
 
 	// topbar=all previews every top-bar action button with fake progress and badge; any other value (or none)
 	// leaves the buttons to the features that own them.
@@ -116,6 +125,10 @@ struct DevOptions {
 	// devjobfailfirst=1 (env OPENSHOP_DEVJOBFAILFIRST; Increment 13): the FIRST dev job fails (the last one too, with devjobfail=1), so the Downloads screen can
 	// show a failed row while other jobs still run and wait.
 	bool devJobFailFirst = false;
+	// devjobask=1 (env OPENSHOP_DEVJOBASK; M3 Increment 13b, DEBUGTOOLS / dev-hook builds only): the LAST dev job pauses in AwaitingConfirmation at its start
+	// through the same gate an Installer job uses (an "Add a new folder?" question for a made-up folder) and waits for the answer. Lets a Refresh with a
+	// job question pending be checked with no network (tools/refresh_survival_check.sh).
+	bool devJobAsk = false;
 	bool devJobCommit = false;
 	// devjobslug=<slug> (env OPENSHOP_DEVJOBSLUG; Increment 9): the LAST dev job carries this app slug (and walks through the install
 	// stages: downloading, checking, unpacking, finishing, instead of one "sleeping" stage), so that app's Detail screen shows

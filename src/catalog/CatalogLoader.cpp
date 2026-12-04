@@ -15,6 +15,8 @@ LoaderOptions LoaderOptions::from(const DevOptions& o) {
 	l.failRefresh = o.failRefresh;
 	l.mockDelayMs = o.mockDelayMs;
 	l.apiBase = o.apiBase;
+	l.mockDrop = o.mockDrop;
+	l.mockBump = o.mockBump;
 	return l;
 }
 
@@ -25,7 +27,7 @@ std::unique_ptr<CatalogLoader> makeCatalogLoader(const LoaderOptions& opts, int 
 	const int delay = opts.mockDelayMs >= 0 ? opts.mockDelayMs : kMockMs;
 	const bool fail = opts.failing() && (opts.mode == LoaderOptions::Mode::Refresh || attempt == 0);
 	// The fail hook never reaches the network, and a failure never falls back to mock data: only `mock` asks for it.
-	if (opts.mock || fail) return makeMockLoader(fail, delay);
+	if (opts.mock || fail) return makeMockLoader(fail, delay, &opts);
 	NetLoaderConfig cfg;
 	cfg.baseUrl = opts.apiBase.empty() ? oscapi::kBaseUrl : opts.apiBase;
 	cfg.cacheDir = opts.cacheDir;

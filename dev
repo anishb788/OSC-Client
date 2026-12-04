@@ -40,6 +40,7 @@
 #     --devjobfail                                the last dev job fails
 #     --devjobcommit                              the second half of each dev job counts as the commit phase (cannot be cancelled; quitting waits for it)
 #     --devjobfailfirst                           the FIRST dev job fails (the last too with --devjobfail), so the Downloads screen shows a failed row while other jobs still run and wait
+#     --devjobask                                 dev-only (M3 Increment 13b, builds the DEBUGTOOLS variant by itself): the LAST dev job pauses in AwaitingConfirmation at its start and the "Add a new folder?" dialog opens (a made-up folder), so a Refresh with a job question open can be watched (with --autorefresh)
 #     --devjobfailkind <kind>                     with --devjobfail: the failing dev job shows one of the real long failure texts: restart | unreadable (the two journal texts), interrupted, commit
 #     --devjobslug <slug>                         with --devjobs: the LAST dev job belongs to that app and acts out an install (Downloading, Checking, Installing, Finishing; --devjobms is its whole length, --devjobfail makes it fail), so the app's Detail screen shows every state with no network, e.g. --screen detail:Eject_DVD --devjobs 3 --devjobslug Eject_DVD --devjobms 8000 shows "Queued - 3rd in line" and then the progress capsule
 #     --devtoast <list>                           dev-only (M3 Increment 9a): when the first catalog is in, show these toasts with no job behind them: comma-separated installed | updated | deleted | failed | notice | summary<N> (a collapsed "N apps installed") | summaryfail<N> | mixed ("3 finished, 1 failed") | longname; installed..notice take an optional :Name (underscores read as spaces). They show ONE AT A TIME (about 4.4 s each), e.g. every kind in order: --devtoast installed,updated,deleted,failed,notice,summary5,summaryfail3,mixed,longname
@@ -50,6 +51,9 @@
 #     --badmd5                                    with --install, and for every job Detail's Download / Try again button queues: the job expects a wrong MD5, so it must fail with "The download was damaged. Please try again." and leave nothing behind
 #     --undeclared <folder>                       dev-only (M3 Increment 10, builds the DEBUGTOOLS variant by itself): the installer treats that one top-level folder as NOT listed by the shop, so an archive that really ships it (gxgeo and wii7800 ship /gxgeo and /wii7800) pauses in AwaitingConfirmation and the "Add a new folder?" dialog opens, e.g. --install gxgeo --undeclared gxgeo --screen home
 #     --stalemd5 <slug>[:<old version>]                           dev-only (M3 Increment 13, builds the DEBUGTOOLS variant by itself): every time a catalog is installed, that app's MD5 in memory gets its first digit changed, as if the catalog (or the SD cache) were out of date. A real Download of it then does not match; the job asks the shop for the app's current data, finds it different, downloads again and installs (debug log: "catalog changed for <slug>: md5 old->new; downloading again"), and the in-memory entry takes the new value. Unlike --badmd5 (a hash that can never match, so "damaged"), this one heals. With ":<old version>" the app's VERSION in memory is spoiled too (M1 check: the job must install and report the shop's current version, and "Update available" must not show afterwards). e.g. --install cavex --stalemd5 cavex:0.0.1 --screen downloads
+#     --mockdrop <slug>[:<from>[:<count>]]        with --mock (M3 Increment 13b): the mock catalog of Refresh number <from> (default 1) and the following ones (<count>, 0 = all later) lacks that app, so a Refresh drops it while its job runs or waits (use --ratelimit 0 so the Refresh reaches the loader)
+#     --mockbump <slug>[:<from>[:<count>]]        the same range: the app's version becomes "<version>+r<N>", so a Refresh changes what the installed index compares against
+#     --autorefreshany                            with --autorefresh (M3 Increment 13b): fire once ANY top screen (Detail, Downloads, a list) has been up that long, not only Home, so a Refresh can be watched with that screen open
 #     --nettest <script>                          dev-only network self-test: GET URLs through the worker and log the results
 #     --nettestbg <url>                           ... plus a Background download alongside (shorthand for bg:<url> first)
 #     --nettestquit                               quit by itself when the script ends (a bg job still running tests stop())
@@ -122,14 +126,14 @@ dkp() {
 # when DEBUGTOOLS changes, so the next plain ./dev run builds the normal variant again.
 probe_make_args() {
 	PROBE_ARGS=()
-	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]]; then
+	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )); then
 		case " $* " in *" DEBUGTOOLS="*) ;; *) PROBE_ARGS=(DEBUGTOOLS=1) ;; esac
 	fi
 }
 
 build() {
 	probe_make_args "$@"
-	[[ ${#PROBE_ARGS[@]} -eq 0 ]] || info "--commitprobe / --claimprobe / --undeclared / --stalemd5 / --delete: building the DEBUGTOOLS variant"
+	[[ ${#PROBE_ARGS[@]} -eq 0 ]] || info "--commitprobe / --claimprobe / --undeclared / --stalemd5 / --delete / --devjobask: building the DEBUGTOOLS variant"
 	info "Building $TARGET"
 	if dkp make -j"$(nproc)" ${PROBE_ARGS[@]+"${PROBE_ARGS[@]}"} "$@"; then
 		ok "Built $TARGET.dol"
@@ -259,11 +263,14 @@ devstart_text() {
 	(( OPT_REFRESH )) && echo "refresh=1"
 	[[ -n "$OPT_FAIL" ]] && echo "fail=$OPT_FAIL"
 	[[ -n "$OPT_MOCKDELAY" ]] && echo "mockdelay=$OPT_MOCKDELAY"
+	[[ -n "$OPT_MOCKDROP" ]] && echo "mockdrop=$OPT_MOCKDROP"
+	[[ -n "$OPT_MOCKBUMP" ]] && echo "mockbump=$OPT_MOCKBUMP"
 	[[ -n "$OPT_RATELIMIT" ]] && echo "ratelimit=$OPT_RATELIMIT"
 	[[ -n "$OPT_CACHETTL" ]] && echo "cachettl=$OPT_CACHETTL"
 	[[ -n "$OPT_API" ]] && echo "api=$OPT_API"
 	[[ -n "$OPT_ICONS" ]] && echo "icons=$OPT_ICONS"
 	[[ -n "$OPT_AUTOREFRESH" ]] && echo "autorefresh=$OPT_AUTOREFRESH"
+	(( OPT_AUTOREFRESHANY )) && echo "autorefreshany=1"
 	[[ -n "$OPT_TOPBAR" ]] && echo "topbar=$OPT_TOPBAR"
 	(( OPT_PERF )) && echo "perf=1"
 	(( OPT_HEAPPROBE )) && echo "heapprobe=1"
@@ -281,6 +288,7 @@ devstart_text() {
 	[[ -n "$OPT_DEVJOBMS" ]] && echo "devjobms=$OPT_DEVJOBMS"
 	(( OPT_DEVJOBFAIL )) && echo "devjobfail=1"
 	(( OPT_DEVJOBFAILFIRST )) && echo "devjobfailfirst=1"
+	(( OPT_DEVJOBASK )) && echo "devjobask=1"
 	(( OPT_DEVJOBCOMMIT )) && echo "devjobcommit=1"
 	[[ -n "$OPT_DEVJOBSLUG" ]] && echo "devjobslug=$OPT_DEVJOBSLUG"
 	[[ -n "$OPT_DEVJOBFAILKIND" ]] && echo "devjobfailkind=$OPT_DEVJOBFAILKIND"
@@ -377,10 +385,10 @@ launch_pc() {
 	info "Launching Linux build (Ctrl+C or close window to stop)"
 	OPENSHOP_DATA="$APP_DIR" OPENSHOP_START="$START_SCREEN" OPENSHOP_MOCK="$OPT_MOCK" \
 		OPENSHOP_OFFLINE="$OPT_OFFLINE" OPENSHOP_REFRESH="$OPT_REFRESH" OPENSHOP_FAIL="$OPT_FAIL" OPENSHOP_TOPBAR="$OPT_TOPBAR" \
-		OPENSHOP_MOCKDELAY="$OPT_MOCKDELAY" OPENSHOP_RATELIMIT="$OPT_RATELIMIT" OPENSHOP_CACHETTL="$OPT_CACHETTL" OPENSHOP_API="$OPT_API" OPENSHOP_ICONS="$OPT_ICONS" OPENSHOP_AUTOREFRESH="$OPT_AUTOREFRESH" OPENSHOP_PERF="$OPT_PERF" OPENSHOP_HEAPPROBE="$OPT_HEAPPROBE" OPENSHOP_STACKPROBE="$OPT_STACKPROBE" \
+		OPENSHOP_MOCKDELAY="$OPT_MOCKDELAY" OPENSHOP_MOCKDROP="$OPT_MOCKDROP" OPENSHOP_MOCKBUMP="$OPT_MOCKBUMP" OPENSHOP_RATELIMIT="$OPT_RATELIMIT" OPENSHOP_CACHETTL="$OPT_CACHETTL" OPENSHOP_API="$OPT_API" OPENSHOP_ICONS="$OPT_ICONS" OPENSHOP_AUTOREFRESH="$OPT_AUTOREFRESH" OPENSHOP_AUTOREFRESHANY="$OPT_AUTOREFRESHANY" OPENSHOP_PERF="$OPT_PERF" OPENSHOP_HEAPPROBE="$OPT_HEAPPROBE" OPENSHOP_STACKPROBE="$OPT_STACKPROBE" \
 		OPENSHOP_COMMITPROBE="$OPT_COMMITPROBE" OPENSHOP_COMMITPROBE_FILES="$OPT_COMMITPROBE_FILES" OPENSHOP_COMMITPROBE_STACK="$OPT_COMMITPROBE_STACK" OPENSHOP_CLAIMPROBE="$OPT_CLAIMPROBE" \
 		OPENSHOP_NETTEST="$OPT_NETTEST" OPENSHOP_NETTESTBG="$OPT_NETTESTBG" OPENSHOP_NETTESTQUIT="$OPT_NETTESTQUIT" \
-		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBFAILFIRST="$OPT_DEVJOBFAILFIRST" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" OPENSHOP_STALEMD5="$OPT_STALEMD5" OPENSHOP_DEV_DELETE="$OPT_DELETE" OPENSHOP_DELETE_STEP_MS="$OPT_DELETESTEPMS" OPENSHOP_DELETE_ABORT="$OPT_DELETEABORT" "$PC_BIN" &
+		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBFAILFIRST="$OPT_DEVJOBFAILFIRST" OPENSHOP_DEVJOBASK="$OPT_DEVJOBASK" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" OPENSHOP_STALEMD5="$OPT_STALEMD5" OPENSHOP_DEV_DELETE="$OPT_DELETE" OPENSHOP_DELETE_STEP_MS="$OPT_DELETESTEPMS" OPENSHOP_DELETE_ABORT="$OPT_DELETEABORT" "$PC_BIN" &
 	echo $! > build-pc/.pid
 }
 
@@ -449,7 +457,7 @@ headers() {
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 
 cmd="${1:-}"; shift || true
-START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_MOCKDELAY=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""
+START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--screen)
@@ -480,6 +488,7 @@ while [[ $# -gt 0 ]]; do
 		--appsdeviceswap) OPT_APPSDEVICESWAP=1; shift ;;
 		--devjobfail) OPT_DEVJOBFAIL=1; shift ;;
 		--devjobfailfirst) OPT_DEVJOBFAILFIRST=1; shift ;;
+		--devjobask) OPT_DEVJOBASK=1; shift ;;
 		--devjobslug)
 			OPT_DEVJOBSLUG="${2:-}"
 			[[ "$OPT_DEVJOBSLUG" =~ ^[A-Za-z0-9._-]{1,64}$ && "$OPT_DEVJOBSLUG" != .* && "$OPT_DEVJOBSLUG" != *. ]] || { err "--devjobslug: needs an app slug (letters, digits, . _ -)"; exit 1; }
@@ -494,9 +503,14 @@ while [[ $# -gt 0 ]]; do
 			shift 2 ;;
 		--devjobcommit) OPT_DEVJOBCOMMIT=1; shift ;;
 		--badmd5) OPT_BADMD5=1; shift ;;
+		--autorefreshany) OPT_AUTOREFRESHANY=1; shift ;;
 		--undeclared)
 			OPT_UNDECLARED="${2:-}"
 			[[ "$OPT_UNDECLARED" =~ ^[A-Za-z0-9._-]{1,64}$ && "$OPT_UNDECLARED" != .* && "$OPT_UNDECLARED" != *. ]] || { err "--undeclared: needs a top-level folder name (letters, digits, . _ -), e.g. --undeclared gxgeo"; exit 1; }
+			shift 2 ;;
+		--mockdrop|--mockbump)
+			if [[ "$1" == --mockdrop ]]; then OPT_MOCKDROP="${2:-}"; v="$OPT_MOCKDROP"; else OPT_MOCKBUMP="${2:-}"; v="$OPT_MOCKBUMP"; fi
+			[[ "$v" =~ ^[A-Za-z0-9._-]{1,64}(:[0-9]{1,4}(:[0-9]{1,4})?)?$ && "$v" != .* ]] || { err "$1: needs <slug>[:<from>[:<count>]] (letters, digits, . _ -), e.g. $1 cavex:2"; exit 1; }
 			shift 2 ;;
 		--stalemd5)
 			OPT_STALEMD5="${2:-}"

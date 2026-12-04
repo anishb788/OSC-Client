@@ -108,6 +108,7 @@ struct JobSpec {
 	bool sleepCommit = false;
 	bool sleepFail = false;
 	uint8_t sleepFailKind = 0; // dev: 0 plain, 1 journal restart text, 2 journal unreadable text, 3 interrupted, 4 commit failed
+	bool sleepAsk = false; // dev (devjobask=): ask a made-up undeclared-folder question first, through the same gate the Installer uses
 	bool sleepStages = false; // dev (devjobslug=): act out an install: Downloading, Verifying, Extracting, Finalizing (progress for the first and third)
 };
 

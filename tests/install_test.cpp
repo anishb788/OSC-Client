@@ -215,6 +215,21 @@ static void testAppsDeviceSetting() {
 	removeDirIfEmpty(dir);
 }
 
+// Increment 13b: the Refresh dev knobs parse, show up in active() and describe(), and default to off.
+static void testRefreshDevOptions() {
+	DevOptions o;
+	DevOptions::parseFile("mock=1\nautorefresh=500\nautorefreshany=1\nmockdrop=cavex:3:2\nmockbump=flapwii\n", o);
+	CHECK(o.mockDrop == "cavex:3:2" && o.mockBump == "flapwii" && o.autoRefreshMs == 500 && o.autoRefreshAny);
+	const std::string a = o.active();
+	CHECK(a.find("mockdrop=cavex:3:2") != std::string::npos && a.find("mockbump=flapwii") != std::string::npos && a.find("autorefreshany=1") != std::string::npos);
+	CHECK(o.describe().find("mockdrop=cavex:3:2") != std::string::npos && o.describe().find("autorefreshany=1") != std::string::npos);
+	DevOptions p;
+	CHECK(p.mockDrop.empty() && p.mockBump.empty() && !p.autoRefreshAny && p.active().find("mockdrop") == std::string::npos);
+	DevOptions q; // autorefreshany alone (no autorefresh=) does nothing and is not reported
+	DevOptions::parseFile("autorefreshany=1\n", q);
+	CHECK(q.autoRefreshAny && q.active().find("autorefreshany") == std::string::npos);
+}
+
 static void testAppsDeviceDevOptions() {
 	DevOptions o;
 	DevOptions::parseFile("appsdevice=USB\nappsdeviceswap=1\n", o);
@@ -4546,6 +4561,7 @@ int main() {
 	testAppsDeviceStorage();
 	testAppsDeviceSetting();
 	testAppsDeviceDevOptions();
+	testRefreshDevOptions();
 	testAppsDeviceMore();
 	testEntryNames();
 	testUnicodeHardening();

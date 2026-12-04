@@ -111,6 +111,20 @@ bool Jobs::start(const Config& cfg) {
 		ctx.cell.setStage(s.sleepStages ? Stage::Downloading : Stage::Sleeping);
 		const uint32_t total = s.sleepMs ? s.sleepMs : 1;
 		bool committing = false;
+		if (s.sleepAsk) { // like Installer after validation: publish the request, show Confirming, poll the answer (and the cancel flag)
+			ConfirmRequest r;
+			r.undeclared = {"devfolder"};
+			ctx.cell.requestConfirmation(r);
+			ctx.cell.setStage(Stage::Confirming);
+			for (;;) {
+				if (ctx.cell.cancelled()) return TaskOutcome{JobState::Cancelled, {}};
+				const ProgressCell::Answer a = ctx.cell.confirmAnswer();
+				if (a == ProgressCell::Answer::No) return TaskOutcome{JobState::Cancelled, {}};
+				if (a == ProgressCell::Answer::Yes) break;
+				SDL_Delay(kSleepChunkMs);
+			}
+			ctx.cell.setStage(s.sleepStages ? Stage::Downloading : Stage::Sleeping);
+		}
 		for (uint32_t t = 0; t < total;) {
 			if (ctx.cell.cancelled()) return TaskOutcome{JobState::Cancelled, {}};
 			if (s.sleepCommit && !committing && t >= total / 2) {
@@ -227,7 +241,7 @@ int Jobs::cancelScans() {
 }
 
 void Jobs::queueDevSleeps(int n, uint32_t ms, bool failLast, bool commit, const std::string& root, const std::string& appSlug,
-                          const std::string& appName, const std::string& failKind, bool failFirst) {
+                          const std::string& appName, const std::string& failKind, bool failFirst, bool askLast) {
 	for (int i = 1; i <= n; i++) {
 		JobSpec s;
 		s.slug = "devjob" + std::to_string(i);
@@ -241,6 +255,7 @@ void Jobs::queueDevSleeps(int n, uint32_t ms, bool failLast, bool commit, const 
 		s.sleepFail = (failLast && i == n) || (failFirst && i == 1);
 		s.sleepFailKind = failKind == "restart" ? 1 : failKind == "unreadable" ? 2 : failKind == "interrupted" ? 3 : failKind == "commit" ? 4 : 0;
 		s.sleepCommit = commit;
+		s.sleepAsk = askLast && i == n;
 		s.targetRoot = root;
 		add(JobKind::Sleep, std::move(s));
 	}

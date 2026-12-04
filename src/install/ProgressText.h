@@ -157,6 +157,10 @@ struct CapsuleState {
 // or waiting for the user's OK.
 float jobFraction(const JobView& v);
 CapsuleState capsuleState(const JobSnapshot& snap, JobId seenFailedUpTo);
+// Increment 13b: the Refresh LoadingScreen's info chip, "<App> keeps downloading in the background", while the RUNNING user job is in its download
+// stage (state Downloading); "" while it checks, extracts, installs, waits for an answer, or when nothing runs or only queued jobs are in line.
+// A job with no name falls back to its slug, and a Delete or a job of no app to "A download".
+std::string refreshChipText(const JobSnapshot& snap);
 // The highest id of a Failed user job in the history (0 = none): what App remembers when Downloads is shown.
 JobId newestFailedId(const JobSnapshot& snap);
 

@@ -284,6 +284,17 @@ PrimaryView primaryView(const PrimaryInput& in) {
 	return v;
 }
 
+// ---- Increment 13b: the Refresh LoadingScreen's info chip ----
+
+std::string refreshChipText(const JobSnapshot& snap) {
+	for (const JobView& v : snap.line) {
+		if (v.internal || v.state != JobState::Downloading) continue;
+		const std::string n = shownName(v.name.empty() ? v.slug : v.name);
+		return (n.empty() ? std::string("A download") : n) + " keeps downloading in the background";
+	}
+	return {};
+}
+
 // ---- Increment 13a: the top-bar capsule ----
 
 float jobFraction(const JobView& v) {

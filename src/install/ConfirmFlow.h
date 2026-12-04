@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // The pure decisions behind App's job questions (Increment 10), host-tested in install_test. No SDL, no App.
+#include <cstddef>
 #include <cstdint>
 
 #include "install/Jobs.h"
@@ -35,6 +36,15 @@ inline ConfirmDecision decideConfirmation(const JobSnapshot& snap, bool dialogOp
 		if (!v.internal && v.confirmPending) return {ConfirmAction::Raise, v.id};
 	return {};
 }
+
+// A Refresh's LoadingScreen counts as a transition for the question: while the stack is that one recorded screen alone, the question waits for the
+// rebuilt Home (otherwise raising it would stop the hand-over). `top`/`recorded` are compared, never dereferenced.
+inline bool refreshLoadingHolds(size_t stackSize, const void* top, const void* recorded) { return stackSize == 1 && recorded != nullptr && top == recorded; }
+
+// May a Refresh start while this dialog state holds? A job's own question (ownerJob != 0) does not block it: the reset drops the dialog and answers nothing,
+// and the question is raised again on the rebuilt Home. A dialog the user opened (ownerJob == 0) still refuses it. (A user's own Refresh press cannot meet
+// a job question, the dialog is modal; the autorefresh dev hook can.)
+inline bool refreshAllowedWithDialog(bool dialogOpen, JobId ownerJob) { return !dialogOpen || ownerJob != 0; }
 
 // A job-question dialog ignores Confirm and clicks until `armAtMs` (wrap-safe); 0 = armed from the start.
 inline bool confirmArmed(uint32_t now, uint32_t armAtMs) { return armAtMs == 0 || static_cast<int32_t>(now - armAtMs) >= 0; }

@@ -315,7 +315,8 @@ private:
 	std::unique_ptr<net::NetSelfTest> netTest_;
 	// Which LoadingScreen may install, the load token, the generation and the last network fetch (host-tested).
 	LoadTracker loads;
-	uint32_t homeSinceMs_ = 0; // autorefresh dev hook: when Home became the only screen (0 = not now)
+	uint32_t homeSinceMs_ = 0; // autorefresh dev hook: when Home became the only screen (0 = not now); with autorefreshany=1, when the top screen appeared
+	const Screen* homeScreen_ = nullptr; // ... and which one (compared only, never dereferenced)
 	std::vector<std::unique_ptr<Screen>> stack;
 	std::unique_ptr<Screen> pendingPush;
 	std::unique_ptr<Screen> pendingReset;

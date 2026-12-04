@@ -153,7 +153,13 @@ bool App::init(int argc, char** argv) {
 				LOG("Dev jobs: queueing %d Sleep job(s) of %u ms%s%s", opts.devJobs, ms, opts.devJobFail ? ", the last one fails" : "",
 				    opts.devJobCommit ? ", second half counts as the commit phase" : "");
 				if (!opts.devJobSlug.empty()) LOG("Dev jobs: the last one belongs to app '%s' and acts out an install", opts.devJobSlug.c_str());
-				jobs_.queueDevSleeps(opts.devJobs, ms, opts.devJobFail, opts.devJobCommit, appsRoot(), opts.devJobSlug, {}, opts.devJobFailKind, opts.devJobFailFirst);
+				bool devAsk = false;
+#if OPENSHOP_INSTALLER_TESTHOOKS
+				devAsk = opts.devJobAsk; // DEBUGTOOLS builds only (Increment 13b)
+#else
+				if (opts.devJobAsk) LOG("Dev options: devjobask=1 only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
+#endif
+				jobs_.queueDevSleeps(opts.devJobs, ms, opts.devJobFail, opts.devJobCommit, appsRoot(), opts.devJobSlug, {}, opts.devJobFailKind, opts.devJobFailFirst, devAsk);
 			}
 		}
 	}
@@ -289,6 +295,7 @@ bool App::installCatalog(Catalog&& c, uint32_t token, bool fetchedFromNetwork) {
 	}
 	catalog_ = std::move(c);
 	loads.accepted(SDL_GetTicks(), fetchedFromNetwork);
+	fresh_->setGeneration(loads.generation()); // facts jobs stored before this point belong to the replaced catalog (pollFreshApps drops them)
 	LOG("installCatalog accepted, generation %u: %d apps%s", loads.generation(), (int)catalog_.apps.size(),
 	    fetchedFromNetwork ? "" : " (not a network fetch)");
 	if (!opts.staleMd5.empty()) {
@@ -717,7 +724,9 @@ void App::devDeleteRun() {
 // drops it makes it come back (the job keeps waiting; nothing is answered by a dropped dialog). The dialog closes by itself when the job
 // no longer has an open question (cancelled from elsewhere, the app is shutting down).
 void App::pollConfirmation() {
-	const install::ConfirmDecision dec = install::decideConfirmation(jobs_.snapshot(), dialog.has_value(), dialog ? dialog->ownerJob : 0, fadeDir != 0);
+	// A Refresh's LoadingScreen counts as a transition: the question waits for the rebuilt Home instead of stopping the hand-over.
+	const bool loading = install::refreshLoadingHolds(stack.size(), stack.empty() ? nullptr : stack.front().get(), loads.recordedScreen());
+	const install::ConfirmDecision dec = install::decideConfirmation(jobs_.snapshot(), dialog.has_value(), dialog ? dialog->ownerJob : 0, fadeDir != 0 || loading);
 	switch (dec.action) {
 	case install::ConfirmAction::None: return;
 	case install::ConfirmAction::Close:
@@ -763,7 +772,10 @@ void App::raiseConfirmDialog(const install::JobView& v) {
 bool App::refreshCatalog() {
 	if (!loads.installed()) { LOG("Refresh ignored: no catalog is installed yet"); return false; }
 	if (!canChangeScreen()) { LOG("Refresh ignored: a screen change is in progress"); return false; }
-	if (dialog) { LOG("Refresh ignored: a dialog is open"); return false; }
+	// A job's own question (AwaitingConfirmation) does not block a Refresh: the reset drops the dialog (answering nothing, the job keeps waiting) and
+	// pollConfirmation() raises it again once the rebuilt Home is up. Any other dialog (the user's) still refuses it. Only the autorefresh dev hook can
+	// reach the exemption: a user's Refresh press is behind the modal question dialog (nothing under it takes the press).
+	if (!install::refreshAllowedWithDialog(dialog.has_value(), dialog ? dialog->ownerJob : 0)) { LOG("Refresh ignored: a dialog is open"); return false; }
 	LoaderOptions lo = LoaderOptions::from(opts);
 	lo.mode = LoaderOptions::Mode::Refresh;
 	lo.worker = &worker_;
@@ -778,10 +790,19 @@ bool App::refreshCatalog() {
 	} else {
 		LOG("Refresh: fetching the catalog (generation %u so far)", loads.generation());
 	}
+	lo.refreshNo = loads.generation(); // the mock catalog's drop/bump knobs count Refreshes by this
 	auto screen = makeLoadingScreen(lo);
 	const Screen* raw = screen.get();
 	if (!resetTo(std::move(screen), false)) return false;
 	loads.setPendingScreen(raw);
+	if (dialog) LOG("Refresh: the question of job %u is dropped with the screens; it is raised again on the rebuilt Home", (unsigned)dialog->ownerJob);
+	{
+		const install::JobSnapshot& sn = jobs_.snapshot();
+		size_t running = 0, queued = 0;
+		for (const install::JobView& v : sn.line)
+			if (!v.internal) (v.state == install::JobState::Queued ? queued : running)++;
+		LOG("Refresh: starting with %zu running, %zu queued and %zu finished job(s); none of them is touched", running, queued, sn.history.size());
+	}
 	return true;
 }
 
@@ -796,15 +817,23 @@ void App::startIconPrune() {
 
 // Dev hook (autorefresh=): once Home alone has been up for autoRefreshMs, press Refresh for the user.
 void App::autoRefreshTick() {
-	const bool homeAlone = loads.installed() && stack.size() == 1 && stack.front().get() != loads.recordedScreen();
-	if (!homeAlone || pendingPush || pendingReset || pendingPop) {
+	// Home alone, or (autorefreshany=1) any top screen once a catalog is in and the LoadingScreen is gone; the timer restarts whenever the top screen changes.
+	// Screens are compared by POINTER only (homeScreen_ is never dereferenced): a new screen at a freed screen's address would look unchanged, which
+	// only means the dev hook's timer keeps running one screen longer; the pending*/fadeDir checks below restart it on every real transition anyway.
+	const bool settled = loads.installed() && !stack.empty() && stack.back().get() != loads.recordedScreen();
+	const bool eligible = settled && (opts.autoRefreshAny || stack.size() == 1);
+	if (!eligible || pendingPush || pendingReset || pendingPop || fadeDir != 0) {
 		homeSinceMs_ = 0;
 		return;
 	}
 	const uint32_t now = SDL_GetTicks();
-	if (!homeSinceMs_) homeSinceMs_ = now ? now : 1;
+	if (!homeSinceMs_ || homeScreen_ != stack.back().get()) {
+		homeScreen_ = stack.back().get();
+		homeSinceMs_ = now ? now : 1;
+		return;
+	}
 	if (now - homeSinceMs_ < (uint32_t)opts.autoRefreshMs) return;
-	LOG("autorefresh: pressing Refresh (generation %u)", loads.generation());
+	LOG("autorefresh: pressing Refresh (generation %u, %zu screen(s) up)", loads.generation(), stack.size());
 	// Either way, wait a full interval before the next press: a refused Refresh (a dialog is open, e.g. the
 	// "Couldn't refresh" notice nobody can click away in Dolphin) would otherwise retry, and log, every frame.
 	refreshCatalog();
@@ -1245,25 +1274,23 @@ void App::pollJobIndex() {
 	if (applied > 0) refreshWanted_ = true; // the manifests changed on the card: a quiet re-scan refreshes what Delete's dialogs say (Increment 12)
 }
 
+// Facts from install jobs, applied by slug to the catalog that is current now (install::applyFreshApp; see FreshApps.h for the one-frame stale-data
+// windows that remain and why they are acceptable: the next install's own refresh heals them). Nothing here outlives the call.
 void App::pollFreshApps() {
 	for (install::FreshApp& f : fresh_->take()) {
-		AppEntry* a = nullptr;
-		for (AppEntry& e : catalog_.apps)
-			if (e.slug == f.slug) {
-				a = &e;
-				break;
-			}
-		if (!a) continue; // a Refresh replaced the catalog and the app is gone
-		const bool versionChanged = !f.version.empty() && a->version != f.version;
-		LOG("catalog: %s updated from the shop's current data: md5 %s->%s, %llu->%llu bytes%s", a->slug.c_str(), a->archiveMd5.c_str(), f.archiveMd5.c_str(),
-		    (unsigned long long)a->archiveSize, (unsigned long long)f.archiveSize, versionChanged ? ", new version" : "");
-		a->archiveUrl = f.archiveUrl;
-		a->archiveMd5 = f.archiveMd5;
-		a->archiveSize = f.archiveSize;
-		a->uncompressedSize = f.uncompressedSize;
-		if (versionChanged) {
-			a->version = f.version;
-			refsDirty_ = true; // "update available" compares versions
+		const install::FreshApplied r = install::applyFreshApp(catalog_, f, loads.generation());
+		switch (r.decision) {
+		case install::FreshDecision::DropReplaced:
+			LOG("catalog: the shop's data for %s was fetched against generation %u; generation %u replaced it since, so the newer catalog wins", f.slug.c_str(),
+			    f.generation, loads.generation());
+			break;
+		case install::FreshDecision::DropMissing: LOG("catalog: %s is not in the catalog any more; its fresh data is dropped", f.slug.c_str()); break;
+		case install::FreshDecision::AlreadyCurrent: break;
+		case install::FreshDecision::Apply:
+			LOG("catalog: %s updated from the shop's current data: md5 %s->%s, %llu->%llu bytes%s", f.slug.c_str(), r.beforeMd5.c_str(), f.archiveMd5.c_str(),
+			    (unsigned long long)r.beforeSize, (unsigned long long)f.archiveSize, r.versionChanged ? ", new version" : "");
+			if (r.versionChanged) refsDirty_ = true; // "update available" compares versions
+			break;
 		}
 	}
 }

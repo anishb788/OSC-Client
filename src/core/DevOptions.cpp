@@ -68,9 +68,12 @@ void DevOptions::parseFile(const std::string& text, DevOptions& o) {
 		else if (key == "refresh") o.refresh = truthy(val);
 		else if (key == "fail") parseFail(val, o);
 		else if (key == "mockdelay") o.mockDelayMs = parseNonNegative(val);
+		else if (key == "mockdrop") o.mockDrop = trim(val);
+		else if (key == "mockbump") o.mockBump = trim(val);
 		else if (key == "ratelimit") o.rateLimitSec = parseNonNegative(val);
 		else if (key == "cachettl") o.cacheTtlSec = parseNonNegative(val);
 		else if (key == "autorefresh") o.autoRefreshMs = parseNonNegative(val);
+		else if (key == "autorefreshany") o.autoRefreshAny = truthy(val);
 		else if (key == "api") o.apiBase = cleanApiBase(val);
 		else if (key == "icons") o.iconBase = cleanApiBase(val);
 		else if (key == "topbar") o.topbarAll = val == "all";
@@ -90,6 +93,7 @@ void DevOptions::parseFile(const std::string& text, DevOptions& o) {
 		else if (key == "devjobms") o.devJobMs = parseNonNegative(val);
 		else if (key == "devjobfail") o.devJobFail = truthy(val);
 		else if (key == "devjobfailfirst") o.devJobFailFirst = truthy(val);
+		else if (key == "devjobask") o.devJobAsk = truthy(val);
 		else if (key == "devjobcommit") o.devJobCommit = truthy(val);
 		else if (key == "devjobslug") o.devJobSlug = val;
 		else if (key == "devjobfailkind") o.devJobFailKind = val;
@@ -114,9 +118,12 @@ DevOptions DevOptions::load(const std::string& dataDir) {
 	if (const char* v = std::getenv("OPENSHOP_REFRESH"); v && *v) o.refresh = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_FAIL"); v && *v) parseFail(v, o);
 	if (const char* v = std::getenv("OPENSHOP_MOCKDELAY"); v && *v) o.mockDelayMs = parseNonNegative(v);
+	if (const char* v = std::getenv("OPENSHOP_MOCKDROP"); v && *v) o.mockDrop = trim(v);
+	if (const char* v = std::getenv("OPENSHOP_MOCKBUMP"); v && *v) o.mockBump = trim(v);
 	if (const char* v = std::getenv("OPENSHOP_RATELIMIT"); v && *v) o.rateLimitSec = parseNonNegative(v);
 	if (const char* v = std::getenv("OPENSHOP_CACHETTL"); v && *v) o.cacheTtlSec = parseNonNegative(v);
 	if (const char* v = std::getenv("OPENSHOP_AUTOREFRESH"); v && *v) o.autoRefreshMs = parseNonNegative(v);
+	if (const char* v = std::getenv("OPENSHOP_AUTOREFRESHANY"); v && *v) o.autoRefreshAny = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_API"); v && *v) o.apiBase = cleanApiBase(v);
 	if (const char* v = std::getenv("OPENSHOP_ICONS"); v && *v) o.iconBase = cleanApiBase(v);
 	if (const char* v = std::getenv("OPENSHOP_TOPBAR"); v && *v) o.topbarAll = std::string(v) == "all";
@@ -136,6 +143,7 @@ DevOptions DevOptions::load(const std::string& dataDir) {
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBMS"); v && *v) o.devJobMs = parseNonNegative(v);
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBFAIL"); v && *v) o.devJobFail = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBFAILFIRST"); v && *v) o.devJobFailFirst = truthy(v);
+	if (const char* v = std::getenv("OPENSHOP_DEVJOBASK"); v && *v) o.devJobAsk = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBCOMMIT"); v && *v) o.devJobCommit = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBSLUG"); v && *v) o.devJobSlug = trim(v);
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBFAILKIND"); v && *v) o.devJobFailKind = trim(v);
@@ -155,11 +163,11 @@ std::string DevOptions::describe() const {
 	return "screen=" + (screen.empty() ? std::string("(none)") : screen) + " mock=" + (mock ? "1" : "0") +
 	       " offline=" + (offline ? "1" : "0") + " refresh=" + (refresh ? "1" : "0") + " fail=" + failText +
 	       " topbar=" + (topbarAll ? "all" : "default") + " mockdelay=" + std::to_string(mockDelayMs) +
-	       " ratelimit=" + std::to_string(rateLimitSec) + " perf=" + (perf ? "1" : "0") +
+	       (mockDrop.empty() ? std::string() : " mockdrop=" + mockDrop) + (mockBump.empty() ? std::string() : " mockbump=" + mockBump) + " ratelimit=" + std::to_string(rateLimitSec) + " perf=" + (perf ? "1" : "0") +
 	       (cacheTtlSec < 0 ? std::string() : " cachettl=" + std::to_string(cacheTtlSec)) +
 	       (apiBase.empty() ? std::string() : " api=" + apiBase) +
 	       (iconBase.empty() ? std::string() : " icons=" + iconBase) +
-	       (autoRefreshMs < 0 ? std::string() : " autorefresh=" + std::to_string(autoRefreshMs)) +
+	       (autoRefreshMs < 0 ? std::string() : " autorefresh=" + std::to_string(autoRefreshMs) + (autoRefreshAny ? " autorefreshany=1" : "")) +
 	       (heapProbe ? std::string(" heapprobe=1") : std::string()) + (stackProbe ? std::string(" stackprobe=1") : std::string()) +
 	       (commitProbe.empty() ? std::string() : " commitprobe=" + commitProbe) +
 	       (commitProbeFiles < 0 ? std::string() : " commitprobe_files=" + std::to_string(commitProbeFiles)) +
@@ -167,7 +175,7 @@ std::string DevOptions::describe() const {
 	       (claimProbe ? std::string(" claimprobe=1") : std::string()) +
 	       (appsDevice.empty() ? std::string() : " appsdevice=" + appsDevice) + (appsDeviceSwap ? std::string(" appsdeviceswap=1") : std::string()) +
 	       (devJobs > 0 ? " devjobs=" + std::to_string(devJobs) + (devJobMs >= 0 ? " devjobms=" + std::to_string(devJobMs) : std::string()) +
-	                          (devJobFail ? " devjobfail=1" : "") + (devJobFailFirst ? " devjobfailfirst=1" : "") + (devJobCommit ? " devjobcommit=1" : "") +
+	                          (devJobFail ? " devjobfail=1" : "") + (devJobFailFirst ? " devjobfailfirst=1" : "") + (devJobAsk ? " devjobask=1" : "") + (devJobCommit ? " devjobcommit=1" : "") +
 	                          (devJobSlug.empty() ? "" : " devjobslug=" + devJobSlug) +
 	                          (devJobFailKind.empty() ? "" : " devjobfailkind=" + devJobFailKind)
 	                    : std::string()) +
@@ -190,11 +198,14 @@ std::string DevOptions::active() const {
 	if (failStartup || failRefresh) add(std::string("fail=") + (failStartup && failRefresh ? "both" : failStartup ? "startup" : "refresh"));
 	if (topbarAll) add("topbar=all");
 	if (mockDelayMs >= 0) add("mockdelay=" + std::to_string(mockDelayMs));
+	if (!mockDrop.empty()) add("mockdrop=" + mockDrop);
+	if (!mockBump.empty()) add("mockbump=" + mockBump);
 	if (rateLimitSec >= 0) add("ratelimit=" + std::to_string(rateLimitSec));
 	if (cacheTtlSec >= 0) add("cachettl=" + std::to_string(cacheTtlSec));
 	if (!apiBase.empty()) add("api=" + apiBase);
 	if (!iconBase.empty()) add("icons=" + iconBase);
 	if (autoRefreshMs >= 0) add("autorefresh=" + std::to_string(autoRefreshMs));
+	if (autoRefreshMs >= 0 && autoRefreshAny) add("autorefreshany=1");
 	if (perf) add("perf=1");
 	if (heapProbe) add("heapprobe=1");
 	if (stackProbe) add("stackprobe=1");
@@ -208,6 +219,7 @@ std::string DevOptions::active() const {
 	if (devJobs > 0 && devJobMs >= 0) add("devjobms=" + std::to_string(devJobMs));
 	if (devJobs > 0 && devJobFail) add("devjobfail=1");
 	if (devJobs > 0 && devJobFailFirst) add("devjobfailfirst=1");
+	if (devJobs > 0 && devJobAsk) add("devjobask=1");
 	if (devJobs > 0 && devJobCommit) add("devjobcommit=1");
 	if (devJobs > 0 && !devJobSlug.empty()) add("devjobslug=" + devJobSlug);
 	if (!installSlug.empty()) add("install=" + installSlug);

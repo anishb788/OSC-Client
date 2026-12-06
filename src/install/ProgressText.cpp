@@ -278,7 +278,8 @@ PrimaryView primaryView(const PrimaryInput& in) {
 		return v;
 	}
 	v.kind = PrimaryKind::Download;
-	v.label = "Download";
+	v.anyway = in.unsupportedConsole;
+	v.label = v.anyway ? "Download anyway" : "Download";
 	std::string cap = formatSize(in.archiveSize) + " download";
 	if (in.device != Device::None) cap += " · " + formatSize(in.uncompressedSize) + " on " + cardLabel(in.device);
 	v.caption.push_back({cap});

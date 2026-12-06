@@ -2,6 +2,7 @@
 #include "install/MyAppsRows.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "catalog/Catalog.h" // formatSize
 #include "install/ProgressText.h"
@@ -197,25 +198,27 @@ std::string nameOf(const std::string& n) {
 }
 } // namespace
 
-ConfirmText updateAllConfirmText(int total, const std::vector<FlaggedApp>& flagged, Device device) {
+ConfirmText updateAllConfirmText(int total, const std::vector<FlaggedApp>& flagged, Device device, Console console) {
 	ConfirmText t;
 	t.title = total == 1 ? "Update 1 app?" : "Update " + std::to_string(total) + " apps?";
-	t.confirmLabel = "Update all";
 	t.footnote = installsToLine(device);
-	bool nand = false, dep = false;
+	bool nand = false, dep = false, con = false;
 	std::string list;
 	const size_t n = std::min(flagged.size(), kMaxListed);
-	for (size_t i = 0; i < n; i++) {
+	for (size_t i = 0; i < flagged.size(); i++) {
 		const FlaggedApp& f = flagged[i];
 		nand = nand || (f.flags & kFlagNand);
 		dep = dep || (f.flags & kFlagDeprecated);
-		list += (i ? "\n" : "") + nameOf(f.name) + " · " + (f.flags & kFlagNand ? (f.flags & kFlagDeprecated ? "changes system memory, deprecated" : "changes system memory") : "deprecated");
-	}
-	for (size_t i = n; i < flagged.size(); i++) {
-		nand = nand || (flagged[i].flags & kFlagNand);
-		dep = dep || (flagged[i].flags & kFlagDeprecated);
+		con = con || (f.flags & kFlagConsole);
+		if (i >= n) continue;
+		std::string tags;
+		for (const auto& [bit, text] : {std::pair<uint32_t, const char*>{kFlagNand, "changes system memory"}, {kFlagDeprecated, "deprecated"}, {kFlagConsole, "not made for this console"}})
+			if (f.flags & bit) tags += (tags.empty() ? "" : ", ") + std::string(text);
+		list += (i ? "\n" : "") + nameOf(f.name) + " · " + tags;
 	}
 	if (flagged.size() > n) list += "\nand " + std::to_string(flagged.size() - n) + " more";
+	// "Update anyway" is the batch's button when an app in it is not made for this console, like the single dialog's.
+	t.confirmLabel = con ? "Update anyway" : "Update all";
 	const bool one = flagged.size() == 1;
 	// A one-app batch is "This app needs ...", not "One of them" (review 2026-12-05 L3); a batch where every app is flagged says "All N".
 	std::string lead;
@@ -228,6 +231,9 @@ ConfirmText updateAllConfirmText(int total, const std::vector<FlaggedApp>& flagg
 		t.warning = one ? "This app can change your console's system memory. Using it incorrectly can make your Wii stop working."
 		                : "These apps can change your console's system memory. Using them incorrectly can make your Wii stop working.";
 	if (dep) t.message += std::string("\n\n") + (one ? "A deprecated app may be out of date or no longer work." : "Deprecated apps may be out of date or no longer work.");
+	if (con)
+		t.message += std::string("\n\n") + (one ? "This app isn't made for your " : "Apps that aren't made for your ") + consoleName(console) +
+		             (one ? ". It may not start, or may not work properly." : " may not start, or may not work properly.");
 	return t;
 }
 

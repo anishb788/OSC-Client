@@ -126,13 +126,14 @@ std::string batchVerdictReason(BatchVerdict v);
 // "Update all (3)".
 std::string updateAllLabel(int n);
 
-// The one combined question before a batch that contains flagged apps. `flags` are Messages.h's kFlagNand | kFlagDeprecated. Only the apps that
+// The one combined question before a batch that contains flagged apps. `flags` are Messages.h's kFlagNand | kFlagDeprecated | kFlagConsole. Only the apps that
 // need an answer are listed (at most five names, then "and N more"); `total` is the number of updates that will be queued.
 struct FlaggedApp {
 	std::string name;
 	uint32_t flags = 0;
 };
-ConfirmText updateAllConfirmText(int total, const std::vector<FlaggedApp>& flagged, Device device);
+// `flags` may also hold kFlagConsole (not made for `console`, Increment 15): the list then says "not made for this console" and a paragraph names the console.
+ConfirmText updateAllConfirmText(int total, const std::vector<FlaggedApp>& flagged, Device device, Console console = Console::Wii);
 
 // Pre-flight (queue-time) refusals of a batch, in ONE message. `failures` are (app name, UI-ready reason). The same reason for all of them is said
 // once; different reasons go one per line. Names are cut and the list never grows with the batch.

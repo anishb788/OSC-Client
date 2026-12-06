@@ -35,6 +35,7 @@
 #     --claimprobe                                dev-only (builds the DEBUGTOOLS variant by itself), once at startup: queues three real jobs (the UI keeps drawing) that hold a staging claim while the Cleanup routine runs on the SD card; logs "claimprobe:" lines ending in RESULT PASS or FAIL and "cleaned"; exclusive with the other probes
 #     --appsdevice sd|usb                         force the "Show apps on" device for this session if it is mounted (never saved; falls back like a saved choice)
 #     --appsdeviceswap                            switch to the other device once, after the first installed-apps scan has answered (M3 Increment 11; this session only, never saved; needs both devices mounted). The index is cleared, a new scan runs and the Home "My apps" badge reads "Checking..." again
+#     --console wii|vwii|wii_mini                 dev-only (builds the DEBUGTOOLS variant by itself; a release Wii build ignores it): pretend to be that console (M3 Increment 15; OpenShop reports a Wii on the PC and in Dolphin): apps whose catalog platforms do not include it get the "Not made for this console" chip on Detail, a "Download anyway" button and a confirmation line (in the combined dialogs too, and in My apps' Update all). Real detection is logged as "Console:" lines
 #     --devjobs <n>                               queue n (at most 100) dev Sleep jobs at startup (M3 Increment 7): they run one after the other on the install worker, progress is logged from the main thread; "Show apps on" switching is refused while they run
 #     --devjobms <ms>                             how long each dev job takes (default 3000)
 #     --devjobfail                                the last dev job fails
@@ -127,14 +128,14 @@ dkp() {
 # when DEBUGTOOLS changes, so the next plain ./dev run builds the normal variant again.
 probe_make_args() {
 	PROBE_ARGS=()
-	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || (( OPT_UPDATEALL )); then
+	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )); then
 		case " $* " in *" DEBUGTOOLS="*) ;; *) PROBE_ARGS=(DEBUGTOOLS=1) ;; esac
 	fi
 }
 
 build() {
 	probe_make_args "$@"
-	[[ ${#PROBE_ARGS[@]} -eq 0 ]] || info "--commitprobe / --claimprobe / --undeclared / --stalemd5 / --delete / --updateall / --devjobask: building the DEBUGTOOLS variant"
+	[[ ${#PROBE_ARGS[@]} -eq 0 ]] || info "--commitprobe / --claimprobe / --undeclared / --stalemd5 / --delete / --updateall / --devjobask / --console: building the DEBUGTOOLS variant"
 	info "Building $TARGET"
 	if dkp make -j"$(nproc)" ${PROBE_ARGS[@]+"${PROBE_ARGS[@]}"} "$@"; then
 		ok "Built $TARGET.dol"
@@ -285,6 +286,7 @@ devstart_text() {
 	(( OPT_NETTESTQUIT )) && echo "nettestquit=1"
 	[[ -n "$OPT_APPSDEVICE" ]] && echo "appsdevice=$OPT_APPSDEVICE"
 	(( OPT_APPSDEVICESWAP )) && echo "appsdeviceswap=1"
+	[[ -n "$OPT_CONSOLE" ]] && echo "console=$OPT_CONSOLE"
 	[[ -n "$OPT_DEVJOBS" ]] && echo "devjobs=$OPT_DEVJOBS"
 	[[ -n "$OPT_DEVJOBMS" ]] && echo "devjobms=$OPT_DEVJOBMS"
 	(( OPT_DEVJOBFAIL )) && echo "devjobfail=1"
@@ -390,7 +392,7 @@ launch_pc() {
 		OPENSHOP_MOCKDELAY="$OPT_MOCKDELAY" OPENSHOP_MOCKDROP="$OPT_MOCKDROP" OPENSHOP_MOCKBUMP="$OPT_MOCKBUMP" OPENSHOP_RATELIMIT="$OPT_RATELIMIT" OPENSHOP_CACHETTL="$OPT_CACHETTL" OPENSHOP_API="$OPT_API" OPENSHOP_ICONS="$OPT_ICONS" OPENSHOP_AUTOREFRESH="$OPT_AUTOREFRESH" OPENSHOP_AUTOREFRESHANY="$OPT_AUTOREFRESHANY" OPENSHOP_PERF="$OPT_PERF" OPENSHOP_HEAPPROBE="$OPT_HEAPPROBE" OPENSHOP_STACKPROBE="$OPT_STACKPROBE" \
 		OPENSHOP_COMMITPROBE="$OPT_COMMITPROBE" OPENSHOP_COMMITPROBE_FILES="$OPT_COMMITPROBE_FILES" OPENSHOP_COMMITPROBE_STACK="$OPT_COMMITPROBE_STACK" OPENSHOP_CLAIMPROBE="$OPT_CLAIMPROBE" \
 		OPENSHOP_NETTEST="$OPT_NETTEST" OPENSHOP_NETTESTBG="$OPT_NETTESTBG" OPENSHOP_NETTESTQUIT="$OPT_NETTESTQUIT" \
-		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBFAILFIRST="$OPT_DEVJOBFAILFIRST" OPENSHOP_DEVJOBASK="$OPT_DEVJOBASK" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" OPENSHOP_STALEMD5="$OPT_STALEMD5" OPENSHOP_DEV_DELETE="$OPT_DELETE" OPENSHOP_DEV_UPDATEALL="$OPT_UPDATEALL" OPENSHOP_DELETE_STEP_MS="$OPT_DELETESTEPMS" OPENSHOP_DELETE_ABORT="$OPT_DELETEABORT" "$PC_BIN" &
+		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_CONSOLE="$OPT_CONSOLE" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBFAILFIRST="$OPT_DEVJOBFAILFIRST" OPENSHOP_DEVJOBASK="$OPT_DEVJOBASK" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" OPENSHOP_STALEMD5="$OPT_STALEMD5" OPENSHOP_DEV_DELETE="$OPT_DELETE" OPENSHOP_DEV_UPDATEALL="$OPT_UPDATEALL" OPENSHOP_DELETE_STEP_MS="$OPT_DELETESTEPMS" OPENSHOP_DELETE_ABORT="$OPT_DELETEABORT" "$PC_BIN" &
 	echo $! > build-pc/.pid
 }
 
@@ -459,7 +461,7 @@ headers() {
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 
 cmd="${1:-}"; shift || true
-START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0
+START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_CONSOLE=""; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--screen)
@@ -542,6 +544,12 @@ while [[ $# -gt 0 ]]; do
 		--appsdevice=*)
 			OPT_APPSDEVICE="${1#--appsdevice=}"
 			[[ "$OPT_APPSDEVICE" == sd || "$OPT_APPSDEVICE" == usb ]] || { err "--appsdevice: needs sd or usb"; exit 1; }
+			shift ;;
+		--console)
+			case "${2:-}" in wii|vwii|wii_mini|mini) OPT_CONSOLE="$2"; shift 2 ;; *) err "--console: needs wii, vwii or wii_mini"; exit 1 ;; esac ;;
+		--console=*)
+			OPT_CONSOLE="${1#--console=}"
+			[[ "$OPT_CONSOLE" == wii || "$OPT_CONSOLE" == vwii || "$OPT_CONSOLE" == wii_mini || "$OPT_CONSOLE" == mini ]] || { err "--console: needs wii, vwii or wii_mini"; exit 1; }
 			shift ;;
 		--nettest|--nettestbg)
 			[[ -n "${2:-}" && "${2:0:2}" != -- ]] || { err "$1: needs a value"; exit 1; }

@@ -83,6 +83,7 @@ struct PrimaryView {
 	std::string label; // the capsule's text
 	std::string chip;  // Working: "42%", or "" while indeterminate
 	float fraction = -1; // Working: 0..1, -1 = indeterminate
+	bool anyway = false; // Download: the label is "Download anyway" (not made for this console), which needs a smaller font
 	bool enabled = true; // false: greyed, and A does nothing (Queued stays enabled: A opens the Downloads screen)
 	std::vector<CaptionLine> caption; // under the capsule; the screen wraps it into at most kCaptionMaxLines lines
 };
@@ -119,6 +120,7 @@ struct PrimaryInput {
 	std::string leftoverPath;     // Index::Leftover: "sd:/apps/WiiMC", where the user's files still are
 	// The newest history entry of THIS app is a Failed Delete (Increment 12): its reason, shown under the Delete pill (the app is still installed).
 	std::string deleteFailure;
+	bool unsupportedConsole = false; // Increment 15: the catalog's platforms don't include this console: the Download pill reads "Download anyway" (the confirmation is App's)
 	bool checking = false;        // the scan of the apps device is out and has not answered: the Download is replaced by a disabled "Checking…"
 };
 

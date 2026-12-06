@@ -51,6 +51,7 @@ bool App::init(int argc, char** argv) {
 	audio::init(platform::dataDir());
 
 	opts = DevOptions::load(platform::dataDir());
+	platform::initConsole(opts.console); // after the dev options: the console= override; logs what was detected
 	// The app stays usable without it, but submit() then returns 0 and nothing network-related can run.
 	if (!worker_.start()) LOG("ERROR: the net worker failed to start; every network job will be rejected (worker().running() is false)");
 	if (!opts.nettest.empty() || !opts.nettestBg.empty()) {
@@ -460,13 +461,14 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 	if (!pf.ok()) return refuse(pf.message);
 	// (Increment 10) The flags that need a confirmation (WRITES_TO_NAND, DEPRECATED) are asked about in ONE dialog before anything is
 	// queued, on every path (Download, Try again, the dev install= hook). Only values are captured: the app is looked up again by slug.
-	if (const uint32_t need = install::confirmFlags(app) & ~confirmedFlags) {
+	if (const uint32_t need = install::confirmFlags(app, platform::console()) & ~confirmedFlags) {
 		if (dialog) return refuse("Another question is waiting for your answer.");
-		const install::ConfirmText t = install::flagConfirmText(need, app.name, appsDevice(), isUpdate);
+		const install::ConfirmText t = install::flagConfirmText(need, app.name, appsDevice(), isUpdate, platform::console());
 		Dialog d;
 		d.title = t.title;
 		d.message = t.message;
 		d.warning = t.warning;
+		d.warningFirst = true;
 		d.footnote = t.footnote;
 		d.buttons = {"Cancel", t.confirmLabel};
 		d.cancelIndex = 0;   // B cancels
@@ -725,7 +727,7 @@ bool App::queueUpdateAll(const std::vector<std::string>& slugs) {
 			failed.push_back({a->name, pf.message});
 			continue;
 		}
-		const uint32_t need = install::confirmFlags(*a);
+		const uint32_t need = install::confirmFlags(*a, platform::console());
 		items.push_back({a->slug, need});
 		if (need) flagged.push_back({a->name, need});
 	}
@@ -735,11 +737,12 @@ bool App::queueUpdateAll(const std::vector<std::string>& slugs) {
 		return true;
 	}
 	// ONE question for the whole batch, before anything is queued. Cancel (the focused button, and B) queues nothing, not even the unflagged apps.
-	const install::ConfirmText t = install::updateAllConfirmText((int)items.size(), flagged, appsDevice());
+	const install::ConfirmText t = install::updateAllConfirmText((int)items.size(), flagged, appsDevice(), platform::console());
 	Dialog d;
 	d.title = t.title;
 	d.message = t.message;
 	d.warning = t.warning;
+	d.warningFirst = true;
 	d.footnote = t.footnote;
 	d.buttons = {"Cancel", t.confirmLabel};
 	d.cancelIndex = 0;
@@ -772,7 +775,7 @@ void App::runUpdateAll(const std::vector<BatchItem>& items, std::vector<install:
 		n.updatable = ia && ia->updatable;
 		n.leftover = ia && ia->leftover;
 		n.inLine = install::retryAlreadyInLine(snap, install::JobKind::Update, a->slug, {}) || install::retryAlreadyInLine(snap, install::JobKind::Delete, a->slug, {});
-		n.flags = install::confirmFlags(*a);
+		n.flags = install::confirmFlags(*a, platform::console());
 		return n;
 	});
 	if (plan.outcome == install::BatchOutcome::Cancelled) {
@@ -1264,18 +1267,24 @@ void App::drawDialog() {
 		}
 		y += gapLead;
 	}
-	for (size_t pi = 0; pi < paras.size(); pi++) {
-		if (pi) y += 10;
-		for (auto& l : paras[pi]) {
-			text.draw(Font::Medium, 17, l, p.cx(), y, theme::textMuted, Align::Center);
+	auto drawParas = [&] {
+		for (size_t pi = 0; pi < paras.size(); pi++) {
+			if (pi) y += 10;
+			for (auto& l : paras[pi]) {
+				text.draw(Font::Medium, 17, l, p.cx(), y, theme::textMuted, Align::Center);
+				y += lh;
+			}
+		}
+	};
+	auto drawWarn = [&] {
+		for (auto& l : warnLines) {
+			text.draw(Font::Medium, 17, l, p.cx(), y, theme::warn, Align::Center);
 			y += lh;
 		}
-	}
-	y += gapWarn;
-	for (auto& l : warnLines) {
-		text.draw(Font::Medium, 17, l, p.cx(), y, theme::warn, Align::Center);
-		y += lh;
-	}
+	};
+	// warningFirst (the install questions): the orange system-memory warning leads, the muted deprecated / console lines follow.
+	if (d.warningFirst) { drawWarn(); y += gapWarn; drawParas(); }
+	else { drawParas(); y += gapWarn; drawWarn(); }
 	y += gapFoot;
 	for (auto& l : footLines) {
 		text.draw(Font::Medium, 15, l, p.cx(), y, theme::textMuted, Align::Center);

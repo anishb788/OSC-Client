@@ -8,6 +8,7 @@
 #include "gfx/Wrap.h"
 #include "install/Messages.h"
 #include "install/ProgressText.h"
+#include "platform/Platform.h"
 #include "ui/Widgets.h"
 
 namespace {
@@ -40,7 +41,8 @@ public:
 		install::PrimaryView pv = buildView(app, a);
 		const Rect pr{m, iconCard.bottom() + 16, lw, 54};
 		const Id dlId = makeId("detail:download");
-		const int updateFont = pv.kind == install::PrimaryKind::Update ? fitUpdateLabel(ui, pv, pr.w) : 17;
+		// "Download anyway" (Increment 15) is longer than the pill's room at the usual 20 px, so it is set at 16.
+		const int updateFont = pv.kind == install::PrimaryKind::Update ? fitUpdateLabel(ui, pv, pr.w) : pv.kind == install::PrimaryKind::Download && pv.anyway ? 16 : 17;
 		const bool activated = drawPrimary(ui, dlId, pr, pv, app.jobs().snapshot().seq, updateFont);
 		ui.setDefaultFocus(dlId);
 		if (activated) onPrimary(app, a, pv.kind);
@@ -48,7 +50,6 @@ public:
 
 		// Delete (Increment 12): under the primary capsule and its caption, only for an app on the apps device with no job of its own in the line
 		// (a Delete job shows as the capsule above). Never the default focus; D-pad Down from the primary capsule reaches it.
-		float deleteBottom = pr.bottom();
 		const bool cancelledAsk = app.takeDeleteCancelled();
 		if (const install::InstalledApp* ia = app.installed().find(a.slug); ia && pv.kind != install::PrimaryKind::Working && pv.kind != install::PrimaryKind::Queued) {
 			const float lh = captionLineH(ui);
@@ -71,23 +72,6 @@ public:
 					cy += lh;
 				}
 			}
-			deleteBottom = cy;
-		}
-
-		// Flags: chips that flow left to right and wrap inside the column, at a FIXED y below the tallest caption (kCaptionMaxLines), so
-		// they do not move between states and the worst case (three chips, two rows) ends above the bottom bar.
-		{
-			const float rowPitch = 26;
-			float fx = m, fy = std::max(pr.bottom() + 6 + captionLineH(ui) * install::kCaptionMaxLines + 2, deleteBottom + 6);
-			auto chip = [&](std::string_view label, Color c, std::optional<Icon> icon) {
-				const float cw = chipWidth(ui, label, icon.has_value());
-				if (fx > m && fx + cw > m + lw) { fx = m; fy += rowPitch; }
-				drawChip(ui, fx, fy, label, c, icon);
-				fx += cw + 6;
-			};
-			if (a.hasFlag("WRITES_TO_NAND")) chip("Modifies system memory", theme::warn, Icon::Warning);
-			if (a.hasFlag("DEPRECATED")) chip("Deprecated", theme::muted, std::nullopt);
-			if (a.hasFlag("AI_ASSISTED")) chip("AI-assisted", theme::accentDark, std::nullopt);
 		}
 
 		// Right: info and description.
@@ -109,6 +93,27 @@ public:
 		iy += 42;
 		info(ui, rx, iy, rw, "Controllers", peripherals(a));
 		iy += 46;
+
+		// Flags (Increment 15 review): chips that flow left to right and wrap inside the right column, between the facts and the description, so they can
+		// never end up behind the bottom bar however many there are (up to four: not for this console, system memory, deprecated, AI-assisted; the two
+		// long ones share the first row, the two short ones the second) and the left column is free for the capsule, its caption and Delete.
+		// The description panel is what gives way. A row that would leave it less than kMinBox is skipped (the confirmation dialogs carry every warning).
+		{
+			const float rowPitch = 26, kMinBox = 56;
+			float fx = rx, fy = iy - 4;
+			auto chip = [&](std::string_view label, Color c, std::optional<Icon> icon) {
+				const float cw = chipWidth(ui, label, icon.has_value());
+				if (fx > rx && fx + cw > rx + rw) { fx = rx; fy += rowPitch; }
+				if (bottom - (fy + rowPitch + 2) < kMinBox) return;
+				drawChip(ui, fx, fy, label, c, icon);
+				fx += cw + 6;
+				iy = std::max(iy, fy + rowPitch + 2);
+			};
+			if (consolerules::unsupported(a.platforms, platform::console())) chip("Not for this console", theme::warn, Icon::Warning);
+			if (a.hasFlag("WRITES_TO_NAND")) chip("Changes system memory", theme::warn, Icon::Warning);
+			if (a.hasFlag("DEPRECATED")) chip("Deprecated", theme::muted, std::nullopt);
+			if (a.hasFlag("AI_ASSISTED")) chip("AI-assisted", theme::accentDark, std::nullopt);
+		}
 
 		// Description panel with scrolling.
 		Rect box{rx, iy, rw, bottom - iy};
@@ -235,6 +240,7 @@ private:
 		in.uncompressedSize = a.uncompressedSize;
 		in.device = app.appsDevice();
 		in.inCatalog = app.catalog.find(a.slug) != nullptr;
+		in.unsupportedConsole = consolerules::unsupported(a.platforms, platform::console());
 		// What the InstalledIndex says about this app on the apps device (Increment 11). A matched app is "Installed" (Current) unless it has a
 		// different catalog version AND the card's ownership is known: after a truncated or failed scan the index may be incomplete, so no update
 		// is offered (the same rule as InstalledApp::updatable). An app that cannot be installed keeps primaryView's "Can't be installed" over
@@ -272,7 +278,7 @@ private:
 		bool clicked = false;
 		switch (pv.kind) {
 		case install::PrimaryKind::Download:
-			clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Primary, .icon = Icon::Download, .fontSize = 20});
+			clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Primary, .icon = Icon::Download, .fontSize = pv.anyway ? updateFont : 20});
 			break;
 		case install::PrimaryKind::Failed:
 			clicked = pillButton(ui, id, r, pv.label,

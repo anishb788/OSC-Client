@@ -134,6 +134,14 @@ uint32_t confirmFlags(const AppEntry& app) {
 	return (app.hasFlag("WRITES_TO_NAND") ? kFlagNand : 0u) | (app.hasFlag("DEPRECATED") ? kFlagDeprecated : 0u);
 }
 
+uint32_t confirmFlags(const AppEntry& app, Console console) {
+	return confirmFlags(app) | (consolerules::unsupported(app.platforms, console) ? kFlagConsole : 0u);
+}
+
+std::string consoleWarningText(Console console) {
+	return std::string("This app isn't made for your ") + consoleName(console) + ". It may not start, or may not work properly.";
+}
+
 std::string shownName(const std::string& n) { return shown(n); }
 
 std::string installsToLine(Device device) {
@@ -169,14 +177,15 @@ std::string listNames(const std::vector<std::string>& v, const std::string& pref
 }
 } // namespace
 
-ConfirmText flagConfirmText(uint32_t flags, const std::string& name, Device device, bool update) {
+ConfirmText flagConfirmText(uint32_t flags, const std::string& name, Device device, bool update, Console console) {
 	ConfirmText t;
 	t.title = std::string(update ? "Update " : "Install ") + titleName(name) + "?";
 	if (flags & kFlagNand)
 		t.warning = "This app can change your console's system memory. Using it incorrectly can make your Wii stop working.";
 	if (flags & kFlagDeprecated) t.message = "This app is marked as deprecated. It may be out of date or no longer work.";
+	if (flags & kFlagConsole) t.message += (t.message.empty() ? "" : "\n\n") + consoleWarningText(console);
 	t.footnote = installsToLine(device);
-	t.confirmLabel = update ? "Update" : "Install";
+	t.confirmLabel = std::string(update ? "Update" : "Install") + (flags & kFlagConsole ? " anyway" : "");
 	return t;
 }
 

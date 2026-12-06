@@ -57,6 +57,7 @@ struct Dialog {
 	// warning is never confirmed by an A press that was meant for something else); it wins over primaryIndex, which then only colours.
 	// `maxBodyLines` caps the wrapped `message`.
 	std::string warning, footnote;
+	bool warningFirst = false; // the warning line is drawn above the message (the install questions: the orange system-memory warning leads)
 	// `lead` (Increment 12's no-record Delete warning) is a muted warning line ABOVE the message: a warn-coloured icon and normal text, never red.
 	std::string lead;
 	// Buttons stacked full width, one under another (Delete's scope dialog: three labels do not fit side by side at 640 px). D-pad Up / Down and

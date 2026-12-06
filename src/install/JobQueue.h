@@ -89,7 +89,7 @@ struct JobSpec {
 	uint32_t scanEpoch = 0;         // Scan only: AppsDeviceSetting::epoch() the scan started under (its result is dropped when that has moved on)
 	std::string device;             // "sd" | "usb": which device targetRoot is (the journal is bound to it)
 	bool noRefresh = false;         // dev badmd5=1: the expected MD5 was spoiled on purpose, so a mismatch must NOT be "healed" by asking the shop again (Installer.h, STALE CATALOG)
-	uint32_t confirmedFlags = 0;    // the warnings the user confirmed before the job was queued (install::kFlagNand | kFlagDeprecated, Confirm.h)
+	uint32_t confirmedFlags = 0;    // the warnings the user confirmed before the job was queued (install::kFlagNand | kFlagDeprecated | kFlagConsole, Messages.h)
 	DeleteScope deleteScope = DeleteScope::OnlyInstalled;
 	// Delete only (Increment 12; copied at queue time, re-checked by the job against the card):
 	//   deleteDir    the app folder the user was shown, a name under apps/ (the manifest must still list it; for a delete with no record it IS

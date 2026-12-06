@@ -16,6 +16,7 @@
 #include <sstream>
 
 #include "catalog/OscApi.h"
+#include "core/Console.h"
 
 static int failures = 0;
 // Failures go to a saved copy of the real stderr, so they stay visible while a test redirects fd 2 (the fuzz run
@@ -119,6 +120,24 @@ static void testRealFixtures() {
 		CHECK(d->subdirectories.size() == 1 && d->subdirectories[0] == "/apps/WiiDonut");
 		CHECK(d->platforms.size() == 3 && d->peripherals.size() == 1 && d->peripherals[0] == "wii_remote");
 		CHECK(!d->nameL.empty() && !d->descL.empty());
+	}
+	// Console support (M3 Increment 15) against the real catalog snapshot: platforms are exactly wii / vwii / wii_mini (epic: 296 / 248 / 244 of 303 apps),
+	// so the apps that would warn are the ones missing from each list.
+	{
+		const Console kinds[3] = {Console::Wii, Console::VWii, Console::WiiMini};
+		size_t n[3] = {0, 0, 0}, unknown = 0;
+		for (const AppEntry& x : c.apps) {
+			for (const std::string& p : x.platforms) CHECK(p == "wii" || p == "vwii" || p == "wii_mini");
+			if (x.platforms.empty()) unknown++;
+			for (int i = 0; i < 3; i++) n[i] += consolerules::unsupported(x.platforms, kinds[i]) ? 1 : 0;
+		}
+		CHECK(unknown == 0 && c.apps.size() == 303);
+		CHECK(n[0] == 7 && n[1] == 55 && n[2] == 59); // Wii, vWii, Wii mini
+		const AppEntry* ios80 = c.find("Patched_IOS80_Installer_for_vWii");
+		// made for the vWii only: it warns on a Wii and a Wii mini, and on the vWii it does not
+		CHECK(ios80 && ios80->platforms.size() == 1 && ios80->platforms[0] == "vwii");
+		CHECK(ios80 && consolerules::unsupported(ios80->platforms, Console::Wii) && consolerules::unsupported(ios80->platforms, Console::WiiMini) &&
+		      !consolerules::unsupported(ios80->platforms, Console::VWii));
 	}
 	const AppEntry* g = c.find("gxgeo");
 	CHECK(g && g->peripherals.size() == 4); // "wii_remote" appears twice in the API and is shown once

@@ -18,6 +18,7 @@
 #include <optional>
 #include <vector>
 
+#include "core/Console.h"
 #include "core/FileUtil.h"
 #include "core/Log.h"
 #include "core/PathRoot.h"
@@ -27,13 +28,22 @@
 #ifdef __wii__
 #include <fat.h>
 #include <ogc/conf.h>
+#include <ogc/es.h>
+#include <ogc/ipc.h>
 #include <ogc/system.h>
+#include <strings.h>
 #include <ogc/usbstorage.h>
 #include <wiiuse/wpad.h>
 #else
 #include <pthread.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#endif
+
+#ifdef __wii__
+// libogc's own look-up in the cached setting.txt (what CONF_GetArea uses); exported by libogc but not declared in <ogc/conf.h>.
+// Returns the length of the value (copied, NUL-terminated, into `buf`), or a negative CONF_E* code.
+extern "C" s32 __CONF_GetTxt(const char* name, char* buf, int length);
 #endif
 
 namespace platform {
@@ -538,6 +548,121 @@ void stackProbe() {
 	    (void*)lowestWritten, (size_t)(r.marker - lowestWritten), r.highWater,
 	    lowestWritten >= r.boundLo ? (size_t)(lowestWritten - r.boundLo) : (size_t)0, r.boundsReal ? "real" : "assumed");
 }
+
+// ---- Console detection (M3 Increment 15) ----
+//
+// Which console is this? One answer for the whole run, worked out ONCE at start-up (initConsole), on the main thread, before any worker exists.
+// The question costs a handful of IOS calls, each answered in well under a millisecond; nothing here loops, waits on anything or allocates
+// more than a few KB (freed again), so it can never stall the first frame. Every step that fails is just "no answer from this step"; the
+// result then stays on the safe side (a plain Wii: no warning is ever shown for it).
+//
+// WII (libogc, in this order; the first step that answers wins):
+//   1. Dolphin: IOS_Open("/dev/dolphin") succeeds only in Dolphin's HLE IOS (a real IOS answers "not found"). Dolphin reports as a plain Wii
+//      on purpose: nothing below is run in it. Reliability: certain on Dolphin builds that have the device (2020 and later); on an older one the
+//      steps below simply find nothing and the answer is still Wii.
+//   2. vWii: the stored TMD of the System Menu (title 00000001-00000002) carries the "vWii title" byte (offset 0x183, libogc's tmd::vwii_title;
+//      0 in every Wii TMD, 1 in the one Nintendo signed for the vWii). ES_GetStoredTMD works from the normal Homebrew Channel IOS with no
+//      extra permission. This is the ONLY vWii check (user decision 2026-12-05: no raw register reads, so no AHBPROT question exists); if the
+//      TMD cannot be read the answer is "not vWii" (fails closed: no warning).
+//   3. Wii mini: MODEL in the System Menu's setting.txt (the file libogc's own CONF_GetArea / CONF_GetVideo read through IOS), which starts
+//      with "RVL-201" on a Wii mini ("RVL-001" on the original, "RVL-101" on the Family Edition). libogc keeps the parsed file after CONF_Init() (which
+//      the video setup has already run; calling it again only returns), and __CONF_GetTxt() is the function that looks a key up in it. It is not
+//      declared in <ogc/conf.h> but is an exported symbol of libogc (checked in libogc 3.2.1); a plain read of the cached text, no I/O.
+//      Reliability: setting.txt is Nintendo's own record of the model; the only doubt is that the key might be missing on some firmware, and then
+//      the answer is Wii.
+//   SYS_GetHollywoodRevision() is logged as data only (no decision is made from it), so a hardware test shows what each console reports.
+//   Nothing else is consulted: the console is never guessed from the SD slot or the network, because a Wii mini with a USB stick and a Wii
+//   without an SD card are both ordinary situations.
+// PC: always Wii (a native Linux build is "a Wii" for the warnings) unless the dev override says otherwise.
+//
+// Dev override: OPENSHOP_CONSOLE=wii|vwii|wii_mini (PC environment, set by `./dev --console`) or console=<same> in the devstart file (Dolphin).
+// It replaces the detected value (both are logged); an unknown value is logged and ignored. It is only honoured where
+// consolerules::honourOverride says so: the PC build (no real detection there) and DEBUGTOOLS Wii builds; a release Wii build ignores it and
+// logs that. (./dev --console builds the DEBUGTOOLS variant by itself.)
+namespace {
+Console gConsole = Console::Wii;
+
+#ifdef __wii__
+constexpr uint64_t kSystemMenuTitle = 0x0000000100000002ULL;
+constexpr bool kWiiBuild = true;
+
+bool underDolphin() {
+	static const char path[] ATTRIBUTE_ALIGN(32) = "/dev/dolphin";
+	const s32 fd = IOS_Open(path, 0);
+	if (fd < 0) return false;
+	IOS_Close(fd);
+	return true;
+}
+
+// The TMD "vWii title" byte of the System Menu: 1 = yes, 0 = no, -1 = could not be read.
+int systemMenuVwiiFlag() {
+	u32 size = 0;
+	if (ES_GetStoredTMDSize(kSystemMenuTitle, &size) < 0 || size < 0x200 || size > 0x10000) return -1;
+	void* raw = memalign(32, (size + 31) & ~31u);
+	if (!raw) return -1;
+	int r = -1;
+	signed_blob* blob = static_cast<signed_blob*>(raw);
+	if (ES_GetStoredTMD(kSystemMenuTitle, blob, size) >= 0) {
+		const tmd* t = static_cast<const tmd*>(SIGNATURE_PAYLOAD(blob));
+		r = t->vwii_title ? 1 : 0;
+	}
+	free(raw);
+	return r;
+}
+
+Console detectConsole(std::string& how) {
+	if (underDolphin()) {
+		how = "Dolphin (reports as a Wii)";
+		return Console::Wii;
+	}
+	const int tmdFlag = systemMenuVwiiFlag();
+	char b[160];
+	std::snprintf(b, sizeof b, "Hollywood revision=%08X (data only), System Menu TMD vWii byte=%s", (unsigned)SYS_GetHollywoodRevision(),
+	              tmdFlag < 0 ? "unreadable" : tmdFlag ? "1" : "0");
+	if (tmdFlag == 1) {
+		how = std::string(b) + " -> vWii";
+		return Console::VWii;
+	}
+	char model[32] = {0};
+	CONF_Init(); // already done by the video setup; returns at once
+	const int n = __CONF_GetTxt("MODEL", model, (int)sizeof model);
+	const bool mini = n > 0 && strncasecmp(model, "RVL-201", 7) == 0;
+	how = std::string(b) + ", setting.txt MODEL=" + (n > 0 ? std::string(model) : std::string("(none)")) + (mini ? " -> Wii mini" : " -> Wii");
+	return mini ? Console::WiiMini : Console::Wii;
+}
+#else
+constexpr bool kWiiBuild = false;
+Console detectConsole(std::string& how) {
+	how = "native build (a Wii for the warnings)";
+	return Console::Wii;
+}
+#endif
+#ifdef OPENSHOP_DEBUGTOOLS
+constexpr bool kDebugTools = true;
+#else
+constexpr bool kDebugTools = false;
+#endif
+} // namespace
+
+void initConsole(const std::string& devOverride) {
+	std::string how;
+	gConsole = detectConsole(how);
+	LOG("Console: detected %s: %s", consoleId(gConsole), how.c_str());
+	if (devOverride.empty()) return;
+	if (!consolerules::honourOverride(kWiiBuild, kDebugTools)) {
+		LOG("Console: dev option console=%s ignored (only the DEBUGTOOLS build honours it on a Wii)", devOverride.c_str());
+		return;
+	}
+	Console o;
+	if (consolerules::parse(devOverride, o)) {
+		gConsole = o;
+		LOG("Console: dev option console=%s overrides the detection: %s", devOverride.c_str(), consoleId(gConsole));
+	} else {
+		LOG("Console: dev option console=%s is not wii, vwii or wii_mini, ignored", devOverride.c_str());
+	}
+}
+
+Console console() { return gConsole; }
 
 #ifdef __wii__
 

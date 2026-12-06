@@ -2,6 +2,7 @@
 #include <string>
 #include <vector>
 
+#include "core/Console.h"
 #include "core/FileUtil.h"
 #include "core/Input.h"
 
@@ -42,6 +43,12 @@ void heapProbe();
 // Dev-only (stackprobe=1): runs a 64 KB-stack SDL thread that works well inside that size, logs the stack bounds (real on
 // PC, assumed on the Wii), the painted-stack high-water and what SDL_SetThreadPriority does. It does not prove the size.
 void stackProbe();
+// Which console this is (M3 Increment 15; methods and their reliability: Platform.cpp, "Console detection"). initConsole() runs once at
+// start-up on the main thread (a few IOS calls and one register read, never blocking), logs what it found, then applies the dev override
+// (dev option console=wii|vwii|wii_mini; "" = none; an unknown value is logged and ignored; a release Wii build ignores the option altogether, see consolerules::honourOverride). console() is a plain read afterwards, from any
+// thread. Before initConsole: Wii. Dolphin and the PC build report Wii.
+void initConsole(const std::string& devOverride);
+Console console();
 // Pumps SDL events and fills `in` for this frame. layoutW is the logical width.
 void poll(Input& in, float dt, int layoutW);
 bool widescreen();

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "catalog/Catalog.h" // InstallRefusal
+#include "core/Console.h"
 #include "install/AppsDevice.h"
 #include "install/JobQueue.h" // ConfirmRequest
 #include "net/Http.h"       // HttpError
@@ -72,7 +73,7 @@ std::string refusalText(InstallRefusal r, uint64_t archiveSize = 0);
 //
 // Two kinds of question, both ONE dialog with Cancel focused (B answers Cancel):
 //   1. BEFORE the job is queued (App::queueInstallImpl): the app's catalog flags. WRITES_TO_NAND gets the warning (in the warn colour),
-//      DEPRECATED a confirmation line, both in the same dialog; AI_ASSISTED is only a chip on Detail and never asks. The confirmed flags
+//      DEPRECATED a confirmation line, and (Increment 15) "not made for this console" another, all in the same dialog; AI_ASSISTED is only a chip on Detail and never asks. The confirmed flags
 //      are copied into JobSpec::confirmedFlags. An app with neither flag installs straight away, with no dialog at all.
 //   2. AFTER validation, from the install worker (AwaitingConfirmation, ConfirmRequest): top-level folders the shop's hint did not list,
 //      and app folders that exist on the device and are not this app's ("Replace the existing <dir> folder?").
@@ -80,9 +81,15 @@ std::string refusalText(InstallRefusal r, uint64_t archiveSize = 0);
 // Wording rules as in the rest of this file: nothing is called secure, verified or safe, and plain http is never mentioned.
 inline constexpr uint32_t kFlagNand = 1u;       // WRITES_TO_NAND
 inline constexpr uint32_t kFlagDeprecated = 2u; // DEPRECATED
+inline constexpr uint32_t kFlagConsole = 4u;    // the app's catalog platforms don't include this console (Increment 15; not a catalog flag, see consolerules)
 
-// The flags of `app` that need a confirmation (kFlagNand | kFlagDeprecated); AI_ASSISTED is not one of them.
+// The catalog flags of `app` that need a confirmation (kFlagNand | kFlagDeprecated); AI_ASSISTED is not one of them.
 uint32_t confirmFlags(const AppEntry& app);
+// The same, plus kFlagConsole when the app's `platforms` name other consoles but not `console` (core/Console.h: an empty or unrecognised list never warns).
+// Every place that asks before installing uses THIS one (App::queueInstallImpl, the Update all batch), so the single and the batch dialogs agree.
+uint32_t confirmFlags(const AppEntry& app, Console console);
+// The line the console warning shows: "This app isn't made for your Wii mini. It may not start, or may not work properly."
+std::string consoleWarningText(Console console);
 
 struct ConfirmText {
 	std::string title;
@@ -93,7 +100,8 @@ struct ConfirmText {
 };
 // `name` is the app's catalog name (cut for the title, never trusted for layout), `device` the apps device.
 // `update`: the question is about an Update of an installed app (title "Update <name>?", button "Update").
-ConfirmText flagConfirmText(uint32_t flags, const std::string& name, Device device, bool update = false);
+// kFlagConsole adds consoleWarningText(`console`) and makes the confirm button "Install anyway" / "Update anyway".
+ConfirmText flagConfirmText(uint32_t flags, const std::string& name, Device device, bool update = false, Console console = Console::Wii);
 // The post-validation question. `req` must not be empty. `device` names the card; `deviceIdText` ("sd" | "usb") is the prefix shown before
 // ":/apps/<dir>". Folder names come from the archive (already validated), shown through shownName().
 ConfirmText folderConfirmText(const ConfirmRequest& req, const std::string& name, Device device, const std::string& deviceIdText);

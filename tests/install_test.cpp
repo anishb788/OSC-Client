@@ -4911,6 +4911,132 @@ static void testMyApps() {
 	}
 }
 
+// ---- Increment 15: console support warnings ----
+static void testConsoleSupport() {
+	using consolerules::Support;
+	const std::vector<std::string> all = {"wii", "vwii", "wii_mini"};
+	// parsing: the three ids, any case and spacing, and the dev spellings
+	Console c = Console::Wii;
+	CHECK(consolerules::parse("vwii", c) && c == Console::VWii);
+	CHECK(consolerules::parse(" WII_MINI ", c) && c == Console::WiiMini);
+	CHECK(consolerules::parse("Wii-Mini", c) && c == Console::WiiMini);
+	CHECK(consolerules::parse("mini", c) && c == Console::WiiMini);
+	CHECK(consolerules::parse("Wii", c) && c == Console::Wii);
+	c = Console::VWii;
+	CHECK(!consolerules::parse("", c) && !consolerules::parse("wiiu", c) && !consolerules::parse("gamecube", c) && !consolerules::parse("wii mini 2", c) && c == Console::VWii);
+	CHECK(std::string(consoleId(Console::Wii)) == "wii" && std::string(consoleId(Console::VWii)) == "vwii" && std::string(consoleId(Console::WiiMini)) == "wii_mini");
+
+	// matching against supported_platforms
+	for (Console k : {Console::Wii, Console::VWii, Console::WiiMini}) {
+		CHECK(consolerules::supportOf(all, k) == Support::Yes && !consolerules::unsupported(all, k));
+		CHECK(consolerules::supportOf({}, k) == Support::Unknown && !consolerules::unsupported({}, k)); // missing -> never a warning
+		CHECK(!consolerules::unsupported({"gamecube"}, k) && !consolerules::unsupported({"", " "}, k)); // only values we don't know -> never a warning
+	}
+	CHECK(consolerules::unsupported({"wii"}, Console::VWii) && consolerules::unsupported({"wii"}, Console::WiiMini) && !consolerules::unsupported({"wii"}, Console::Wii));
+	CHECK(consolerules::unsupported({"wii", "vwii"}, Console::WiiMini) && !consolerules::unsupported({"wii", "vwii"}, Console::VWii));
+	CHECK(consolerules::unsupported({"wii", "wii_mini"}, Console::VWii) && !consolerules::unsupported({"wii_mini", "wii"}, Console::WiiMini));
+	CHECK(consolerules::unsupported({"vwii"}, Console::Wii) && consolerules::unsupported({"wii_mini"}, Console::Wii)); // the 7 catalog apps made for the others only
+	CHECK(!consolerules::unsupported({"VWII"}, Console::VWii) && !consolerules::unsupported({" wii_mini "}, Console::WiiMini) && !consolerules::unsupported({"Wii-Mini"}, Console::WiiMini));
+	CHECK(!consolerules::unsupported({"gamecube", "wii"}, Console::Wii) && consolerules::unsupported({"gamecube", "wii"}, Console::VWii)); // a known value next to an unknown one counts
+	CHECK(!consolerules::unsupported({"mini"}, Console::WiiMini) && !consolerules::unsupported({"mini"}, Console::Wii)); // only the catalog's exact ids are known
+
+	// the flag: catalog flags plus the console, one mask
+	AppEntry a;
+	a.platforms = {"wii"};
+	CHECK(confirmFlags(a, Console::Wii) == 0 && confirmFlags(a, Console::VWii) == kFlagConsole && confirmFlags(a, Console::WiiMini) == kFlagConsole);
+	CHECK(confirmFlags(a) == 0); // the catalog-only form never adds it
+	a.flags = {"WRITES_TO_NAND", "DEPRECATED"};
+	CHECK(confirmFlags(a, Console::VWii) == (kFlagNand | kFlagDeprecated | kFlagConsole) && confirmFlags(a, Console::Wii) == (kFlagNand | kFlagDeprecated));
+	a.platforms.clear();
+	CHECK(confirmFlags(a, Console::WiiMini) == (kFlagNand | kFlagDeprecated)); // unknown -> no console flag
+
+	// the single dialog's text
+	const std::string vw = "This app isn't made for your Wii U (vWii). It may not start, or may not work properly.";
+	CHECK(consoleWarningText(Console::VWii) == vw);
+	CHECK(consoleWarningText(Console::WiiMini) == "This app isn't made for your Wii mini. It may not start, or may not work properly.");
+	CHECK(consoleWarningText(Console::Wii) == "This app isn't made for your Wii. It may not start, or may not work properly.");
+	ConfirmText t = flagConfirmText(kFlagConsole, "Foo", Device::Sd, false, Console::VWii);
+	CHECK(t.title == "Install Foo?" && t.message == vw && t.warning.empty() && t.confirmLabel == "Install anyway" && t.footnote == "Installs to: SD card");
+	t = flagConfirmText(kFlagConsole, "Foo", Device::Usb, true, Console::WiiMini);
+	CHECK(t.title == "Update Foo?" && t.confirmLabel == "Update anyway" && t.footnote == "Installs to: USB drive");
+	const char* kNand = "This app can change your console's system memory. Using it incorrectly can make your Wii stop working.";
+	t = flagConfirmText(kFlagNand | kFlagDeprecated | kFlagConsole, "Foo", Device::Sd, false, Console::VWii); // ONE dialog with all three
+	CHECK(t.warning == kNand && t.message == "This app is marked as deprecated. It may be out of date or no longer work.\n\n" + vw && t.confirmLabel == "Install anyway");
+	t = flagConfirmText(kFlagNand | kFlagConsole, "Foo", Device::Sd, false, Console::VWii);
+	CHECK(t.warning == kNand && t.message == vw);
+	t = flagConfirmText(kFlagNand, "Foo", Device::Sd, false, Console::VWii); // no console flag: the console never leaks in
+	CHECK(t.message.empty() && t.confirmLabel == "Install");
+	for (Console k : {Console::Wii, Console::VWii, Console::WiiMini}) CHECK(cleanWording(consoleWarningText(k)) && cleanWording(flagConfirmText(kFlagConsole, "Foo", Device::Sd, false, k).message));
+
+	// the Update all batch's combined question
+	ConfirmText u = updateAllConfirmText(3, {{"Foo", kFlagConsole}}, Device::Sd, Console::WiiMini);
+	CHECK(u.title == "Update 3 apps?" && u.confirmLabel == "Update anyway" && u.warning.empty());
+	CHECK(u.message.find("One of them needs your OK first:\nFoo · not made for this console") == 0);
+	CHECK(u.message.find("This app isn't made for your Wii mini. It may not start, or may not work properly.") != std::string::npos);
+	u = updateAllConfirmText(2, {{"A", kFlagConsole}, {"B", kFlagNand | kFlagConsole}}, Device::Usb, Console::VWii);
+	CHECK(u.message.find("All 2 need your OK first:\nA · not made for this console\nB · changes system memory, not made for this console") == 0);
+	CHECK(u.message.find("Apps that aren't made for your Wii U (vWii) may not start, or may not work properly.") != std::string::npos && !u.warning.empty() && u.footnote == "Installs to: USB drive");
+	u = updateAllConfirmText(2, {{"A", kFlagNand | kFlagDeprecated | kFlagConsole}}, Device::Sd, Console::VWii);
+	CHECK(u.message.find("A · changes system memory, deprecated, not made for this console") != std::string::npos && u.confirmLabel == "Update anyway");
+	CHECK(updateAllConfirmText(2, {{"A", kFlagNand}}, Device::Sd, Console::VWii).confirmLabel == "Update all"); // no console flag, no "anyway"
+	CHECK(cleanWording(u.message) && cleanWording(u.warning));
+	{ // the batch plan: a console flag the user did not see is a changed entry, one they saw is confirmed as shown
+		auto now = [](const std::string&) {
+			BatchNow n;
+			n.inCatalog = n.updatable = true;
+			n.name = "X";
+			n.flags = kFlagConsole;
+			return n;
+		};
+		CHECK(planUpdateAll(true, false, {{"x", kFlagConsole}}, now).steps[0].verdict == BatchVerdict::Queue);
+		CHECK(planUpdateAll(true, false, {{"x", 0}}, now).steps[0].verdict == BatchVerdict::FlagChanged);
+	}
+
+	// Detail's primary pill
+	PrimaryInput in;
+	in.archiveSize = 11u << 20;
+	in.uncompressedSize = 34u << 20;
+	in.device = Device::Sd;
+	CHECK(primaryView(in).label == "Download");
+	in.unsupportedConsole = true;
+	PrimaryView v = primaryView(in);
+	CHECK(v.kind == PrimaryKind::Download && v.label == "Download anyway" && v.enabled);
+	in.index = PrimaryInput::Index::UpdateAvailable; // an Update keeps its own wording; the dialog carries the console line
+	in.installedVersion = "1.0";
+	in.catalogVersion = "1.1";
+	CHECK(primaryView(in).kind == PrimaryKind::Update && primaryView(in).label == "Update to v1.1" && !primaryView(in).anyway);
+	in.index = PrimaryInput::Index::None;
+	in.unsupportedConsole = false;
+	CHECK(!primaryView(in).anyway && primaryView(in).label == "Download");
+	CHECK(v.anyway); // "Download anyway" is flagged by a field, not recognised from its text
+
+	// override values: any case, spaces and dashes, "mini"; anything else is refused and leaves the console alone
+	for (const char* ok : {"WII", "Wii", "vWii", "VWII", " vwii ", "WII_MINI", "Wii-Mini", "wii mini", "MINI", "wiimini"}) CHECK(consolerules::parse(ok, c));
+	c = Console::VWii;
+	for (const char* bad : {"", " ", "wiiu", "wii u", "vwi", "wii_mini2", "wii/mini", "1", "wii\nvwii", "wii;"}) CHECK(!consolerules::parse(bad, c) && c == Console::VWii);
+	// the override gate: a release Wii build ignores it; the PC build and a DEBUGTOOLS Wii build honour it
+	CHECK(!consolerules::honourOverride(/*wiiBuild*/ true, /*debugTools*/ false));
+	CHECK(consolerules::honourOverride(true, true));
+	CHECK(consolerules::honourOverride(false, false) && consolerules::honourOverride(false, true));
+
+	// the dev override: devstart console=, the environment beats it, and bad values are kept as typed for the log line
+	DevOptions o;
+	DevOptions::parseFile("console=vwii\n", o);
+	CHECK(o.console == "vwii" && o.active().find("console=vwii") != std::string::npos);
+	DevOptions p;
+	CHECK(p.console.empty() && p.active().find("console") == std::string::npos);
+	const std::string dir = tmpDir();
+	writeFileAtomic(dir + "/devstart", "console=wii\n");
+	setenv("OPENSHOP_CONSOLE", " wii_mini ", 1);
+	DevOptions e = DevOptions::load(dir);
+	CHECK(e.console == "wii_mini" && consolerules::parse(e.console, c) && c == Console::WiiMini);
+	unsetenv("OPENSHOP_CONSOLE");
+	CHECK(DevOptions::load(dir).console == "wii");
+	removeTree(dir + "/devstart", dir, {"/tmp"});
+	removeDirIfEmpty(dir);
+}
+
+
 int main() {
 	testMd5Vectors();
 	testMd5Chunked();
@@ -4955,6 +5081,7 @@ int main() {
 	testProgressText();
 	testPickFromSnapshot();
 	testConfirmTexts();
+	testConsoleSupport();
 	testConfirmFlow();
 	testInstallDevOption();
 	testScanDevice();

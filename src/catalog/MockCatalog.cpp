@@ -80,7 +80,8 @@ void loadMockCatalog(Catalog& c) {
 	                  .peripherals = {"wii_remote"}, .platforms = {"wii", "vwii", "wii_mini"}, .flags = {}, .subdirectories = {"/apps/MockTooLarge"}});
 	// Hand-added (M3 Increment 9 review): apps with warning flags, so Detail's chips and the flag refusal can be seen with --mock. Normal
 	// archives (installable() is true for all three); the flags are what differ.
-	auto flagged = [&c](const char* slug, const char* name, const char* desc, std::vector<std::string> flags) {
+	auto flagged = [&c](const char* slug, const char* name, const char* desc, std::vector<std::string> flags,
+	                    std::vector<std::string> platforms = {"wii", "vwii", "wii_mini"}) {
 		AppEntry a;
 		a.slug = slug;
 		a.name = name;
@@ -98,7 +99,7 @@ void loadMockCatalog(Catalog& c) {
 		a.releaseDate = 1700000000ll;
 		a.packageType = PackageType::Dol;
 		a.peripherals = {"wii_remote"};
-		a.platforms = {"wii", "vwii", "wii_mini"};
+		a.platforms = std::move(platforms);
 		a.flags = std::move(flags);
 		a.subdirectories = {std::string("/apps/") + slug};
 		c.apps.push_back(std::move(a));
@@ -107,6 +108,12 @@ void loadMockCatalog(Catalog& c) {
 	flagged("MockNand", "Mock: Writes to NAND", "Only in the mock catalog: an app with the WRITES_TO_NAND flag (and AI_ASSISTED).", {"WRITES_TO_NAND", "AI_ASSISTED"});
 	flagged("MockDeprecated", "Mock: Deprecated", "Only in the mock catalog: an app with the DEPRECATED flag.", {"DEPRECATED"});
 	flagged("MockAllFlags", "Mock: All flags", "Only in the mock catalog: WRITES_TO_NAND, DEPRECATED and AI_ASSISTED together.", {"WRITES_TO_NAND", "DEPRECATED", "AI_ASSISTED"});
+	// Hand-added (M3 Increment 15): apps made for the original Wii only, so the "Not made for this console" chip, "Download anyway" and the extra
+	// confirmation line show with `--console vwii` or `--console wii_mini` (the plain Wii shows nothing).
+	flagged("MockWiiOnly", "Mock: Wii only", "Only in the mock catalog: its platforms list only \"wii\".", {}, {"wii"});
+	flagged("MockWiiOnlyNand", "Mock: Wii only, all flags", "Only in the mock catalog: platforms \"wii\" only, with WRITES_TO_NAND and DEPRECATED.", {"WRITES_TO_NAND", "DEPRECATED"}, {"wii"});
+	flagged("MockAllFlagsWiiOnly", "Mock: Wii only, every flag", "Only in the mock catalog: platforms \"wii\" only, with WRITES_TO_NAND, DEPRECATED and AI_ASSISTED (the most chips Detail can show).",
+	        {"WRITES_TO_NAND", "DEPRECATED", "AI_ASSISTED"}, {"wii"});
 	c.featuredSlug = "snes9xgx";
 	c.finalize();
 }

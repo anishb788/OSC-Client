@@ -56,6 +56,7 @@ std::string installErrorText(InstallError e, Device device, uint64_t needed, uin
 	const std::string dev = device == Device::None ? "the card" : std::string("the ") + deviceName(device);
 	switch (e) {
 	case InstallError::Damaged: return "The download was damaged. Please try again.";
+	case InstallError::ListingMismatch: return "The shop's file doesn't match its listing right now. Try again later.";
 	case InstallError::NoSpace:
 		return "Not enough space on " + dev + ": about " + megabytes(needed) + " is needed, " + freeMegabytes(freeBytes) + " is free.";
 	case InstallError::NoAppsDevice: return "No SD card or USB drive found.";
@@ -87,6 +88,7 @@ std::string installErrorText(InstallError e, Device device, uint64_t needed, uin
 std::string installErrorSummary(InstallError e) {
 	switch (e) {
 	case InstallError::Damaged: return "download damaged";
+	case InstallError::ListingMismatch: return "shop file doesn't match its listing";
 	case InstallError::NoSpace: return "not enough space";
 	case InstallError::NoAppsDevice: return "no SD card or USB drive";
 	case InstallError::NotOurServer: return "can't be downloaded from here";

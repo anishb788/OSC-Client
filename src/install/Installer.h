@@ -39,7 +39,7 @@
 // JobView, the toasts and the installed index name the refreshed version, and to Config::fresh for the in-memory entry. If the new values are allowlisted again here (isAllowedDownloadUrl), pass the same pre-flight (installRefusal, free space) and
 // differ, the job logs "catalog changed for <slug>: md5 old->new; downloading again", downloads once more FROM ZERO and verifies against the NEW
 // values; a second mismatch is "damaged" and nothing loops (one refresh and one retry per job). Once that second download matches, the new facts also go to
-// Config::fresh (a FreshBox) for App to apply to its in-memory entry on the main thread (a hash that did not match is never handed on). An unchanged answer or a failed fetch ends as "damaged", as before.
+// Config::fresh (a FreshBox) for App to apply to its in-memory entry on the main thread (a hash that did not match is never handed on). A failed fetch (no answer, 503, not JSON, no entry for the slug), no refresh (no catalog address, dev badmd5) or a second mismatch ends as "damaged". An UNCHANGED answer (user decision 2026-12-05: the fetch worked, the slug was found, and its url, md5 and size are the ones this job already had, so the shop's file and the shop's listing disagree, e.g. a stale cached copy served by its CDN) ends as InstallError::ListingMismatch, "The shop's file doesn't match its listing right now. Try again later."; the card is untouched either way.
 // A TooLarge answer to the download (Content-Length or body not the catalog's size) takes the same road.
 //
 // COMMIT CONTRACT: until the hand-over this runner changes nothing outside <root>/apps/OpenShop/{staging,installed/.journal}. It calls

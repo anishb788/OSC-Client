@@ -2395,6 +2395,7 @@ static void testMessages() {
 		CHECK(!installErrorText(static_cast<InstallError>(i)).empty()); // and with no device and no amounts
 	}
 	CHECK(installErrorText(InstallError::Damaged) == "The download was damaged. Please try again.");
+	CHECK(installErrorText(InstallError::ListingMismatch) == "The shop's file doesn't match its listing right now. Try again later.");
 	CHECK(installErrorText(InstallError::NoAppsDevice) == "No SD card or USB drive found.");
 	CHECK(installErrorText(InstallError::NoSpace, Device::Sd, 5 * 1024 * 1024, 1024).find("5 MB is needed, less than 1 MB is free") != std::string::npos);
 	CHECK(installErrorText(InstallError::FolderExists, Device::Sd, 0, 0, "Foo").find("A folder Foo already exists") == 0);
@@ -4253,6 +4254,7 @@ static void testDownloadsReview() {
 		}
 		CHECK(downloadErrorSummary(HttpError::None).empty() && journalBlockerSummary("anything else").empty());
 		CHECK(installErrorSummary(InstallError::Damaged) == "download damaged" && installErrorSummary(InstallError::NoSpace) == "not enough space");
+		CHECK(installErrorSummary(InstallError::ListingMismatch) == "shop file doesn't match its listing");
 		CHECK(installErrorSummary(InstallError::NetworkDown) == "no internet connection" && installErrorSummary(InstallError::FolderOwned) == "another app uses this folder");
 		CHECK(deleteErrorSummary(DeleteError::FolderOwned) == "another app uses this folder" && deleteErrorSummary(DeleteError::RecordsUnreadable) == "records can't be read");
 		CHECK(deleteErrorSummary(DeleteError::JournalPending) == "an unfinished install is in the way" && journalBlockerSummary(kJournalRestartText) == "an unfinished install is in the way");

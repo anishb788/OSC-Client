@@ -245,10 +245,11 @@ FetchEnd fetchFresh(const Installer::Config& c, RunCtx& ctx, const JobSpec& spec
 	}
 }
 
-enum class Refresh { Same, Changed, Cancelled, Fail };
+enum class Refresh { Same, Unchanged, Changed, Cancelled, Fail };
 
 // A download did not match the catalog's MD5 or size. Asks the shop's current catalog about this app; on Changed `spec` holds the new download
-// facts (url, md5, sizes, version, ...) and the job downloads again (`accepted` holds them for App); Same = unchanged, not reachable, not usable or not allowed (the caller fails
+// facts (url, md5, sizes, version, ...) and the job downloads again (`accepted` holds them for App); Unchanged = the refresh worked, the slug was found and its url/md5/size are the job's own (the caller fails as ListingMismatch);
+// Same = no refresh was possible or meaningful (no catalog address, dev badmd5, fetch failed, no entry, new facts not usable or not allowed: the caller fails
 // as "damaged"); Fail = the new facts are fine but this device cannot take them (`why` is the outcome, e.g. not enough space).
 Refresh refreshAfterMismatch(const Installer::Config& c, RunCtx& ctx, JobSpec& spec, Device device, TaskOutcome& why, std::optional<FreshApp>& accepted,
                              std::string& cacheBody) {
@@ -283,9 +284,9 @@ Refresh refreshAfterMismatch(const Installer::Config& c, RunCtx& ctx, JobSpec& s
 		return Refresh::Same;
 	}
 	if (!changed) {
-		LOG("install %s: the shop's data for it is unchanged (md5 %s, %llu bytes); the download is damaged", spec.slug.c_str(), app.archiveMd5.c_str(),
+		LOG("install %s: the shop's data for it is unchanged (md5 %s, %llu bytes); the file does not match the shop's own listing", spec.slug.c_str(), app.archiveMd5.c_str(),
 		    (unsigned long long)app.archiveSize);
-		return Refresh::Same;
+		return Refresh::Unchanged;
 	}
 	// The new facts must pass everything a fresh install would: the allowlist (again, here), installRefusal, an apps device, free space.
 	JobSpec next = spec;
@@ -771,6 +772,7 @@ TaskOutcome runInstall(const Installer::Config& c, const JobSpec& specIn, RunCtx
 		refreshed = true;
 		ctx.cell.setStage(Stage::Verifying);
 		TaskOutcome why;
+		bool unchanged = false;
 		switch (refreshAfterMismatch(c, ctx, spec, device, why, accepted, cacheBody)) {
 		case Refresh::Changed: {
 			// Round two starts from a clean slate: the damaged file of round one must be gone (L5; the delete above may have failed).
@@ -786,10 +788,11 @@ TaskOutcome runInstall(const Installer::Config& c, const JobSpec& specIn, RunCtx
 		} // downloads again from zero, with the new url / md5 / size
 		case Refresh::Cancelled: return {JobState::Cancelled, {}};
 		case Refresh::Fail: return why;
+		case Refresh::Unchanged: unchanged = true; break;
 		case Refresh::Same: break;
 		}
 		if (sizeFailure) return *sizeFailure;
-		return failed(InstallError::Damaged);
+		return failed(unchanged ? InstallError::ListingMismatch : InstallError::Damaged);
 	}
 #if OPENSHOP_INSTALLER_TESTHOOKS
 	if (c.onVerified) c.onVerified(zipPath);

@@ -256,6 +256,7 @@ struct Rig {
 };
 
 static const std::string kDamaged = "The download was damaged. Please try again.";
+static const std::string kListingMismatch = "The shop's file doesn't match its listing right now. Try again later.";
 
 static void testSuccess() {
 	LoopbackServer srv;
@@ -363,7 +364,7 @@ static void testStaleCatalog() {
 		CHECK(o.state == JobState::Done && srv.requests().size() == 2 && cat.requests().size() == 1 && rig.fresh->take().size() == 1);
 		CHECK(rig.jobs.snapshot().history[0].version == "2.0" && rig.jobs.snapshot().history[0].archiveSize == 100000);
 	}
-	{ // unchanged (the shop says what the job already had): "damaged", as before; nothing for App; no second download
+	{ // unchanged (the shop says what the job already had; user decision 2026-12-05): ListingMismatch, not "damaged"; nothing for App; no second download
 		LoopbackServer srv, cat;
 		const std::string wrong = flipDigit(good);
 		cat.addRoute("/api/v4/contents", contentsJson("testapp", wrong, 100000));
@@ -372,10 +373,10 @@ static void testStaleCatalog() {
 		JobSpec s = rig.spec(srv.url("/len/100000"), body);
 		s.md5 = wrong;
 		const Outcome o = rig.run(s);
-		CHECK(o.state == JobState::Failed && o.error == kDamaged && !o.cardMaybeChanged);
+		CHECK(o.state == JobState::Failed && o.error == kListingMismatch && !o.cardMaybeChanged);
 		CHECK(srv.requests().size() == 1 && cat.requests().size() == 1 && rig.fresh->take().empty() && rig.verified.empty());
 		CHECK(!rig.anyStaging() && !rig.journal());
-		CHECK(rig.jobs.snapshot().history[0].summary == "download damaged");
+		CHECK(rig.jobs.snapshot().history[0].summary == "shop file doesn't match its listing");
 		CHECK(rig.jobs.snapshot().history[0].version.empty()); // a failed job keeps what it was queued with
 	}
 	{ // the refreshed URL is not on the allowlist (the job checks it again, here): "damaged", and no download from it

@@ -22,6 +22,7 @@ namespace install {
 // What went wrong with an install, beyond the HTTP result. Pre-flight and the job runner use these.
 enum class InstallError {
 	Damaged,       // the downloaded file did not match the catalog's checksum or size
+	ListingMismatch, // the file did not match the catalog AND the shop's refreshed listing is unchanged (user decision 2026-12-05): the shop's file and listing disagree; "damaged" stays for the cases where no refresh was possible or it also mismatched
 	NoSpace,       // not enough free space (the amount comes with it)
 	NoAppsDevice,  // no SD card or USB drive
 	NotOurServer,  // the URL is not an Open Shop Channel archive URL (a retry or a dev hook with a foreign address)

@@ -128,6 +128,7 @@ enum class DeleteError {
 	Stopped,           // the app was closing: the delete stopped part-way (the record is kept; Delete can be run again)
 	JournalPending,    // a readable install journal is waiting for recovery: a restart recovers it first (kJournalRestartText); nothing was deleted
 	JournalNamesApp,   // the install journal cannot be read and names this app or its folder: nothing was deleted
+	AlreadyDeleting,   // a Delete job of this app or folder is already in line: a second one is not queued
 };
 // What is damaged on the device when a Delete is limited to the whole folder of the app (user decisions 2026-12-02, D1 and the second one). Any one of them.
 struct DeleteDamage {
@@ -165,6 +166,10 @@ struct DeleteDialogInput {
 	bool inCatalog = true;
 	bool leftover = false;                  // a folder with only the user's files left (user decision 2026-12-02, D2): wording of the whole-folder warning
 	std::string sizeText;                   // "34.0 MB" or ""
+	// My apps' "Not in catalog" row (Increment 14a): a folder with no record that no catalog app owns. Same dialog and the same warning line, titled "Delete folder?", the
+	// button "Delete folder", and the version meta.xml gave ("v1.2.0", "" = none) on a line of its own.
+	bool notInCatalogFolder = false;
+	std::string versionText;
 };
 // Dialog 1 (confirm). Cancel is the first button and focused, the second is `confirmLabel` ("Delete", destructive). `warning` is ignored here: the
 // no-record line is `lead` (shown above the body with a warning icon, muted, never red).

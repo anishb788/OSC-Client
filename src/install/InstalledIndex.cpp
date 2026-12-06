@@ -226,6 +226,7 @@ AppStatus statusFor(const std::string& installed, const std::string& catalog) {
 }
 
 void InstalledIndex::beginScan(uint32_t epoch) {
+	revision_++;
 	apps_.clear();
 	apps_.shrink_to_fit();
 	rebuildLookup();
@@ -239,6 +240,7 @@ void InstalledIndex::beginScan(uint32_t epoch) {
 }
 
 void InstalledIndex::clear() {
+	revision_++;
 	apps_.clear();
 	apps_.shrink_to_fit();
 	rebuildLookup();
@@ -251,6 +253,7 @@ void InstalledIndex::clear() {
 }
 
 bool InstalledIndex::applyScan(ScanResult&& r, uint32_t currentEpoch, const CatalogRefs& refs) {
+	revision_++;
 	if (r.refresh) {
 		// A quiet re-scan: it replaces the list in place, but only into a Ready index of the same device epoch. During a full scan it is dropped
 		// (that scan reads the card as it is now), and after a switch it is stale.
@@ -281,6 +284,7 @@ bool InstalledIndex::applyScan(ScanResult&& r, uint32_t currentEpoch, const Cata
 }
 
 void InstalledIndex::scanFailed() {
+	revision_++;
 	apps_.clear();
 	rebuildLookup();
 	state_ = State::Ready;
@@ -292,6 +296,7 @@ void InstalledIndex::scanFailed() {
 }
 
 void InstalledIndex::rematch(const CatalogRefs& refs) {
+	revision_++;
 	std::unordered_set<std::string> claimed; // catalog slugs (folded) that an entry already matched
 	auto apply = [&](InstalledApp& a, const CatalogRef& c) {
 		a.slug = c.slug;
@@ -361,6 +366,7 @@ const InstalledApp* InstalledIndex::findByDir(const std::string& dir) const {
 }
 
 void InstalledIndex::jobInstalled(const std::string& slug, const std::string& dir, const std::string& version, const CatalogRefs& refs) {
+	revision_++;
 	if (state_ == State::Idle) return; // no apps device: nothing is shown
 	const std::string slugKey = foldKey(slug), dirKey = foldKeyUnicode(dir.empty() ? slug : dir);
 	InstalledApp* at = nullptr;
@@ -385,6 +391,7 @@ void InstalledIndex::jobInstalled(const std::string& slug, const std::string& di
 }
 
 void InstalledIndex::jobDeleted(const std::string& slug, const std::string& remainingDir, const std::string& deletedDir, const CatalogRefs& refs) {
+	revision_++;
 	if (state_ == State::Idle) return;
 	const std::string key = foldKey(slug), keep = remainingDir.empty() ? std::string() : foldKeyUnicode(remainingDir);
 	const std::string dirKey = deletedDir.empty() ? std::string() : foldKeyUnicode(deletedDir);

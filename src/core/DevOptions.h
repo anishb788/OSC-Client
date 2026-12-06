@@ -169,6 +169,9 @@ struct DevOptions {
 	// re-checks that it qualifies), `whole` = a whole-folder delete of an app with no record (the user's confirmed warning). Fires once per launch.
 	// This replaces CLICKING through the dialogs and nothing else: the job runs the same planner and the same guards.
 	std::string deleteSlug;
+	// updateall=1 (env OPENSHOP_DEV_UPDATEALL; DEBUGTOOLS only): once the first scan has answered, press My apps' "Update all" without clicking (App::queueUpdateAll with the
+	// Updates rows' targets; the combined question still appears when flagged apps are included). Fires once per launch.
+	bool updateAll = false;
 	// deletestepms=<ms> (env OPENSHOP_DELETE_STEP_MS; DEBUGTOOLS only): pause this long after every removal step of a Delete job, so a power cut
 	// can be staged by hand (stop the emulator in the middle). 0 / unset = off.
 	int deleteStepMs = 0;

@@ -373,7 +373,7 @@ JobView Jobs::view(const JobEntry& e) const {
 	v.position = q_.position(e.id); // user jobs only; -1 for internal jobs and history entries (not in the line)
 	v.internal = isInternal(e.kind);
 	if (e.running) {
-		v.stageId = e.cell->stage();
+		v.stageId = e.stage; // the stage syncRunning read for this frame (state came from the same read)
 		v.stage = e.state == JobState::Cancelled ? "Cancelling" : stageLabel(v.stageId);
 		v.done = e.cell->done();
 		v.total = e.cell->total();

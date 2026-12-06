@@ -188,6 +188,7 @@ struct JobEntry {
 	std::string dir; // Done: the installed app folder (TaskOutcome::dir)
 	bool cardMaybeChanged = false; // Failed: the card may not be settled (TaskOutcome::cardMaybeChanged)
 	std::shared_ptr<ProgressCell> cell;
+	Stage stage = Stage::Waiting; // the stage syncRunning read ONCE this frame; `state` was derived from it (the snapshot shows this, never a second read of the cell)
 	bool running = false; // handed to the worker and not finished yet (a cancelled running job stays here until the worker is done)
 };
 

@@ -126,6 +126,9 @@ public:
 	State state() const { return state_; }
 	bool ready() const { return state_ == State::Ready; }
 	uint32_t epoch() const { return epoch_; } // the AppsDeviceSetting epoch the current scan / data belongs to
+	// Bumped by every call that may change what the queries answer (a scan, a clear, a re-match, a finished job): My apps (Increment 14) rebuilds its rows only when this,
+	// the catalog generation or its tab changed, so 300 folders are not sorted every frame.
+	uint32_t revision() const { return revision_; }
 
 	// A new scan starts for `epoch` (the start-up scan, a device switch, Refresh is NOT one): drops everything shown so far.
 	void beginScan(uint32_t epoch);
@@ -178,6 +181,7 @@ private:
 
 	State state_ = State::Idle;
 	uint32_t epoch_ = 0;
+	uint32_t revision_ = 0;
 	bool ownershipKnown_ = true;
 	bool recordsReadable_ = true, recordsTruncated_ = false, recordsListFailed_ = false, journalUnreadable_ = false;
 	std::vector<std::string> corruptRecords_;

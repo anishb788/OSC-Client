@@ -9,7 +9,7 @@
 #   ./dev clean               remove build output
 #
 #   run / watch / pc / watch-pc accept dev options, in any order, before any other arguments:
-#     --screen <home|search|list|detail|detail:<slug>|downloads|dialog>   start directly on that screen (detail opens the featured app; detail:<slug> opens that app, e.g. detail:Eject_DVD)
+#     --screen <home|search|list|detail|detail:<slug>|downloads|myapps|dialog>   start directly on that screen (detail opens the featured app; detail:<slug> opens that app, e.g. detail:Eject_DVD)
 #     --mock                                      use the compiled-in mock catalog
 #     --offline                                   use the cache only, no network
 #     --refresh                                   ignore the cache TTL
@@ -44,7 +44,8 @@
 #     --devjobfailkind <kind>                     with --devjobfail: the failing dev job shows one of the real long failure texts: restart | unreadable (the two journal texts), interrupted, commit
 #     --devjobslug <slug>                         with --devjobs: the LAST dev job belongs to that app and acts out an install (Downloading, Checking, Installing, Finishing; --devjobms is its whole length, --devjobfail makes it fail), so the app's Detail screen shows every state with no network, e.g. --screen detail:Eject_DVD --devjobs 3 --devjobslug Eject_DVD --devjobms 8000 shows "Queued - 3rd in line" and then the progress capsule
 #     --devtoast <list>                           dev-only (M3 Increment 9a): when the first catalog is in, show these toasts with no job behind them: comma-separated installed | updated | deleted | failed | notice | summary<N> (a collapsed "N apps installed") | summaryfail<N> | mixed ("3 finished, 1 failed") | longname; installed..notice take an optional :Name (underscores read as spaces). They show ONE AT A TIME (about 4.4 s each), e.g. every kind in order: --devtoast installed,updated,deleted,failed,notice,summary5,summaryfail3,mixed,longname
-#     --delete <slug>[:installed|everything|whole]  dev-only (M3 Increment 12, builds the DEBUGTOOLS variant by itself): once the installed-apps scan has answered, queue a Delete job for that app exactly as the Delete dialogs would after the user said yes (no dialogs): installed = only what OpenShop installed (the default), everything = the whole app folder (asked for; the job re-checks that the folder qualifies and falls back to installed if not), whole = the whole-folder delete of an app OpenShop has NO record of (the warning the dialog shows, already accepted); it is also the only delete the job allows while some app record on the card cannot be read, and then only for the app's own folder apps/<slug> (to stage that on the test card, put junk in apps/OpenShop/installed/zzz.json). The job runs the same planner and guards as a click. Fires once per launch. Example: --delete gxgeo:everything
+#     --delete <slug|folder>[:installed|everything|whole]  dev-only (M3 Increment 12, builds the DEBUGTOOLS variant by itself): once the installed-apps scan has answered, queue a Delete job for that app exactly as the Delete dialogs would after the user said yes (no dialogs; the name may also be a folder under apps/, e.g. a My apps "Not in catalog" row: --delete fakeapp-0001:whole, Increment 14a): installed = only what OpenShop installed (the default), everything = the whole app folder (asked for; the job re-checks that the folder qualifies and falls back to installed if not), whole = the whole-folder delete of an app OpenShop has NO record of (the warning the dialog shows, already accepted); it is also the only delete the job allows while some app record on the card cannot be read, and then only for the app's own folder apps/<slug> (to stage that on the test card, put junk in apps/OpenShop/installed/zzz.json). The job runs the same planner and guards as a click. Fires once per launch. Example: --delete gxgeo:everything
+#     --updateall                                 dev-only (M3 Increment 14a review, builds the DEBUGTOOLS variant by itself): once the first installed-apps scan has answered, press My apps' "Update all" without clicking: the same App::queueUpdateAll path as the button, over the apps that have an update and no job in line. With flagged apps (WRITES_TO_NAND / DEPRECATED) among them the combined question still opens; otherwise the updates are queued directly. Fires once per launch. Example: --screen myapps --updateall
 #     --deletestepms <ms>                         dev-only (builds the DEBUGTOOLS variant): pause this long after every removal step of a Delete job (the log lists each step), so a power cut can be staged by hand
 #     --deleteabort <n>                           dev-only (builds the DEBUGTOOLS variant): the process exits at once (no clean-up) after the n-th removal step of a Delete job, like a power cut; the record stays, so starting again shows the app and Delete can be run again
 #     --install <slug>                            dev-only (M3 Increments 8 and 8a): once the first catalog is in, queue an Install job for that app exactly as the Download button will (target = the "Show apps on" device; add --appsdevice usb for USB). Downloads <slug>'s archive over plain http into staging, checks its size and MD5, validates and unpacks it, and commits it into <device>/apps/<dir> with a manifest in apps/OpenShop/installed/<slug>.json (logs "installed"). Run it again on an installed app, or on a folder installed by hand whose name is the app's slug, and it is an UPDATE (it waits for the installed-apps scan, then queues an Update job: files the archive ships are replaced, everything else in the folder is kept, and the "<App> updated" toast follows). An archive that writes to a top-level folder the shop did not list (or into an app folder that is already on the card and is not this app's) pauses for a confirmation dialog first; see --undeclared to try it. Works in Dolphin (devstart) and on PC. Good small test apps: TinyLoad (22 KB), Eject_DVD (77 KB), SensorMii (72 KB); with a declared extra folder: gxgeo, wii7800; a few hundred files: see the Increment 8a notes
@@ -90,7 +91,7 @@ SD_DIR="$ROOT/sdcard"
 DOLPHIN_DIR="$ROOT/.dolphin"
 DOLPHIN_SYNC_DIR="$DOLPHIN_DIR/sdcard"
 APP_DIR="$SD_DIR/apps/$TARGET"
-SCREENS=(home search list detail downloads dialog)
+SCREENS=(home search list detail downloads myapps dialog)
 
 c_info=$'\e[1;36m'; c_ok=$'\e[1;32m'; c_err=$'\e[1;31m'; c_off=$'\e[0m'
 info() { echo "${c_info}==>${c_off} $*"; }
@@ -126,14 +127,14 @@ dkp() {
 # when DEBUGTOOLS changes, so the next plain ./dev run builds the normal variant again.
 probe_make_args() {
 	PROBE_ARGS=()
-	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )); then
+	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || (( OPT_UPDATEALL )); then
 		case " $* " in *" DEBUGTOOLS="*) ;; *) PROBE_ARGS=(DEBUGTOOLS=1) ;; esac
 	fi
 }
 
 build() {
 	probe_make_args "$@"
-	[[ ${#PROBE_ARGS[@]} -eq 0 ]] || info "--commitprobe / --claimprobe / --undeclared / --stalemd5 / --delete / --devjobask: building the DEBUGTOOLS variant"
+	[[ ${#PROBE_ARGS[@]} -eq 0 ]] || info "--commitprobe / --claimprobe / --undeclared / --stalemd5 / --delete / --updateall / --devjobask: building the DEBUGTOOLS variant"
 	info "Building $TARGET"
 	if dkp make -j"$(nproc)" ${PROBE_ARGS[@]+"${PROBE_ARGS[@]}"} "$@"; then
 		ok "Built $TARGET.dol"
@@ -298,6 +299,7 @@ devstart_text() {
 	[[ -n "$OPT_UNDECLARED" ]] && echo "undeclared=$OPT_UNDECLARED"
 	[[ -n "$OPT_STALEMD5" ]] && echo "stalemd5=$OPT_STALEMD5"
 	[[ -n "$OPT_DELETE" ]] && echo "delete=$OPT_DELETE"
+	(( OPT_UPDATEALL )) && echo "updateall=1"
 	[[ -n "$OPT_DELETESTEPMS" ]] && echo "deletestepms=$OPT_DELETESTEPMS"
 	[[ -n "$OPT_DELETEABORT" ]] && echo "deleteabort=$OPT_DELETEABORT"
 	return 0
@@ -388,7 +390,7 @@ launch_pc() {
 		OPENSHOP_MOCKDELAY="$OPT_MOCKDELAY" OPENSHOP_MOCKDROP="$OPT_MOCKDROP" OPENSHOP_MOCKBUMP="$OPT_MOCKBUMP" OPENSHOP_RATELIMIT="$OPT_RATELIMIT" OPENSHOP_CACHETTL="$OPT_CACHETTL" OPENSHOP_API="$OPT_API" OPENSHOP_ICONS="$OPT_ICONS" OPENSHOP_AUTOREFRESH="$OPT_AUTOREFRESH" OPENSHOP_AUTOREFRESHANY="$OPT_AUTOREFRESHANY" OPENSHOP_PERF="$OPT_PERF" OPENSHOP_HEAPPROBE="$OPT_HEAPPROBE" OPENSHOP_STACKPROBE="$OPT_STACKPROBE" \
 		OPENSHOP_COMMITPROBE="$OPT_COMMITPROBE" OPENSHOP_COMMITPROBE_FILES="$OPT_COMMITPROBE_FILES" OPENSHOP_COMMITPROBE_STACK="$OPT_COMMITPROBE_STACK" OPENSHOP_CLAIMPROBE="$OPT_CLAIMPROBE" \
 		OPENSHOP_NETTEST="$OPT_NETTEST" OPENSHOP_NETTESTBG="$OPT_NETTESTBG" OPENSHOP_NETTESTQUIT="$OPT_NETTESTQUIT" \
-		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBFAILFIRST="$OPT_DEVJOBFAILFIRST" OPENSHOP_DEVJOBASK="$OPT_DEVJOBASK" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" OPENSHOP_STALEMD5="$OPT_STALEMD5" OPENSHOP_DEV_DELETE="$OPT_DELETE" OPENSHOP_DELETE_STEP_MS="$OPT_DELETESTEPMS" OPENSHOP_DELETE_ABORT="$OPT_DELETEABORT" "$PC_BIN" &
+		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBFAILFIRST="$OPT_DEVJOBFAILFIRST" OPENSHOP_DEVJOBASK="$OPT_DEVJOBASK" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" OPENSHOP_STALEMD5="$OPT_STALEMD5" OPENSHOP_DEV_DELETE="$OPT_DELETE" OPENSHOP_DEV_UPDATEALL="$OPT_UPDATEALL" OPENSHOP_DELETE_STEP_MS="$OPT_DELETESTEPMS" OPENSHOP_DELETE_ABORT="$OPT_DELETEABORT" "$PC_BIN" &
 	echo $! > build-pc/.pid
 }
 
@@ -457,7 +459,7 @@ headers() {
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 
 cmd="${1:-}"; shift || true
-START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""
+START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--screen)
@@ -489,6 +491,7 @@ while [[ $# -gt 0 ]]; do
 		--devjobfail) OPT_DEVJOBFAIL=1; shift ;;
 		--devjobfailfirst) OPT_DEVJOBFAILFIRST=1; shift ;;
 		--devjobask) OPT_DEVJOBASK=1; shift ;;
+		--updateall) OPT_UPDATEALL=1; shift ;;
 		--devjobslug)
 			OPT_DEVJOBSLUG="${2:-}"
 			[[ "$OPT_DEVJOBSLUG" =~ ^[A-Za-z0-9._-]{1,64}$ && "$OPT_DEVJOBSLUG" != .* && "$OPT_DEVJOBSLUG" != *. ]] || { err "--devjobslug: needs an app slug (letters, digits, . _ -)"; exit 1; }

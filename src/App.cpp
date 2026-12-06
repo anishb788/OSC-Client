@@ -227,8 +227,9 @@ void App::openDevStartScreen() {
 		if (a) stack.push_back(makeDetailScreen(*a));
 	}
 	else if (which == "downloads") stack.push_back(makeDownloadsScreen());
+	else if (which == "myapps") stack.push_back(makeMyAppsScreen());
 	else if (which == "dialog") quitPrompt();
-	else LOG("Unknown start screen '%s' (home, search, list, detail, detail:<slug>, downloads, dialog)", which.c_str());
+	else LOG("Unknown start screen '%s' (home, search, list, detail, detail:<slug>, downloads, myapps, dialog)", which.c_str());
 }
 
 void App::shutdown() {
@@ -538,6 +539,8 @@ bool App::queueDeleteJob(const std::string& slug, const std::string& name, const
 	if (appsDevice() != shown) return refuse(install::DeleteError::RecordChanged); // "Show apps on" changed while a question was open
 	const install::InstalledApp* ia = slug.empty() ? index_.findByDir(dir) : index_.find(slug);
 	if (!ia) return refuse(install::DeleteError::NotInstalled);
+	if (install::deleteInLine(jobs_.snapshot(), ia->hasManifest() ? ia->manifestSlug : slug, ia->dir) || (!slug.empty() && install::deleteInLine(jobs_.snapshot(), slug, {})))
+		return refuse(install::DeleteError::AlreadyDeleting); // a second Delete of the same app or folder would race the first one (review 2026-12-05 M1)
 	install::JobSpec spec;
 	// The record is found by ITS slug: for an app OpenShop installed that is the manifest's (also for one that has left the catalog, whose `slug` is empty).
 	spec.slug = ia->hasManifest() ? ia->manifestSlug : slug;
@@ -587,6 +590,8 @@ bool App::requestDelete(const DeleteTarget& t, std::string* why) {
 	if (!index_.ready()) return refuse(install::DeleteError::NotReady);
 	const install::InstalledApp* ia = t.slug.empty() ? index_.findByDir(t.dir) : index_.find(t.slug);
 	if (!ia) return refuse(install::DeleteError::NotInstalled);
+	if (install::deleteInLine(jobs_.snapshot(), ia->hasManifest() ? ia->manifestSlug : t.slug, ia->dir) || (!t.slug.empty() && install::deleteInLine(jobs_.snapshot(), t.slug, {})))
+		return refuse(install::DeleteError::AlreadyDeleting);
 	// While something the ownership of files depends on is damaged (an unreadable record, the records folder cannot be listed, too many records, or an install
 	// journal that cannot be read), what other apps share is unknown. The one delete that is still offered (user decisions 2026-12-02, D1 and the second one) is the
 	// whole-folder delete of the app's OWN folder, apps/<name of the app> as it is on the device, with the whole-folder warning and the damage named. The job
@@ -607,6 +612,8 @@ bool App::requestDelete(const DeleteTarget& t, std::string* why) {
 	in.leftover = ia->leftover;
 	in.inCatalog = t.inCatalog;
 	in.sizeText = t.sizeText;
+	in.notInCatalogFolder = !t.inCatalog && t.slug.empty() && !ia->hasManifest() && !ia->leftover; // My apps' "Not in catalog" row: "Delete folder?"
+	if (in.notInCatalogFolder) in.versionText = install::versionLabel(ia->version);
 	if (damagedMode) {
 		const install::DeleteDamage dm = deleteDamage();
 		in.unreadableRecords = dm.records;
@@ -685,6 +692,140 @@ bool App::requestDelete(const DeleteTarget& t, std::string* why) {
 	    in.outsideFiles, offerEverything ? ", scope question follows" : "");
 	showDialog(std::move(d));
 	return true;
+}
+
+// ---- Update all (Increment 14a) ----------------------------------------------------------------------------------------------------------------------
+
+bool App::queueUpdateAll(const std::vector<std::string>& slugs) {
+	if (dialog) return false; // the button sits under a dialog; a second question would hide the first
+	if (!jobs_.running() || !hasAppsDevice()) {
+		showNotice(*this, "Can't update", install::installErrorText(hasAppsDevice() ? install::InstallError::Unavailable : install::InstallError::NoAppsDevice));
+		return true;
+	}
+	const install::JobSnapshot& snap = jobs_.snapshot();
+	std::vector<BatchItem> items;
+	std::vector<install::FlaggedApp> flagged;
+	std::vector<install::UpdateFailure> failed;
+	for (const std::string& slug : slugs) {
+		const AppEntry* a = catalog_.find(slug);
+		const install::InstalledApp* ia = a ? index_.find(a->slug) : nullptr;
+		// Skipped without a word: not an update any more (installed since, deleted, a Refresh changed the version), not installable, or the card's ownership
+		// is unknown (`updatable` covers the last two), or already in line (never queued twice).
+		if (!a || !ia || !ia->updatable || ia->leftover) {
+			LOG("update all: %s skipped (not an update to offer now)", slug.c_str());
+			continue;
+		}
+		if (install::retryAlreadyInLine(snap, install::JobKind::Update, a->slug, {}) || install::retryAlreadyInLine(snap, install::JobKind::Delete, a->slug, {})) {
+			LOG("update all: %s skipped (already in line)", slug.c_str());
+			continue;
+		}
+		install::JobSpec spec = install::makeInstallSpec(*a, appsRoot(), install::deviceId(appsDevice()), opts.testBadMd5);
+		const install::PreflightResult pf = install::queueTimeCheck(spec, appsDevice(), SDL_GetTicks());
+		if (!pf.ok()) {
+			failed.push_back({a->name, pf.message});
+			continue;
+		}
+		const uint32_t need = install::confirmFlags(*a);
+		items.push_back({a->slug, need});
+		if (need) flagged.push_back({a->name, need});
+	}
+	LOG("update all: %zu app(s) asked for, %zu to queue, %zu need a confirmation, %zu refused", slugs.size(), items.size(), flagged.size(), failed.size());
+	if (flagged.empty()) {
+		runUpdateAll(items, std::move(failed), appsDevice(), true);
+		return true;
+	}
+	// ONE question for the whole batch, before anything is queued. Cancel (the focused button, and B) queues nothing, not even the unflagged apps.
+	const install::ConfirmText t = install::updateAllConfirmText((int)items.size(), flagged, appsDevice());
+	Dialog d;
+	d.title = t.title;
+	d.message = t.message;
+	d.warning = t.warning;
+	d.footnote = t.footnote;
+	d.buttons = {"Cancel", t.confirmLabel};
+	d.cancelIndex = 0;
+	d.focusIndex = 0;
+	d.primaryIndex = 1;
+	d.maxBodyLines = 10;
+	d.armDelayMs = kConfirmArmMs; // the press that opened the dialog must not answer it
+	const install::Device shown = appsDevice();
+	d.onChoose = [this, items, failed, shown](int i) {
+		runUpdateAll(items, failed, shown, i == 1);
+	};
+	showDialog(std::move(d));
+	return true;
+}
+
+// Queues the batch through queueInstallImpl (the path of a single Update), in order. `items` carry the flags the user saw: they are confirmed as shown. What to do with each
+// target NOW is install::planUpdateAll's decision (pure, tested): Cancel and a changed apps device queue nothing; a target that is no longer an update, is in line, has gained
+// a flag or has left the catalog is not queued. Every refusal and skip is collected into ONE notice.
+void App::runUpdateAll(const std::vector<BatchItem>& items, std::vector<install::UpdateFailure> failed, install::Device shown, bool confirmed) {
+	std::vector<install::BatchEntry> entries;
+	for (const BatchItem& it : items) entries.push_back({it.slug, it.flags});
+	const install::JobSnapshot& snap = jobs_.snapshot();
+	const install::BatchPlan plan = install::planUpdateAll(confirmed, appsDevice() != shown, entries, [&](const std::string& slug) {
+		install::BatchNow n;
+		const AppEntry* a = catalog_.find(slug);
+		if (!a) return n;
+		const install::InstalledApp* ia = index_.find(a->slug);
+		n.inCatalog = true;
+		n.name = a->name;
+		n.updatable = ia && ia->updatable;
+		n.leftover = ia && ia->leftover;
+		n.inLine = install::retryAlreadyInLine(snap, install::JobKind::Update, a->slug, {}) || install::retryAlreadyInLine(snap, install::JobKind::Delete, a->slug, {});
+		n.flags = install::confirmFlags(*a);
+		return n;
+	});
+	if (plan.outcome == install::BatchOutcome::Cancelled) {
+		LOG("update all: not confirmed, nothing queued");
+		return;
+	}
+	if (plan.outcome == install::BatchOutcome::DeviceChanged) { // "Show apps on" changed while the question was open: what the user agreed to named another device
+		LOG("update all: the apps device changed while the question was open; nothing queued");
+		showNotice(*this, "Can't update", "The apps device was changed while this question was open. Press Update all again.");
+		return;
+	}
+	int queued = 0;
+	for (const install::BatchStep& st : plan.steps) {
+		if (st.verdict == install::BatchVerdict::Duplicate) continue;
+		if (st.verdict != install::BatchVerdict::Queue) {
+			LOG("update all: %s not queued (verdict %d)", st.slug.c_str(), (int)st.verdict);
+			failed.push_back({st.name, install::batchVerdictReason(st.verdict)});
+			continue;
+		}
+		const AppEntry* a = catalog_.find(st.slug);
+		uint32_t flags = 0;
+		for (const BatchItem& it : items)
+			if (it.slug == st.slug) flags = it.flags;
+		std::string why;
+		if (a && queueInstallImpl(*a, 0, &why, opts.testBadMd5, flags, install::JobKind::Update)) queued++;
+		else failed.push_back({st.name, a ? why : install::batchVerdictReason(install::BatchVerdict::Gone)});
+	}
+	LOG("update all: %d job(s) queued, %zu refused", queued, failed.size());
+	if (!failed.empty() && !dialog) showNotice(*this, install::updateAllFailureTitle(failed.size()), install::updateAllFailureText(failed));
+}
+
+// Dev trigger (updateall=1, DEBUGTOOLS builds only): presses My apps' "Update all" without clicking. The targets are what the button would count (the Updates rows
+// with no job in line), and they go through the same App::queueUpdateAll, so the combined question still appears when flagged apps are among them.
+void App::devUpdateAllRun() {
+	if (devUpdateAllDone_ || !opts.updateAll || !index_.ready() || refsGeneration_ == 0) return;
+#if OPENSHOP_INSTALLER_TESTHOOKS
+	if (dialog || !jobs_.running() || !hasAppsDevice()) return; // tried again next frame
+	devUpdateAllDone_ = true;
+	const install::CatalogLookup lookup = [this](const std::string& slug, install::CatalogInfo& out) {
+		const AppEntry* a = catalog_.find(slug);
+		if (!a) return false;
+		out.name = a->name;
+		out.archiveSize = a->archiveSize;
+		return true;
+	};
+	const std::vector<std::string> targets = install::updateAllTargets(install::myAppsRows(install::MyAppsTab::Updates, index_, lookup), jobs_.snapshot());
+	LOG("Dev update all: pressing Update all for %zu app(s)", targets.size());
+	if (targets.empty()) return;
+	(void)queueUpdateAll(targets);
+#else
+	devUpdateAllDone_ = true;
+	LOG("Dev options: updateall only works in the DEBUGTOOLS build; ignored");
+#endif
 }
 
 // Dev trigger (delete=<slug>[:installed|everything|whole], DEBUGTOOLS builds only): replaces CLICKING through the dialogs, nothing else. Waits for the
@@ -891,11 +1032,8 @@ void App::openDownloads() {
 void App::openSettings() { comingSoon("Settings"); }
 
 void App::openMyApps() {
-	Dialog d;
-	d.title = "Coming soon";
-	d.message = "My apps is coming soon. Apps you install and their updates will appear here.";
-	d.primaryIndex = 0;
-	showDialog(std::move(d));
+	if (fadeDir == 1 || pendingPush || stack.empty()) return; // a transition is running
+	push(makeMyAppsScreen());
 }
 
 void App::topBar(Ui& ui, std::string_view title, std::string_view subtitle,
@@ -1313,6 +1451,7 @@ void App::indexTick() {
 	}
 	devInstallRun();
 	devDeleteRun();
+	devUpdateAllRun();
 }
 
 std::string App::myAppsBadge() const {

@@ -21,6 +21,7 @@
 #include "install/Installer.h"
 #include "install/Jobs.h"
 #include "install/Messages.h"
+#include "install/MyAppsRows.h"
 #include "install/ProgressText.h"
 #include "install/ScanRunner.h"
 #include "net/NetSelfTest.h"
@@ -238,8 +239,13 @@ public:
 	void markDownloadsSeen(install::JobId upTo) { downloadsSeenFailed_ = std::max(downloadsSeenFailed_, upTo); }
 	install::JobId downloadsSeenFailed() const { return downloadsSeenFailed_; }
 	void openSettings();
-	// Home's "My apps" pill. M3 replaces this with the My apps screen (makeMyAppsScreen()); until then it says so.
+	// Home's "My apps" pill (Increment 14): pushes the My apps screen (ignored while a transition runs).
 	void openMyApps();
+	// My apps' "Update all (N)" (Increment 14a). `slugs` are the apps the screen counted (its Updates rows without a job in the line). Each is checked again
+	// here: still in the catalog, still `updatable` in the index, not in line, queue-time pre-flight. Apps that pass go through the SAME path as Detail's Update
+	// (queueInstallImpl: copied JobSpec, the apps device). WRITES_TO_NAND / DEPRECATED apps among them raise ONE combined confirmation (Cancel focused) before
+	// anything is queued; Cancel queues nothing. Refusals of the batch come back as ONE notice. False (nothing done) while another dialog is open.
+	bool queueUpdateAll(const std::vector<std::string>& slugs);
 
 private:
 	void drawDialog();
@@ -262,6 +268,8 @@ private:
 	bool devInstallPending_ = false;
 	void devInstallTick();
 	void devInstallRun(); // the queueing itself, once the first scan has answered: an Update when the apps device already has the app
+	void devUpdateAllRun(); // updateall=1 (DEBUGTOOLS builds only): presses My apps' Update all once, after the first scan
+	bool devUpdateAllDone_ = false;
 	void devDeleteRun(); // delete=<slug>[:scope] (DEBUGTOOLS builds only), once the first scan has answered
 	install::DeleteDamage deleteDamage() const; // what is damaged on the apps device (the index's last scan), for Delete's whole-folder-only mode
 	bool queueDeleteJob(const std::string& slug, const std::string& name, const std::string& dir, install::DeleteScope scope, bool whole,
@@ -285,6 +293,11 @@ private:
 	toasts::Toasts toasts_;
 	bool fallbackToastDone_ = false;
 	bool devToastDone_ = false;
+	struct BatchItem {
+		std::string slug;
+		uint32_t flags = 0; // the confirmable flags the user was shown (queued with exactly these confirmed)
+	};
+	void runUpdateAll(const std::vector<BatchItem>& items, std::vector<install::UpdateFailure> failed, install::Device shown, bool confirmed);
 	bool queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::string* why, bool devBadMd5, uint32_t confirmedFlags = 0,
 	                      install::JobKind kind = install::JobKind::Install);
 	// The installed-apps index (Increment 11), once per frame after Jobs::update(): refreshes the catalog side of the matching on a
@@ -349,6 +362,8 @@ std::unique_ptr<Screen> makeDetailScreen(const AppEntry& app);
 std::unique_ptr<Screen> makeSearchScreen();
 // The Downloads screen (Increment 13): NOW / UP NEXT / FINISHED from Jobs::snapshot(). App::openDownloads() pushes it.
 std::unique_ptr<Screen> makeDownloadsScreen();
+// The My apps screen (Increments 14 and 14a): the apps on the apps device, Updates / All installed, Update all. App::openMyApps() pushes it.
+std::unique_ptr<Screen> makeMyAppsScreen();
 #ifdef OPENSHOP_DEBUGTOOLS
 // Debug builds only: the on-screen network test bench (screens/NetTestScreen.cpp). Opens at startup; Minus on Home.
 std::unique_ptr<Screen> makeNetTestScreen();

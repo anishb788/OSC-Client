@@ -30,6 +30,7 @@
 #include "install/Md5Sink.h"
 #include "install/ConfirmFlow.h"
 #include "install/Messages.h"
+#include "install/MyAppsRows.h"
 #include "install/MetaXml.h"
 #include "install/ProgressText.h"
 #include "install/Preflight.h"
@@ -4553,6 +4554,363 @@ static void testDownloadsReview() {
 	}
 }
 
+
+// ---- Increments 14 and 14a: My apps rows, counts, tabs, paging, Update all, the texts ----
+static ScanApp saN(const std::string& dir, const std::string& name, const std::string& version, const std::string& manifestSlug = {}) {
+	ScanApp a = sa(dir, version, manifestSlug);
+	a.name = name;
+	return a;
+}
+
+static void testMyApps() {
+	CatalogRefs refs = refsOf({{"wiimc", "1.3.0"}, {"TinyLoad", "0.2"}, {"Eject_DVD", "1.0"}, {"snes9xgx", "4.5"}, {"zeta", "2"}, {"alpha", "1"}, {"locked", "9"}, {"BounceWii", "1.0"}});
+	refs[foldKey("locked")].installable = false; // an app the shop's data does not let OpenShop install: never "updatable"
+	const CatalogLookup cat = [](const std::string& slug, CatalogInfo& out) {
+		if (slug == "wiimc") { out.name = "WiiMC"; out.archiveSize = 20344832; return true; }
+		if (slug == "TinyLoad") { out.name = "Tiny Load"; out.archiveSize = 30000; return true; }
+		if (slug == "Eject_DVD") { out.name = "Eject DVD"; out.archiveSize = 0; return true; }
+		if (slug == "snes9xgx") { out.name = "Snes9x GX"; out.archiveSize = 3000000; return true; }
+		if (slug == "zeta") { out.name = "Zeta"; return true; }
+		if (slug == "alpha") { out.name = "alpha"; return true; }
+		if (slug == "locked") { out.name = "Locked"; return true; }
+		return false; // BounceWii: the lookup does not know it (the name falls back to the folder)
+	};
+	auto build = [&](ScanResult r, const CatalogRefs& rf) {
+		InstalledIndex ix;
+		ix.beginScan(1);
+		r.epoch = 1;
+		r.device = "sd";
+		r.listed = true;
+		CHECK(ix.applyScan(std::move(r), 1, rf));
+		return ix;
+	};
+	ScanResult r;
+	ScanApp leftover = sa("BounceWii", "");
+	leftover.hasMeta = false;
+	leftover.leftoverCandidate = true; // matched by folder name, but only the user's own files are there
+	r.apps = {saN("WiiMC", "wiimc", "1.2.3", "wiimc"),    // manifest, old: Update
+	          saN("tinyload", "TinyLoad", "0.2"),         // hand install, current: UP TO DATE
+	          saN("Eject_DVD", "Eject_DVD", ""),          // hand install without a version: Update ("unknown")
+	          saN("SNES9XGX", "S", "4.0", "snes9xgx"),    // manifest, old: Update
+	          saN("zeta", "Zeta", "2"),                   // current
+	          saN("alpha", "alpha", "0.5"),               // old: Update, sorts before WiiMC
+	          saN("locked", "Locked", "1"),               // different version but not installable: UP TO DATE
+	          saN("zzz-folder", "Zed Folder", "3.0"),     // not in the catalog
+	          saN("Another", "", ""),                     // not in the catalog, no name, no version
+	          leftover};
+	InstalledIndex ix = build(r, refs);
+	const uint32_t rev0 = ix.revision();
+
+	// counts: leftovers are not installed apps; updates are the ones the UI offers
+	const MyAppsCounts c = myAppsCounts(ix);
+	CHECK(c.installed == 9 && c.updates == 4 && ix.updateCount() == 4);
+	CHECK(defaultTab(4) == MyAppsTab::Updates && defaultTab(0) == MyAppsTab::All && defaultTab(1) == MyAppsTab::Updates);
+	CHECK(effectiveTab(std::nullopt, 3) == MyAppsTab::Updates && effectiveTab(std::nullopt, 0) == MyAppsTab::All);
+	CHECK(effectiveTab(MyAppsTab::All, 3) == MyAppsTab::All && effectiveTab(MyAppsTab::Updates, 0) == MyAppsTab::Updates); // the user's pick wins
+
+	// Updates tab: ONLY update rows, in name order (folded), with the versions and sizes
+	const std::vector<MyAppsRow> up = myAppsRows(MyAppsTab::Updates, ix, cat);
+	CHECK(up.size() == 4);
+	for (const MyAppsRow& row : up) CHECK(row.kind == MyRowKind::Update && !row.slug.empty() && !row.available.empty());
+	CHECK(up[0].name == "alpha" && up[1].name == "Eject DVD" && up[2].name == "Snes9x GX" && up[3].name == "WiiMC");
+	CHECK(up[3].installed == "v1.2.3" && up[3].available == "v1.3.0" && up[3].sizeText == formatSize(20344832) && up[3].slug == "wiimc" && up[3].dir == "WiiMC");
+	CHECK(up[0].installed == "v0.5" && up[0].available == "v1" && up[0].sizeText.empty()); // the lookup gave no size
+	CHECK(up[1].installed.empty() && up[1].sizeText.empty() && updateLineText(up[1]) == "unknown → v1.0");
+	CHECK(updateLineText(up[3]) == "v1.2.3 → v1.3.0 · " + formatSize(20344832));
+	// the Updates tab has no UP TO DATE and no Not-in-catalog rows
+	for (const MyAppsRow& row : up) CHECK(row.kind != MyRowKind::UpToDate && row.kind != MyRowKind::NotInCatalog);
+
+	// All installed: updates, then UP TO DATE, then Not in catalog; each in name order; the leftover is nowhere
+	const std::vector<MyAppsRow> all = myAppsRows(MyAppsTab::All, ix, cat);
+	CHECK(all.size() == 9);
+	std::vector<MyRowKind> kinds;
+	for (const MyAppsRow& row : all) kinds.push_back(row.kind);
+	CHECK(kinds == (std::vector<MyRowKind>{MyRowKind::Update, MyRowKind::Update, MyRowKind::Update, MyRowKind::Update, MyRowKind::UpToDate, MyRowKind::UpToDate,
+	                                      MyRowKind::UpToDate, MyRowKind::NotInCatalog, MyRowKind::NotInCatalog}));
+	CHECK(all[4].name == "Locked" && all[5].name == "Tiny Load" && all[6].name == "Zeta");
+	CHECK(all[4].installed == "v1" && all[4].available.empty()); // not installable: plain "UP TO DATE", never an update
+	CHECK(all[7].name == "Another" && all[7].slug.empty() && all[7].dir == "Another" && all[7].installed.empty());
+	CHECK(all[8].name == "Zed Folder" && all[8].installed == "v3.0"); // meta.xml's name for a folder nobody lists
+	for (const MyAppsRow& row : all) CHECK(row.dir != "BounceWii" && row.name != "BounceWii");
+	// the first four rows of All are exactly the Updates rows
+	for (size_t i = 0; i < 4; i++) CHECK(all[i].dir == up[i].dir && all[i].slug == up[i].slug);
+
+	// the index's leftover: matched, not an update, not counted; Detail says Reinstall
+	CHECK(ix.find("BounceWii") && ix.find("BounceWii")->leftover && !ix.find("BounceWii")->updatable);
+
+	// names are made display-safe (control characters), cut at 60 bytes
+	{
+		ScanResult q;
+		q.apps = {saN("evil", std::string("Bad\x01name\n") + std::string(100, 'x'), "1")};
+		InstalledIndex j = build(q, CatalogRefs{});
+		const std::vector<MyAppsRow> er = myAppsRows(MyAppsTab::All, j, cat);
+		CHECK(er.size() == 1 && er[0].name.size() <= 60 && er[0].name.find('\x01') == std::string::npos && er[0].name.find('\n') == std::string::npos);
+	}
+
+	// an incomplete scan claims no update at all: every matched app is UP TO DATE and the Updates tab is empty
+	{
+		ScanResult q = r;
+		q.foldersTruncated = true;
+		InstalledIndex j = build(q, refs);
+		CHECK(!j.ownershipKnown() && myAppsCounts(j).updates == 0 && myAppsRows(MyAppsTab::Updates, j, cat).empty());
+		CHECK(myAppsRows(MyAppsTab::All, j, cat).size() == 9);
+	}
+	// the catalog lookup failing for a matched slug falls back to the installed name, then the folder
+	{
+		ScanResult q;
+		q.apps = {saN("wiimc", "Meta Name", "1.2.3", "wiimc"), saN("TinyLoad", "", "0.1")};
+		InstalledIndex j = build(q, refs);
+		const std::vector<MyAppsRow> fr = myAppsRows(MyAppsTab::All, j, [](const std::string&, CatalogInfo&) { return false; });
+		CHECK(fr.size() == 2 && fr[0].name == "Meta Name" && fr[1].name == "TinyLoad" && fr[0].sizeText.empty());
+		CHECK(myAppsRows(MyAppsTab::All, j, nullptr).size() == 2); // no lookup at all
+	}
+
+	// subtitle and labels
+	CHECK(myAppsSubtitle(ix, true, Device::Sd) == "9 installed on SD card · 4 updates");
+	CHECK(myAppsSubtitle(ix, true, Device::Usb) == "9 installed on USB drive · 4 updates");
+	CHECK(tabLabel(MyAppsTab::Updates, c) == "Updates (4)" && tabLabel(MyAppsTab::All, c) == "All installed (9)");
+	{
+		ScanResult q;
+		q.apps = {saN("wiimc", "wiimc", "1.2.3", "wiimc"), saN("TinyLoad", "TinyLoad", "0.2")};
+		InstalledIndex one = build(q, refs);
+		CHECK(myAppsSubtitle(one, true, Device::Sd) == "2 installed on SD card · 1 update");
+		ScanResult q2;
+		q2.apps = {saN("TinyLoad", "TinyLoad", "0.2")};
+		InstalledIndex none = build(q2, refs);
+		CHECK(myAppsSubtitle(none, true, Device::Sd) == "1 installed on SD card");
+		InstalledIndex empty = build(ScanResult(), refs);
+		CHECK(myAppsSubtitle(empty, true, Device::Usb) == "0 installed on USB drive");
+		InstalledIndex scanning;
+		scanning.beginScan(1);
+		CHECK(myAppsSubtitle(scanning, true, Device::Sd) == "Checking your SD card…");
+		CHECK(myAppsSubtitle(scanning, false, Device::None) == "No SD card or USB drive");
+		CHECK(myAppsRows(MyAppsTab::All, scanning, cat).empty());
+	}
+
+	// the revision moves with every change the rows depend on (the screen rebuilds only then)
+	{
+		InstalledIndex j = build(r, refs);
+		uint32_t v = j.revision();
+		j.rematch(refs);
+		CHECK(j.revision() != v);
+		v = j.revision();
+		j.jobInstalled("wiimc", "WiiMC", "1.3.0", refs);
+		CHECK(j.revision() != v && myAppsRows(MyAppsTab::Updates, j, cat).size() == 3 && myAppsCounts(j).updates == 3);
+		v = j.revision();
+		j.jobDeleted("snes9xgx", "", "", refs);
+		CHECK(j.revision() != v && myAppsCounts(j).installed == 8);
+		v = j.revision();
+		j.clear();
+		CHECK(j.revision() != v);
+		(void)rev0;
+	}
+
+	// ---- paging ----
+	{
+		auto mk = [](size_t n, MyRowKind k) {
+			std::vector<MyAppsRow> v(n);
+			for (size_t i = 0; i < n; i++) { v[i].kind = k; v[i].dir = "d" + std::to_string(i); }
+			return v;
+		};
+		const float avail = 310; // 480 - 64 - 4 - (56 + 6 + 32 + 8)
+		CHECK(pageStarts({}, avail, true) == std::vector<size_t>{0});
+		std::vector<MyAppsRow> five = mk(5, MyRowKind::Update);
+		CHECK(pageStarts(five, avail, false) == std::vector<size_t>{0});                   // five rows fill the page exactly
+		CHECK((pageStarts(mk(6, MyRowKind::Update), avail, false) == std::vector<size_t>{0, 5}));
+		CHECK((pageStarts(mk(11, MyRowKind::Update), avail, false) == std::vector<size_t>{0, 5, 10}));
+		CHECK(pageStarts(five, avail, true).size() == 2);                                  // with the section label the fifth row goes over
+		std::vector<MyAppsRow> mixed = mk(3, MyRowKind::Update);
+		for (MyAppsRow& x : mk(2, MyRowKind::UpToDate)) mixed.push_back(x);
+		for (MyAppsRow& x : mk(2, MyRowKind::NotInCatalog)) mixed.push_back(x);
+		// page 1: UPDATES label + 3 rows (22 + 3*63 = 211), then the UP TO DATE label (4 + 22) and its first row (58) end at 295; the second up-to-date row
+		// goes to page 2, which repeats the label; the Not-in-catalog section follows on page 2
+		CHECK((pageStarts(mixed, avail, true) == std::vector<size_t>{0, 4}));
+		// every row is on exactly one page, in order, and no page is taller than `avail`
+		for (size_t n : {0u, 1u, 4u, 5u, 6u, 17u, 100u}) {
+			const std::vector<MyAppsRow> v = mk(n, MyRowKind::UpToDate);
+			const std::vector<size_t> st = pageStarts(v, avail, true);
+			CHECK(!st.empty() && st[0] == 0);
+			for (size_t i = 1; i < st.size(); i++) CHECK(st[i] > st[i - 1] && st[i] < v.size());
+			for (size_t i = 0; i < st.size() && n > 0; i++) {
+				const size_t end = i + 1 < st.size() ? st[i + 1] : v.size();
+				CHECK(kHeadH + (float)(end - st[i]) * kRowH + (float)(end - st[i] - 1) * kRowGap <= avail + 0.01f || end - st[i] == 1);
+			}
+		}
+	}
+	CHECK(std::string(sectionTitle(MyRowKind::Update)) == "UPDATES" && std::string(sectionTitle(MyRowKind::UpToDate)) == "UP TO DATE" &&
+	      std::string(sectionTitle(MyRowKind::NotInCatalog)) == "NOT IN THE OPEN SHOP CHANNEL CATALOG");
+
+	// ---- Update all: the targets skip apps that already have a job in line, and everything that is not an update row ----
+	{
+		const std::vector<MyAppsRow> allRows = myAppsRows(MyAppsTab::All, ix, cat); // includes UP TO DATE and Not-in-catalog rows: never targets
+		JobSnapshot snap;
+		CHECK((updateAllTargets(allRows, snap) == std::vector<std::string>{"alpha", "Eject_DVD", "snes9xgx", "wiimc"})); // row order
+		CHECK(updateAllTargets(up, snap) == updateAllTargets(allRows, snap));
+		snap.line.push_back(jv(1, "Eject_DVD", JobState::Downloading, JobKind::Update));
+		snap.line.push_back(jv(2, "wiimc", JobState::Queued, JobKind::Install)); // an Install of it counts too
+		JobView internal = jv(3, "alpha", JobState::Queued, JobKind::Scan);
+		internal.internal = true;
+		snap.line.push_back(internal);                                            // an internal job never blocks
+		snap.line.push_back(jv(4, "snes9xgx", JobState::Queued, JobKind::Delete)); // an app being deleted is not updated
+		CHECK((updateAllTargets(allRows, snap) == std::vector<std::string>{"alpha"}));
+		snap.line.push_back(jv(5, "alpha", JobState::Queued, JobKind::Update));
+		CHECK(updateAllTargets(allRows, snap).empty()); // everything is in line: the button is gone
+		JobSnapshot hist; // finished and failed jobs do not block
+		hist.history.push_back(jv(9, "alpha", JobState::Failed, JobKind::Update));
+		CHECK(updateAllTargets(allRows, hist).size() == 4);
+	}
+	CHECK(updateAllLabel(3) == "Update all (3)" && updateAllLabel(12) == "Update all (12)");
+
+	// ---- review 2026-12-05 M1: a Delete job is matched to a row by folder alone ----
+	{
+		MyAppsRow nr;
+		nr.kind = MyRowKind::NotInCatalog;
+		nr.dir = "Old_App";
+		JobSnapshot sn;
+		CHECK(!rowDeleteInLine(nr, sn));
+		JobView del = jv(1, "oldapp-manifest-slug", JobState::Installing, JobKind::Delete); // a record-bearing row: the job carries the manifest's slug
+		del.deleteDir = "old_app";
+		sn.line.push_back(del);
+		CHECK(rowDeleteInLine(nr, sn)); // folded
+		nr.dir = "Other";
+		CHECK(!rowDeleteInLine(nr, sn));
+		nr.dir = "Old_App";
+		sn.line[0].internal = true;
+		CHECK(!rowDeleteInLine(nr, sn));
+		sn.line[0].internal = false;
+		sn.line[0].kind = JobKind::Update;
+		CHECK(!rowDeleteInLine(nr, sn));
+		// deleteInLine: by slug or by folder, Delete jobs only
+		JobSnapshot s2;
+		JobView d2 = jv(2, "Wiimc", JobState::Queued, JobKind::Delete);
+		d2.deleteDir = "WiiMC";
+		s2.line.push_back(d2);
+		s2.line.push_back(jv(3, "other", JobState::Queued, JobKind::Install));
+		CHECK(deleteInLine(s2, "wiimc", {}) && deleteInLine(s2, {}, "wiimc") && deleteInLine(s2, "x", "WIIMC"));
+		CHECK(!deleteInLine(s2, "other", {}) && !deleteInLine(s2, {}, {}) && !deleteInLine(s2, "nope", "nope"));
+		CHECK(std::string(deleteErrorText(DeleteError::AlreadyDeleting, Device::Sd)) == "This app is already being deleted.");
+	}
+
+	// ---- review 2026-12-05 L2: the batch decision after the question ----
+	{
+		auto now = [](const std::string& slug) {
+			BatchNow n;
+			n.name = "App " + slug;
+			n.inCatalog = slug != "gone";
+			n.updatable = slug != "uptodate";
+			n.leftover = slug == "left";
+			n.inLine = slug == "busy";
+			n.flags = slug == "flagged" ? kFlagNand : 0;
+			return n;
+		};
+		const std::vector<BatchEntry> items = {{"ok", 0}, {"flagged", 0}, {"gone", 0}, {"uptodate", 0}, {"left", 0}, {"busy", 0}, {"ok", 0}, {"OK", 0}, {"seen", 0}};
+		const BatchPlan p = planUpdateAll(true, false, items, now);
+		CHECK(p.outcome == BatchOutcome::Run && p.steps.size() == items.size());
+		CHECK(p.steps[0].verdict == BatchVerdict::Queue && p.steps[0].name == "App ok");
+		CHECK(p.steps[1].verdict == BatchVerdict::FlagChanged); // gained a flag the user did not see: skipped
+		CHECK(p.steps[2].verdict == BatchVerdict::Gone && p.steps[3].verdict == BatchVerdict::NotUpdate && p.steps[4].verdict == BatchVerdict::NotUpdate);
+		CHECK(p.steps[5].verdict == BatchVerdict::InLine);
+		CHECK(p.steps[6].verdict == BatchVerdict::Duplicate && p.steps[7].verdict == BatchVerdict::Duplicate); // deduped, folded
+		CHECK(p.steps[8].verdict == BatchVerdict::Queue);
+		// a flag the user DID see is fine
+		CHECK(planUpdateAll(true, false, {{"flagged", kFlagNand}}, now).steps[0].verdict == BatchVerdict::Queue);
+		CHECK(planUpdateAll(true, false, {{"flagged", kFlagDeprecated}}, now).steps[0].verdict == BatchVerdict::FlagChanged);
+		// the device changed, or Cancel: nothing at all
+		const BatchPlan dc = planUpdateAll(true, true, items, now);
+		CHECK(dc.outcome == BatchOutcome::DeviceChanged && dc.steps.empty());
+		const BatchPlan cn = planUpdateAll(false, false, items, now);
+		CHECK(cn.outcome == BatchOutcome::Cancelled && cn.steps.empty());
+		CHECK(planUpdateAll(false, true, items, now).outcome == BatchOutcome::Cancelled);
+		CHECK(planUpdateAll(true, false, {}, now).steps.empty());
+		for (BatchVerdict v : {BatchVerdict::Gone, BatchVerdict::NotUpdate, BatchVerdict::InLine, BatchVerdict::FlagChanged}) CHECK(cleanWording(batchVerdictReason(v)) && !batchVerdictReason(v).empty());
+		CHECK(batchVerdictReason(BatchVerdict::Queue).empty() && batchVerdictReason(BatchVerdict::Duplicate).empty());
+	}
+
+	// ---- review 2026-12-05 L3: a one-app batch does not say "One of them" ----
+	{
+		const ConfirmText t1 = updateAllConfirmText(1, {{"Mock", kFlagNand}}, Device::Sd);
+		CHECK(t1.message.find("This app needs your OK first:") == 0 && t1.message.find("One of them") == std::string::npos);
+		CHECK(updateAllConfirmText(3, {{"A", kFlagNand}, {"B", kFlagNand}, {"C", kFlagDeprecated}}, Device::Sd).message.find("All 3 need your OK first:") == 0);
+		CHECK(updateAllConfirmText(2, {{"A", kFlagNand}, {"B", kFlagNand}}, Device::Sd).message.find("All 2 need") == 0);
+		CHECK(cleanWording(t1.message));
+	}
+
+	// ---- shownName strips invisible direction / zero-width characters ----
+	{
+		CHECK(shownName("Wii\xE2\x80\xAE" "Mc") == "WiiMc");                       // U+202E right-to-left override
+		CHECK(shownName("a\xE2\x80\xAA" "b\xE2\x80\xAB" "c\xE2\x80\xAC" "d\xE2\x80\xAD" "e") == "abcde"); // U+202A..U+202D
+		CHECK(shownName("a\xE2\x81\xA6" "b\xE2\x81\xA7" "c\xE2\x81\xA8" "d\xE2\x81\xA9" "e") == "abcde"); // U+2066..U+2069
+		CHECK(shownName("a\xE2\x80\x8B" "b\xE2\x80\x8C" "c\xE2\x80\x8D" "d\xE2\x80\x8E" "e\xE2\x80\x8F" "f") == "abcdef"); // U+200B..U+200F
+		CHECK(shownName("\xEF\xBB\xBF" "Name") == "Name");                          // U+FEFF
+		CHECK(shownName("caf\xC3\xA9 \xE2\x80\x93 x\xE2\x80\x94y \xE2\x81\xA5") == "caf\xC3\xA9 \xE2\x80\x93 x\xE2\x80\x94y \xE2\x81\xA5"); // neighbours stay (U+2013, 2014, 2065)
+		CHECK(shownName("tab\x01x") == "tab?x");
+		CHECK(shownName("\xE2\x80") == "\xE2\x80"); // a truncated sequence is left as it is
+	}
+
+	// ---- the combined confirmation and the batch refusal text ----
+	{
+		const ConfirmText one = updateAllConfirmText(4, {{"Mock: Writes to NAND", kFlagNand}}, Device::Sd);
+		CHECK(one.title == "Update 4 apps?" && one.confirmLabel == "Update all" && one.footnote == "Installs to: SD card");
+		CHECK(one.message.find("One of them needs your OK first:") == 0 && one.message.find("Mock: Writes to NAND · changes system memory") != std::string::npos);
+		CHECK(one.warning.find("system memory") != std::string::npos && one.message.find("deprecated") == std::string::npos);
+		const ConfirmText many = updateAllConfirmText(9, {{"A", kFlagNand}, {"B", kFlagDeprecated}, {"C", kFlagNand | kFlagDeprecated}, {"D", kFlagDeprecated}, {"E", kFlagDeprecated}, {"F", kFlagDeprecated}, {"G", kFlagNand}}, Device::Usb);
+		CHECK(many.title == "Update 9 apps?" && many.footnote == "Installs to: USB drive");
+		CHECK(many.message.find("7 of them need your OK first:") == 0 && many.message.find("and 2 more") != std::string::npos && many.message.find("\nF") == std::string::npos);
+		CHECK(many.message.find("C · changes system memory, deprecated") != std::string::npos && many.message.find("B · deprecated") != std::string::npos);
+		CHECK(many.warning.find("These apps can change") == 0 && many.message.find("Deprecated apps may be out of date") != std::string::npos);
+		CHECK(updateAllConfirmText(1, {{"X", kFlagDeprecated}}, Device::Sd).title == "Update 1 app?");
+		CHECK(updateAllConfirmText(1, {{"X", kFlagDeprecated}}, Device::Sd).warning.empty()); // no NAND, no warning paragraph
+		// a very long name is cut
+		const ConfirmText lng = updateAllConfirmText(2, {{std::string(200, 'n'), kFlagNand}}, Device::Sd);
+		CHECK(lng.message.size() < 140);
+		for (const std::string& t : {one.title, one.message, one.warning, one.footnote, many.message, many.warning}) CHECK(cleanWording(t));
+
+		CHECK(updateAllFailureTitle(1) == "Couldn't queue 1 update" && updateAllFailureTitle(3) == "Couldn't queue 3 updates");
+		CHECK(updateAllFailureText({}).empty());
+		CHECK(updateAllFailureText({{"WiiMC", "The Wii isn't online."}}) == "The Wii isn't online.\n\nWiiMC wasn't queued.");
+		CHECK(updateAllFailureText({{"WiiMC", "No space."}, {"CavEX", "No space."}}) == "No space.\n\nWiiMC, CavEX weren't queued.");
+		CHECK(updateAllFailureText({{"WiiMC", "No space."}, {"CavEX", "Offline."}}) == "WiiMC: No space.\nCavEX: Offline.");
+		std::vector<UpdateFailure> many7;
+		for (int i = 0; i < 7; i++) many7.push_back({"App" + std::to_string(i), "No space."});
+		CHECK(updateAllFailureText(many7) == "No space.\n\nApp0, App1, App2, App3, App4 and 2 more weren't queued.");
+		many7[6].reason = "Other.";
+		CHECK(updateAllFailureText(many7).find("and 2 more.") != std::string::npos);
+		CHECK(cleanWording(updateAllFailureText(many7)) && cleanWording(updateAllFailureTitle(4)));
+	}
+
+	// ---- Increment 14a: the "Not in catalog" Delete dialog ----
+	{
+		DeleteDialogInput in;
+		in.appName = "Fake app 1";
+		in.deviceIdText = "sd";
+		in.device = Device::Sd;
+		in.hasManifest = false;
+		in.dirs = {"fakeapp-0001"};
+		in.inCatalog = false;
+		in.notInCatalogFolder = true;
+		in.versionText = "v1.1";
+		const DeleteConfirmText t = deleteConfirmText(in);
+		CHECK(t.title == "Delete folder?" && t.confirmLabel == "Delete folder");
+		CHECK(t.lead == "Fake app 1 wasn't installed with OpenShop.");
+		CHECK(t.message.find("sd:/apps/fakeapp-0001") != std::string::npos && t.message.find("The whole") != std::string::npos && t.message.find("Version found: v1.1") != std::string::npos);
+		in.versionText.clear();
+		CHECK(deleteConfirmText(in).message.find("Version found") == std::string::npos);
+		in.notInCatalogFolder = false; // a hand install of a catalog app keeps its title
+		const DeleteConfirmText h = deleteConfirmText(in);
+		CHECK(h.title == "Delete Fake app 1?" && h.confirmLabel == "Delete");
+		in.notInCatalogFolder = true;
+		in.hasManifest = true; // an app with a record never gets the folder wording
+		CHECK(deleteConfirmText(in).title == "Delete Fake app 1?");
+		in.hasManifest = false;
+		in.leftover = true;
+		CHECK(deleteConfirmText(in).title == "Delete Fake app 1?");
+		in.leftover = false;
+		in.unreadableRecords = {"apps/OpenShop/installed/x.json"}; // damaged: the damaged wording wins
+		CHECK(deleteConfirmText(in).title == "Delete Fake app 1?");
+		CHECK(cleanWording(t.title + t.lead + t.message + t.confirmLabel));
+	}
+}
+
 int main() {
 	testMd5Vectors();
 	testMd5Chunked();
@@ -4609,5 +4967,6 @@ int main() {
 	testCapsuleState();
 	testDownloadRows();
 	testDownloadsReview();
+	testMyApps();
 	return checkReport("install_test");
 }

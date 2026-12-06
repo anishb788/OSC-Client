@@ -96,13 +96,17 @@ bool JobQueue::markStarted(JobId id) {
 	if (!n || n->id != id) return false;
 	JobEntry& e = line_.front();
 	e.running = true;
+	e.stage = Stage::Waiting;
 	e.state = stateForStage(Stage::Waiting);
 	return true;
 }
 
 void JobQueue::syncRunning() {
-	for (JobEntry& e : line_)
-		if (e.running && e.state != JobState::Cancelled) e.state = stateForStage(e.cell->stage());
+	for (JobEntry& e : line_) {
+		if (!e.running) continue;
+		e.stage = e.cell->stage(); // read once: the worker may move on at any moment, so state and the shown stage must come from the same read
+		if (e.state != JobState::Cancelled) e.state = stateForStage(e.stage);
+	}
 }
 
 void JobQueue::pushHistory(JobEntry e) {

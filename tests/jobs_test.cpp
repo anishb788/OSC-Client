@@ -1255,7 +1255,41 @@ static void testAddReplacing() {
 	k.shutdown();
 }
 
+// Review 2026-12-05 M2: a snapshot's state always equals stateForStage(stageId) for a running, non-cancelled job (the stage is read ONCE per update; the worker moves
+// through its stages while the main thread builds the snapshot, so two reads of the cell could disagree).
+static void testSnapshotStageConsistent() {
+	Temp t;
+	Jobs j;
+	CHECK(j.start(cfgFor(t.path)));
+	long seen = 0, bad = 0;
+	for (int round = 0; round < 100; round++) {
+		JobSpec s;
+		s.slug = "a";
+		s.name = "A";
+		s.sleepMs = 20;
+		s.sleepStages = true;
+		s.targetRoot = t.path;
+		CHECK(j.add(JobKind::Sleep, s) != 0);
+		const uint32_t t0 = now();
+		while (now() - t0 < 2000) { // no pause between frames: as many snapshots as possible while the worker moves through its stages
+			j.update();
+			for (const JobView& v : j.snapshot().line) {
+				if (v.internal || v.state == JobState::Queued || v.cancelling) continue;
+				seen++;
+				if (v.state != stateForStage(v.stageId)) bad++;
+			}
+			if (!j.busy()) break;
+		}
+	}
+	CHECK(seen > 0);
+	CHECK(bad == 0);
+	std::printf("snapshot consistency: %ld running snapshots seen, %ld inconsistent\n", seen, bad);
+	CHECK(pump(j, [&] { return allIdle(j); }));
+	j.shutdown();
+}
+
 int main() {
+	testSnapshotStageConsistent();
 	testAddReplacing();
 	testWorkerBasics();
 	testSequentialSleeps();

@@ -213,6 +213,9 @@ FailureDialog failureDialog(const DlRow& row);
 // with that slug; a Delete retry at Delete jobs with that slug (or, with no slug, that folder).
 bool retryAlreadyInLine(const JobSnapshot& snap, JobKind kind, const std::string& slug, const std::string& deleteDir);
 // The newest Failed row among rows[first, last) (a drawn page): 0 when none. Downloads marks only these as seen (Increment 13 review L2).
+// A Delete job (user job, queued or running) for this app or folder is in line: `slug` equals the job's slug (folded as the index does) or `dir` equals its
+// deleteDir (foldKeyUnicode, as the index compares folders). Either may be "" (not used). Review 2026-12-05 M1.
+bool deleteInLine(const JobSnapshot& snap, const std::string& slug, const std::string& dir);
 JobId newestFailedInRange(const std::vector<DlRow>& rows, size_t first, size_t last);
 // Cancel did not take (JobQueue::cancel returned false): what to tell the user. "" = nothing (the job is already finished or gone), otherwise the
 // sentence for the "Can't cancel right now" dialog: already stopping, already finished, or the commit-phase text (cancelRefusedText).

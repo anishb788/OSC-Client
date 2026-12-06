@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "install/Messages.h"
+#include "install/Rules.h" // foldKey, foldKeyUnicode
 
 namespace install {
 
@@ -512,6 +513,16 @@ bool retryAlreadyInLine(const JobSnapshot& snap, JobKind kind, const std::string
 		} else if ((v.kind == JobKind::Install || v.kind == JobKind::Update) && !slug.empty() && v.slug == slug) {
 			return true;
 		}
+	}
+	return false;
+}
+
+bool deleteInLine(const JobSnapshot& snap, const std::string& slug, const std::string& dir) {
+	const std::string slugKey = foldKey(slug), dirKey = foldKeyUnicode(dir);
+	for (const JobView& v : snap.line) {
+		if (v.internal || v.kind != JobKind::Delete) continue;
+		if (!slug.empty() && !v.slug.empty() && foldKey(v.slug) == slugKey) return true;
+		if (!dir.empty() && !v.deleteDir.empty() && foldKeyUnicode(v.deleteDir) == dirKey) return true;
 	}
 	return false;
 }

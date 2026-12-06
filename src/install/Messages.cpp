@@ -23,12 +23,18 @@ std::string freeMegabytes(uint64_t bytes) {
 
 namespace {
 // An untrusted (already validated) archive name, made safe to show: C0, DEL and C1 (U+0080..U+009F, "C2 80".."C2 9F") controls
-// become '?', and the result is cut to 60 bytes with "..." without ever ending inside a UTF-8 sequence.
+// become '?', invisible direction / zero-width characters are removed, and the result is cut to 60 bytes with "..." without ever ending inside a UTF-8 sequence.
 std::string shown(const std::string& n) {
 	std::string s;
 	for (size_t i = 0; i < n.size(); i++) {
 		const unsigned char c = static_cast<unsigned char>(n[i]);
-		if (c < 0x20 || c == 0x7f) s += '?';
+		const unsigned char c1 = i + 1 < n.size() ? static_cast<unsigned char>(n[i + 1]) : 0, c2 = i + 2 < n.size() ? static_cast<unsigned char>(n[i + 2]) : 0;
+		// Invisible formatting characters are dropped (review 2026-12-05): U+200B..U+200F (zero-width, direction marks), U+202A..U+202E and U+2066..U+2069 (bidi
+		// embeddings, overrides and isolates: a name could make the text around it read backwards) and U+FEFF (BOM / zero-width no-break space).
+		if (c == 0xE2 && c1 == 0x80 && ((c2 >= 0x8B && c2 <= 0x8F) || (c2 >= 0xAA && c2 <= 0xAE))) i += 2;
+		else if (c == 0xE2 && c1 == 0x81 && c2 >= 0xA6 && c2 <= 0xA9) i += 2;
+		else if (c == 0xEF && c1 == 0xBB && c2 == 0xBF) i += 2;
+		else if (c < 0x20 || c == 0x7f) s += '?';
 		else if (c == 0xC2 && i + 1 < n.size() && static_cast<unsigned char>(n[i + 1]) >= 0x80 && static_cast<unsigned char>(n[i + 1]) <= 0x9F) {
 			s += '?';
 			i++;
@@ -245,6 +251,7 @@ std::string deleteErrorText(DeleteError e, Device device, const DeleteDamage& da
 	case DeleteError::Incomplete: return "Some files or folders couldn't be deleted. Try again.";
 	case DeleteError::Unavailable: return "Deleting isn't available right now.";
 	case DeleteError::Busy: return "Another question is waiting for your answer.";
+	case DeleteError::AlreadyDeleting: return "This app is already being deleted.";
 	case DeleteError::NotReady: return "OpenShop is still checking this app's files. Try again in a moment.";
 	case DeleteError::NotInstalled: return "This app isn't on your " + card + " any more.";
 	case DeleteError::Stopped: return "Deleting was stopped before it finished. Delete the app again to finish.";
@@ -265,6 +272,7 @@ std::string deleteErrorSummary(DeleteError e) {
 	case DeleteError::Incomplete: return "some files couldn't be deleted";
 	case DeleteError::Unavailable: return "deleting isn't available";
 	case DeleteError::Busy: return "another question is open";
+	case DeleteError::AlreadyDeleting: return "already being deleted";
 	case DeleteError::NotReady: return "still checking its files";
 	case DeleteError::NotInstalled: return "not on the card any more";
 	case DeleteError::Stopped: return "deleting was stopped";
@@ -318,6 +326,11 @@ DeleteConfirmText deleteConfirmText(const DeleteDialogInput& in) {
 		t.lead = app + " wasn't installed with OpenShop.";
 		t.message = "OpenShop didn't install this app, so it can't tell which files are the app's. The whole " + where +
 		            " folder will be deleted, including any saves or settings in it.";
+		if (in.notInCatalogFolder) {
+			t.title = "Delete folder?";
+			t.confirmLabel = "Delete folder";
+			if (!in.versionText.empty()) t.message += "\n\nVersion found: " + shown(in.versionText);
+		}
 		return t;
 	}
 	t.message = "This deletes " + app + " from " + where + (in.sizeText.empty() ? std::string() : " (" + in.sizeText + ")") + "." +

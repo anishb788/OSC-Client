@@ -4,10 +4,10 @@
 #
 #   tools/refresh_survival_check.sh [seconds per pass]      (default 22)
 #
-# Builds the app with SAN=1 (AddressSanitizer + UBSan, build-pc-san/; plus the DEBUGTOOLS variant build-pc-san-debug/ for the fourth pass), then runs it four times with SDL's dummy video/audio drivers, a throw-away
+# Builds the app with SAN=1 (AddressSanitizer + UBSan, build-pc-san/; plus the DEBUGTOOLS variant build-pc-san-debug/ for the fifth pass), then runs it five times with SDL's dummy video/audio drivers, a throw-away
 # SD card and data dir, the mock catalog and autorefresh (a Refresh every ~600 ms, which is far more than a person would press) while 5 dev jobs run
 # through download / check / extract / finish (the last one carries the app "cavex", which the mock catalog DROPS from Refresh 3 on, and one
-# job fails on purpose), with a different screen open for the FIRST Refresh in each pass (every Refresh lands on Home): Home, Downloads, and Detail of cavex. The fourth pass
+# job fails on purpose), with a different screen open for the FIRST Refresh in each pass (every Refresh lands on Home): Home, Downloads, Detail of cavex, and My apps (Increment 14: a seeded card with updates and "Not in catalog" folders; this pass claims ONLY that the screen is dropped cleanly by the first Refresh, with its rows cached and the index being re-scanned: no ASan / UBSan report, same job checks. It does not exercise the screen after a Refresh, which lands on Home). The fifth pass
 # (DEBUGTOOLS build, devjobask=1) makes the last dev job PAUSE in AwaitingConfirmation through the Installer's own gate, so a job question is pending at
 # every Refresh: it is dropped with the screens ("Refresh: the question of job N is dropped"), nothing answers it, and after the next catalog is accepted it is
 # raised again for the same job ("Confirm: raising the question of job N"). It then checks the log:
@@ -37,6 +37,10 @@ run_pass() { # <name> <start screen> <extra env...>   (ASKPASS=1: the last job a
 	local name="$1" screen="$2"; shift 2
 	local dir="$WORK/$name"
 	mkdir -p "$dir/sd/apps" "$dir/usb/apps" "$dir/data"
+	# The My apps pass (Increment 14): a card with updates, up-to-date apps and "Not in catalog" folders, so the screen has rows (and an Update all button) at every Refresh.
+	if [[ "$screen" == myapps ]]; then
+		python3 tools/make_fake_apps.py --root "$dir/sd" --hand cavex:0.0.1 --hand wiimc:0.1 --hand flapwii:0.1 --hand snes9xgx:0.1 --count 12 >/dev/null || { echo "could not seed the card for the myapps pass"; fail=1; }
+	fi
 	local log="$WORK/$name.log"
 	env SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 \
 		OPENSHOP_SD="$dir/sd" OPENSHOP_USB="$dir/usb" OPENSHOP_DATA="$dir/data" OPENSHOP_MOCK=1 OPENSHOP_MOCKDELAY=150 OPENSHOP_RATELIMIT=0 \
@@ -90,6 +94,7 @@ run_pass() { # <name> <start screen> <extra env...>   (ASKPASS=1: the last job a
 run_pass home home
 run_pass downloads downloads
 run_pass detail detail:cavex
+run_pass myapps myapps
 ASKPASS=1
 BIN=build-pc-san-debug/openshop
 run_pass question home OPENSHOP_DEVJOBASK=1

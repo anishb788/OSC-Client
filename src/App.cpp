@@ -50,9 +50,8 @@ bool App::init(int argc, char** argv) {
 	// is the 54 px Download capsule's shadow, 27 + 2 + 6). Built here once so hovering never creates textures mid-frame.
 	gfx.prewarmCircles(40);
 	if (!text.init(gfx.renderer(), gfx.scaleX())) return false;
-	audio::init(platform::dataDir());
-
 	opts = DevOptions::load(platform::dataDir());
+	audio::init(platform::dataDir(), opts.audioBuf); // after the dev options: audiobuf= (Increment 17)
 #ifndef OPENSHOP_DEBUGTOOLS
 	if (opts.quitAfterMs >= 0 || opts.closeAfterMs >= 0 || opts.resetAfterMs >= 0 || opts.powerOffAfterMs >= 0)
 		LOG("Dev options: quitafter=, closeafter=, resetafter= and poweroffafter= only work in the DEBUGTOOLS build (./dev builds it by itself); ignored");
@@ -124,6 +123,7 @@ bool App::init(int argc, char** argv) {
 			install::Installer::Config ic;
 			ic.worker = &worker_;
 			ic.removeRoots = jc.removeRoots;
+			if (opts.stepMs > 0) ic.stepBudgetMs = (uint32_t)opts.stepMs; // dev: tune the extraction slice against frame time and music (Increment 17)
 			// The stale-catalog refresh (user decision 2026-12-03): the same server and cache the catalog loader uses.
 			ic.catalogBaseUrl = opts.apiBase.empty() ? oscapi::kBaseUrl : opts.apiBase;
 			ic.catalogCacheDir = platform::dataDir() + "/cache";
@@ -1324,9 +1324,22 @@ void App::run() {
 	// perf=1 bookkeeping: sums over the last 120 frames, in ms (draw = beginFrame to just before present).
 	double perfCpu = 0, perfPresent = 0, perfFrame = 0, perfMax = 0;
 	int perfFrames = 0;
+	// perf=1, M3 Increment 17: the same numbers over a JOB WINDOW (from the first frame with a user job in line to the first frame with none):
+	// the worst UNCLAMPED frame time (top of the loop to after present; the loop's dt is capped at 100 ms, so perfMax cannot show a longer hitch), how many frames took over
+	// 50 / 100 ms, the heap in use at the start, the highest sample (every 8th frame, so a peak between two samples is missed) and at the end,
+	// and the highest Text / icon texture counts. A slow frame (over 60 ms) inside the window logs where the time went. One summary line.
+	struct JobWindow {
+		bool open = false;
+		uint32_t startMs = 0;
+		long frames = 0, over50 = 0, over100 = 0, slowLogged = 0;
+		double worstMs = 0, sumMs = 0;
+		size_t heapStart = 0, heapPeak = 0, textMax = 0, textKbMax = 0, iconMax = 0;
+	} jw;
+	Uint64 frameTop = last;
 
 	while (!quitRequested) {
 		Uint64 now = SDL_GetPerformanceCounter();
+		frameTop = now;
 		float dt = std::min(0.1f, (float)((now - last) / freq));
 		last = now;
 		perfFrame += dt * 1000.0;
@@ -1418,6 +1431,40 @@ void App::run() {
 			Uint64 end = SDL_GetPerformanceCounter();
 			perfCpu += (double)(beforePresent - drawStart) * 1000.0 / freq;
 			perfPresent += (double)(end - beforePresent) * 1000.0 / freq;
+			const bool jobOn = jobs_.snapshot().active > 0;
+			const double rawMs = (double)(end - frameTop) * 1000.0 / freq; // this iteration, top of loop to after present, NOT clamped like dt
+			if (jobOn && !jw.open) {
+				jw = JobWindow{};
+				jw.open = true;
+				jw.startMs = SDL_GetTicks();
+				jw.heapStart = jw.heapPeak = platform::heapInUseBytes();
+				LOG("perf: job window opens: heap in use %zu KB, text %zu textures", jw.heapStart / 1024, text.cacheCount());
+			}
+			if (jw.open) {
+				jw.frames++;
+				jw.sumMs += rawMs;
+				jw.worstMs = std::max(jw.worstMs, rawMs);
+				if (rawMs > 50) jw.over50++;
+				if (rawMs > 100) jw.over100++;
+				jw.textMax = std::max(jw.textMax, text.cacheCount());
+				jw.textKbMax = std::max(jw.textKbMax, text.cacheBytes() / 1024);
+				jw.iconMax = std::max(jw.iconMax, icons_->stats().textures);
+				if (jw.frames % 8 == 0) jw.heapPeak = std::max(jw.heapPeak, platform::heapInUseBytes());
+				if (rawMs > 60 && jw.slowLogged < 20) {
+					jw.slowLogged++;
+					LOG("perf: slow frame %.1f ms in a job window: before draw %.1f ms, draw %.1f ms, present %.1f ms", rawMs,
+					    (double)(drawStart - frameTop) * 1000.0 / freq, (double)(beforePresent - drawStart) * 1000.0 / freq,
+					    (double)(end - beforePresent) * 1000.0 / freq);
+				}
+				if (!jobOn) {
+					const size_t heapEnd = platform::heapInUseBytes();
+					jw.heapPeak = std::max(jw.heapPeak, heapEnd);
+					LOG("perf: job window closed after %u ms, %ld frames: frame avg %.1f ms, worst %.1f ms, over 50 ms %ld, over 100 ms %ld; heap in use start %zu KB, peak %zu KB (rise %ld KB), end %zu KB; text textures max %zu (%zu KB), icon textures max %zu",
+					    SDL_GetTicks() - jw.startMs, jw.frames, jw.sumMs / (double)jw.frames, jw.worstMs, jw.over50, jw.over100, jw.heapStart / 1024,
+					    jw.heapPeak / 1024, (long)(jw.heapPeak / 1024) - (long)(jw.heapStart / 1024), heapEnd / 1024, jw.textMax, jw.textKbMax, jw.iconMax);
+					jw.open = false;
+				}
+			}
 			if (++perfFrames == 120) {
 				const IconCache::Stats is = icons_->stats();
 				LOG("perf: frame %.2f ms (worst %.1f), draw %.2f ms, present %.2f ms, masks created %d (%d frames); icons %zu textures %zu KB, text %zu textures %zu KB",

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Fills a device folder with fake Homebrew Channel apps, to test OpenShop's installed-apps scan (M3 Increment 11).
 
   tools/make_fake_apps.py --root sdcard --count 250        250 folders apps/fakeapp-0001 ... each with boot.dol and meta.xml

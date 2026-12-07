@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The container the PC build and host tests run in (the host doesn't need the SDL2/jansson/libzip dev packages).
 #   podman build -t openshop-uitest -f tools/uitest.Containerfile tools
 # Keep the package list in step with the apt line in README.md.

@@ -24,7 +24,7 @@
 #     --icons <base-url>                          fetch icons from <base-url>/<slug>/icon.png instead of the catalog's URLs (a local test server)
 #     --autorefresh[=| ]<ms>                      press Refresh by itself after Home has been up that long (no clicking needed; 0 = every time Home appears)
 #     --topbar all                                preview every top-bar action button (fake progress and badge)
-#     --perf                                      log draw / present / frame times and the texture count every 120 frames
+#     --perf                                      log draw / present / frame times and the texture count every 120 frames, and (M3 Increment 17) one line per stretch with a job in line: "perf: job window closed ... worst <ms>, over 50 ms, over 100 ms; heap in use start / peak / end; text textures max" (plus "perf: slow frame" lines for frames over 60 ms, and the install worker's stack high-water at exit). The queue-time free-space check logs "queue-time check for <slug> took <ms>" on every click
 #     --heapprobe                                 dev-only, once at startup: allocate 1 MB blocks until failure (cap 80 MB), log the MEM1/MEM2 split, the gap between them and sbrk before/peak/after, then free them. Not together with --stackprobe (then neither runs)
 #     --stackprobe                                dev-only, once at startup: run a 64 KB-stack thread, log the stack bounds (assumed on Wii), the stack high-water and what SDL_SetThreadPriority does. One probe per launch
 #     --commitprobe cap|flush                     dev-only (builds the DEBUGTOOLS variant by itself), once at startup, on a 64 KB-stack worker thread, SD card only, logs "commitprobe:" lines.
@@ -55,6 +55,8 @@
 #     --poweroffafter <ms>                        dev-only (Increment 16): the console's Power button: no question; after the graceful exit the app calls SYS_ResetSystem(SYS_POWEROFF) (Dolphin: emulation stops, and Dolphin may close; on the PC it just exits)
 #     --triggerat <when>                          with the four above: start their timers when <when> first holds instead of at the start of the main loop: job (a user job is running), download, extract, commit (its commit phase), question (a job question is open), delete (a Delete job is running)
 #     --commitdelayms <ms>                        dev-only (Increment 16, DEBUGTOOLS): a real Install / Update pauses this long inside its commit (after the commit journal is written, before the first rename), to quit during a real commit, e.g. --install TinyLoad --commitdelayms 6000 --triggerat commit --quitafter 1000
+#     --stepms <ms>                               (M3 Increment 17, every build) how long the install worker extracts before it yields to the main thread and reports progress (default 12): a smaller number keeps frame time and music steadier during a big archive, at a small cost in speed
+#     --audiobuf <frames>                         (Increment 17, every build) SDL_mixer's buffer in sample frames: 256, 512, 1024 (default, 21 ms), 2048, 4096 or 8192: a bigger buffer rides out longer stalls of the audio thread (stutter while extracting) and delays sound effects by as much
 #     --commitwaitms <ms>                         dev-only (Increment 16 review, DEBUGTOOLS): an exit waits only this long (default 30000) for a job that is committing, then gives up on the install worker; with --devjobs 1 --devjobms 20000 --devjobcommit (or --commitdelayms) it makes the "worker detached" exit reachable, e.g. --commitwaitms 500 --triggerat commit --quitafter 1000
 #     --install <slug>                            dev-only (M3 Increments 8 and 8a): once the first catalog is in, queue an Install job for that app exactly as the Download button will (target = the "Show apps on" device; add --appsdevice usb for USB). Downloads <slug>'s archive over plain http into staging, checks its size and MD5, validates and unpacks it, and commits it into <device>/apps/<dir> with a manifest in apps/OpenShop/installed/<slug>.json (logs "installed"). Run it again on an installed app, or on a folder installed by hand whose name is the app's slug, and it is an UPDATE (it waits for the installed-apps scan, then queues an Update job: files the archive ships are replaced, everything else in the folder is kept, and the "<App> updated" toast follows). An archive that writes to a top-level folder the shop did not list (or into an app folder that is already on the card and is not this app's) pauses for a confirmation dialog first; see --undeclared to try it. Works in Dolphin (devstart) and on PC. Good small test apps: TinyLoad (22 KB), Eject_DVD (77 KB), SensorMii (72 KB); with a declared extra folder: gxgeo, wii7800; a few hundred files: see the Increment 8a notes
 #     --badmd5                                    with --install, and for every job Detail's Download / Try again button queues: the job expects a wrong MD5, so it must fail with "The download was damaged. Please try again." and leave nothing behind
@@ -71,7 +73,11 @@
 #   Dolphin); on PC they are exported as OPENSHOP_START / _MOCK / _OFFLINE / _REFRESH / _FAIL / _TOPBAR / _MOCKDELAY / _RATELIMIT / _CACHETTL / _API / _ICONS / _AUTOREFRESH / _PERF / _HEAPPROBE / _STACKPROBE / _COMMITPROBE / _COMMITPROBE_FILES / _COMMITPROBE_STACK / _CLAIMPROBE / _NETTEST / _NETTESTBG / _NETTESTQUIT / _APPS_DEVICE / _APPS_DEVICE_SWAP / _DEVJOBS / _DEV_INSTALL / _TEST_BAD_MD5.
 #   Dolphin's virtual SD card is synced with ./sdcard (put bgm.mp3 in sdcard/apps/OpenShop/).
 #   ./sdcard is a symlink to .dolphin/sdcard; .dolphin/ is the only repo dir Dolphin may write to.
-#   ./dev package             clean release build (never DEBUGTOOLS) into dist/OpenShop.zip for the Homebrew Channel (SD:/apps/OpenShop)
+#   ./dev package [--dev]     clean release build (never DEBUGTOOLS) into dist/OpenShop.zip for the Homebrew Channel (SD:/apps/OpenShop). The zip holds
+#                             boot.dol, meta.xml, LICENSE, THIRD_PARTY_NOTICES.txt, OFL.txt and SOURCE.txt (the project URL from `git remote get-url origin`, the exact commit
+#                             and tag). A release REFUSES a work tree with uncommitted changes (or no origin remote); --dev builds one anyway into dist/OpenShop-dev.zip,
+#                             with a "DEV PACKAGE - NOT A RELEASE" marker at the top of SOURCE.txt
+#   ./dev source [--dev]      print the SOURCE.txt that package would write (exit 3 for a dirty tree without --dev)
 #   ./dev wiiload             send the .dol to a real Wii running HBC (set WIILOAD=tcp:<wii-ip>)
 #   ./dev headers             copy SDK headers to .devkitpro/ for editor IntelliSense
 #   ./dev shell               open a shell inside the toolchain container
@@ -318,6 +324,8 @@ devstart_text() {
 	[[ -n "$OPT_TRIGGERAT" ]] && echo "triggerat=$OPT_TRIGGERAT"
 	[[ -n "$OPT_COMMITDELAYMS" ]] && echo "commitdelayms=$OPT_COMMITDELAYMS"
 	[[ -n "$OPT_COMMITWAITMS" ]] && echo "commitwaitms=$OPT_COMMITWAITMS"
+	[[ -n "$OPT_STEPMS" ]] && echo "stepms=$OPT_STEPMS"
+	[[ -n "$OPT_AUDIOBUF" ]] && echo "audiobuf=$OPT_AUDIOBUF"
 	return 0
 }
 
@@ -407,7 +415,7 @@ launch_pc() {
 		OPENSHOP_MOCKDELAY="$OPT_MOCKDELAY" OPENSHOP_MOCKDROP="$OPT_MOCKDROP" OPENSHOP_MOCKBUMP="$OPT_MOCKBUMP" OPENSHOP_RATELIMIT="$OPT_RATELIMIT" OPENSHOP_CACHETTL="$OPT_CACHETTL" OPENSHOP_API="$OPT_API" OPENSHOP_ICONS="$OPT_ICONS" OPENSHOP_AUTOREFRESH="$OPT_AUTOREFRESH" OPENSHOP_AUTOREFRESHANY="$OPT_AUTOREFRESHANY" OPENSHOP_PERF="$OPT_PERF" OPENSHOP_HEAPPROBE="$OPT_HEAPPROBE" OPENSHOP_STACKPROBE="$OPT_STACKPROBE" \
 		OPENSHOP_COMMITPROBE="$OPT_COMMITPROBE" OPENSHOP_COMMITPROBE_FILES="$OPT_COMMITPROBE_FILES" OPENSHOP_COMMITPROBE_STACK="$OPT_COMMITPROBE_STACK" OPENSHOP_CLAIMPROBE="$OPT_CLAIMPROBE" \
 		OPENSHOP_NETTEST="$OPT_NETTEST" OPENSHOP_NETTESTBG="$OPT_NETTESTBG" OPENSHOP_NETTESTQUIT="$OPT_NETTESTQUIT" \
-		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_CONSOLE="$OPT_CONSOLE" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBFAILFIRST="$OPT_DEVJOBFAILFIRST" OPENSHOP_DEVJOBASK="$OPT_DEVJOBASK" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" OPENSHOP_STALEMD5="$OPT_STALEMD5" OPENSHOP_DEV_DELETE="$OPT_DELETE" OPENSHOP_DEV_UPDATEALL="$OPT_UPDATEALL" OPENSHOP_DELETE_STEP_MS="$OPT_DELETESTEPMS" OPENSHOP_DELETE_ABORT="$OPT_DELETEABORT" OPENSHOP_QUIT_AFTER="$OPT_QUITAFTER" OPENSHOP_CLOSE_AFTER="$OPT_CLOSEAFTER" OPENSHOP_RESET_AFTER="$OPT_RESETAFTER" OPENSHOP_POWEROFF_AFTER="$OPT_POWEROFFAFTER" OPENSHOP_TRIGGER_AT="$OPT_TRIGGERAT" OPENSHOP_COMMIT_DELAY_MS="$OPT_COMMITDELAYMS" OPENSHOP_COMMIT_WAIT_MS="$OPT_COMMITWAITMS" "$PC_BIN" &
+		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_CONSOLE="$OPT_CONSOLE" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBFAILFIRST="$OPT_DEVJOBFAILFIRST" OPENSHOP_DEVJOBASK="$OPT_DEVJOBASK" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" OPENSHOP_STALEMD5="$OPT_STALEMD5" OPENSHOP_DEV_DELETE="$OPT_DELETE" OPENSHOP_DEV_UPDATEALL="$OPT_UPDATEALL" OPENSHOP_DELETE_STEP_MS="$OPT_DELETESTEPMS" OPENSHOP_DELETE_ABORT="$OPT_DELETEABORT" OPENSHOP_QUIT_AFTER="$OPT_QUITAFTER" OPENSHOP_CLOSE_AFTER="$OPT_CLOSEAFTER" OPENSHOP_RESET_AFTER="$OPT_RESETAFTER" OPENSHOP_POWEROFF_AFTER="$OPT_POWEROFFAFTER" OPENSHOP_TRIGGER_AT="$OPT_TRIGGERAT" OPENSHOP_COMMIT_DELAY_MS="$OPT_COMMITDELAYMS" OPENSHOP_COMMIT_WAIT_MS="$OPT_COMMITWAITMS" OPENSHOP_STEP_MS="$OPT_STEPMS" OPENSHOP_AUDIO_BUF="$OPT_AUDIOBUF" "$PC_BIN" &
 	echo $! > build-pc/.pid
 }
 
@@ -438,10 +446,93 @@ watch() {
 
 # ---------------------------------------------------------------- misc
 
+# The facts SOURCE.txt records (M3 Increment 17, AC 27): the project URL from `git remote get-url origin` (credentials stripped, the scp form turned
+# into https), the exact commit and tag, and whether the work tree has changes. Sets SRC_URL, SRC_DESC, SRC_COMMIT, SRC_TAG, SRC_DIRTY (0/1).
+# Also SRC_PUBLISHED (0/1): HEAD is reachable from a remote-tracking ref (`git branch -r --contains HEAD` is not empty; local refs only, so it works
+# offline; it can only be as fresh as the last fetch or push). A release must be; a dev package only says so in SOURCE.txt.
+# Returns 1 with a message when the URL or the commit cannot be found, or when origin is not an http(s) URL (a local path or file:// names no place
+# anyone else can download from).
+source_facts() {
+	SRC_URL=""; SRC_DESC=""; SRC_COMMIT=""; SRC_TAG=""; SRC_DIRTY=0; SRC_PUBLISHED=0
+	git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 || { err "SOURCE.txt needs a git work tree (git rev-parse failed): the exact commit cannot be recorded"; return 1; }
+	SRC_URL="$(git -C "$ROOT" remote get-url origin 2>/dev/null || true)"
+	if [[ -z "$SRC_URL" ]]; then
+		err "no git remote called 'origin': SOURCE.txt needs the project's public URL. Add one (git remote add origin <url>); nothing is guessed"
+		return 1
+	fi
+	SRC_URL="$(printf '%s' "$SRC_URL" | sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@#\1#; s#^[A-Za-z0-9._-]+@([^:/]+):(.+)$#https://\1/\2#; s#^ssh://([^/:]+)(:[0-9]+)?/(.+)$#https://\1/\3#; s#/+$##; s#\.git$##')"
+	if ! [[ "$SRC_URL" =~ ^https?://[^/[:space:]]+/[^[:space:]]+$ ]]; then
+		err "the 'origin' remote ($SRC_URL) is not an http(s) URL: SOURCE.txt must name a place anyone can download the source from (a local path or file:// is not one)"
+		SRC_URL=""
+		return 1
+	fi
+	SRC_DESC="$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null)" || { err "git describe failed: the exact commit cannot be recorded"; return 1; }
+	SRC_COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)" || { err "no commit yet: the exact commit cannot be recorded"; return 1; }
+	[[ -n "$(git -C "$ROOT" branch -r --contains HEAD 2>/dev/null)" ]] && SRC_PUBLISHED=1
+	SRC_TAG="$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null || true)"
+	# `git describe --dirty` ignores new files; porcelain status does not (ignored files, like build output and sdcard/, never show up).
+	if [[ "$SRC_DESC" == *-dirty || -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]]; then
+		SRC_DIRTY=1
+		[[ "$SRC_DESC" == *-dirty ]] || SRC_DESC="$SRC_DESC-dirty"
+	fi
+	return 0
+}
+
+# SOURCE.txt for the zip. $1 = output file, $2 = 1 for a dev package.
+write_source_txt() {
+	local out="$1" devpkg="$2" ver image
+	ver="$(sed -n 's/^#define OPENSHOP_VERSION "\(.*\)"/\1/p' src/core/Version.h)"
+	image="native devkitPro (\$DEVKITPPC)"
+	if [[ -z "${DEVKITPPC:-}" ]]; then
+		local id; id="$("$(container_cmd)" image inspect --format '{{.Id}}' "$DKP_IMAGE" 2>/dev/null || true)"
+		image="$DKP_IMAGE${id:+ (image id $id)}"
+	fi
+	{
+		if (( devpkg )); then
+			echo "*** DEV PACKAGE - NOT A RELEASE ***"
+			echo "This zip was built with ./dev package --dev from a work tree that may hold changes nobody can download."
+			(( SRC_DIRTY )) && echo "The work tree had UNCOMMITTED changes (the version below ends in -dirty): the source of this build is NOT published."
+			(( SRC_PUBLISHED )) || echo "The commit below is not on any remote-tracking branch of 'origin' (push it, or it cannot be downloaded)."
+			echo
+		fi
+		echo "OpenShop $ver - where to get the source"
+		echo
+		echo "OpenShop is free software (GPL-3.0-or-later, see LICENSE). The complete corresponding source code of the boot.dol in this"
+		echo "package is available from:"
+		echo
+		echo "  Project:  $SRC_URL"
+		echo "  Version:  $SRC_DESC"
+		echo "  Commit:   $SRC_COMMIT"
+		echo "  Tag:      ${SRC_TAG:-none (this commit has no tag)}"
+		echo
+		echo "Check out that commit and run ./dev package to rebuild it. The build runs in $image;"
+		echo "the libraries it links, and where their licences are, are listed in THIRD_PARTY_NOTICES.txt."
+	} > "$out"
+}
+
 package() {
+	# --dev: a package from a work tree with changes, marked as such everywhere (dist/OpenShop-dev.zip, SOURCE.txt). A release refuses a dirty tree.
+	local devpkg=0 a
+	for a in "$@"; do
+		case "$a" in
+			--dev) devpkg=1 ;;
+			*) err "package: unknown argument '$a' (the only one is --dev)"; return 1 ;;
+		esac
+	done
+	source_facts || return 1
+	if (( SRC_DIRTY && ! devpkg )); then
+		err "refusing to package a release from a work tree with uncommitted changes ($SRC_DESC): commit them (and tag the release), or run ./dev package --dev for a marked dev package"
+		return 1
+	fi
+	if (( ! SRC_PUBLISHED && ! devpkg )); then
+		err "refusing to package a release: commit $SRC_COMMIT is not on any remote-tracking branch of origin (git branch -r --contains HEAD is empty), so SOURCE.txt would name source nobody can download. Push it and fetch, or run ./dev package --dev"
+		return 1
+	fi
+	local zip="dist/$TARGET.zip"
+	(( devpkg )) && zip="dist/$TARGET-dev.zip"
 	# Always a clean release build: objects and flags from an earlier DEBUGTOOLS / WERROR build must never reach the zip.
 	# DEBUGTOOLS=0 on the command line also beats a DEBUGTOOLS exported in the shell.
-	info "Clean release build for the package"
+	info "Clean release build for the package ($SRC_DESC)"
 	dkp make clean >/dev/null
 	build DEBUGTOOLS=0 WERROR=0 || return 1
 	# The on-screen test bench's banner only exists in DEBUGTOOLS builds; refuse to ship one.
@@ -453,12 +544,14 @@ package() {
 	cp "$TARGET.dol" "$stage/boot.dol"
 	install_meta "$stage/meta.xml"
 	[[ -f hbc/icon.png ]] && cp hbc/icon.png "$stage/"
-	# OpenShop's own licence plus the texts the statically linked libraries and the bundled font require us to pass on.
+	# OpenShop's own licence plus the texts the statically linked libraries and the bundled font require us to pass on, and where the source is.
 	cp LICENSE THIRD_PARTY_NOTICES.txt "$stage/"
 	cp assets/fonts/OFL.txt "$stage/OFL.txt"
-	rm -f "dist/$TARGET.zip"
-	(cd build/package && python3 -m zipfile -c "$ROOT/dist/$TARGET.zip" apps)
-	ok "dist/$TARGET.zip (extract to SD card root)"
+	write_source_txt "$stage/SOURCE.txt" "$devpkg"
+	rm -f "$zip"
+	(cd build/package && python3 -m zipfile -c "$ROOT/$zip" apps)
+	ok "$zip (extract to SD card root)"
+	python3 -m zipfile -l "$zip"
 }
 
 headers() {
@@ -476,7 +569,7 @@ headers() {
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 
 cmd="${1:-}"; shift || true
-START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_CONSOLE=""; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0; OPT_QUITAFTER=""; OPT_CLOSEAFTER=""; OPT_RESETAFTER=""; OPT_POWEROFFAFTER=""; OPT_TRIGGERAT=""; OPT_COMMITDELAYMS=""; OPT_COMMITWAITMS=""
+START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_CONSOLE=""; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0; OPT_QUITAFTER=""; OPT_CLOSEAFTER=""; OPT_RESETAFTER=""; OPT_POWEROFFAFTER=""; OPT_TRIGGERAT=""; OPT_COMMITDELAYMS=""; OPT_COMMITWAITMS=""; OPT_STEPMS=""; OPT_AUDIOBUF=""
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--screen)
@@ -539,6 +632,10 @@ while [[ $# -gt 0 ]]; do
 		--delete)
 			OPT_DELETE="${2:-}"
 			[[ "$OPT_DELETE" =~ ^[A-Za-z0-9._-]{1,64}(:(installed|everything|whole))?$ && "$OPT_DELETE" != .* ]] || { err "--delete: needs <slug> or <slug>:installed|everything|whole, e.g. --delete TinyLoad:everything"; exit 1; }
+			shift 2 ;;
+		--stepms|--audiobuf)
+			[[ "${2:-}" =~ ^[0-9]{1,5}$ ]] || { err "$1: needs a number"; exit 1; }
+			if [[ "$1" == --stepms ]]; then OPT_STEPMS="$2"; else OPT_AUDIOBUF="$2"; fi
 			shift 2 ;;
 		--quitafter|--closeafter|--resetafter|--poweroffafter|--commitdelayms|--commitwaitms)
 			[[ "${2:-}" =~ ^[0-9]{1,7}$ ]] || { err "$1: needs a number of milliseconds"; exit 1; }
@@ -613,10 +710,17 @@ case "$cmd" in
 	pc)       pc_build && { trap 'stop_pc; exit 0' INT TERM; launch_pc; wait "$(cat build-pc/.pid)" || true; rm -f build-pc/.pid; } ;;
 	watch-pc) watch pc_build launch_pc stop_pc ;;
 	clean)    dkp make clean; make -f Makefile.pc clean >/dev/null; make -f Makefile.pc SAN=1 clean >/dev/null; make -f Makefile.pc DEBUGTOOLS=1 clean >/dev/null; rm -rf dist ;;
-	package) package ;;
+	package) package "$@" ;;
 	wiiload)
 		[[ -n "${WIILOAD:-}" ]] || { err "Set WIILOAD=tcp:<wii-ip> first"; exit 1; }
 		build && dkp bash -c "\$DEVKITPRO/tools/bin/wiiload $TARGET.dol" ;;
+	source)  # what `package` would put in SOURCE.txt, without building (tools/source_check.sh tests this)
+		case "${1:-}" in ""|--dev) ;; *) err "source: the only argument is --dev"; exit 1 ;; esac
+		source_facts || exit 1
+		out="$(mktemp)"; write_source_txt "$out" "$([[ "${1:-}" == --dev ]] && echo 1 || echo 0)"; cat "$out"; rm -f "$out"
+		(( SRC_DIRTY )) && [[ "${1:-}" != --dev ]] && { err "a release package would be refused: the work tree has uncommitted changes"; exit 3; }
+		(( ! SRC_PUBLISHED )) && [[ "${1:-}" != --dev ]] && { err "a release package would be refused: this commit is not on any remote-tracking branch"; exit 4; }
+		exit 0 ;;
 	headers) headers ;;
 	shell)   dkp bash ;;
 	*)       usage ;;

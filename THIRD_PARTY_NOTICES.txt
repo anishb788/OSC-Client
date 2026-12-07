@@ -6,7 +6,8 @@ Channel (https://oscwii.org), provided by the Open Shop Channel and the OSC Team
 or endorsed by them.
 
 OpenShop itself is free software under the GNU General Public License, version 3 or (at your option) any later
-version (SPDX: GPL-3.0-or-later). See LICENSE.
+version (SPDX: GPL-3.0-or-later). See LICENSE. The source code of this build, the project's URL and the exact commit
+it was built from, is named in SOURCE.txt (next to this file in the package) and in the "Source" section of the README.
 
 The Wii build (boot.dol) statically links the libraries below. The list comes from the linker map of the build
 (archive members actually pulled in), not from the package list. The texts are the ones shipped with the devkitPro

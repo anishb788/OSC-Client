@@ -1382,6 +1382,224 @@ static void testLeftoverStaging() {
 	CHECK(freshJobId(d.sd, 2, o) == -1);
 }
 
+// M3 Increment 17: the commit's fast paths (the listing's d_type in place of a stat per entry, one listing per device folder in place of a
+// stat per path, the new tree's listing reused by the walk) give EXACTLY what plain per-path stats give. The same big update runs twice on
+// identical devices, once with the default calls and once with injected stat/list (which switch every shortcut off), and the results are
+// compared: the device tree, the manifest text, the number of ops and the kept names. The scenario has a folder spelled in another case on
+// the device, user files in shared folders, old-only files the user has since deleted (the merge must drop them from the manifest), a
+// whole old-only folder, an outside folder that exists with other-case names, and files in it the archive replaces.
+static void bigUpdateSetup(Dev& d) {
+	std::vector<std::pair<std::string, std::string>> v1 = {{"apps/Foo/boot.dol", "old"}, {"apps/Foo/dropme/a.txt", "a"}, {"apps/Foo/readme.txt", "r1"}};
+	for (int s = 0; s < 4; s++)
+		for (int i = 0; i < 30; i++) v1.push_back({"apps/Foo/s" + std::to_string(s) + "/shipped" + std::to_string(i), "v1"});
+	for (int i = 0; i < 25; i++) v1.push_back({"apps/Foo/gone/f" + std::to_string(i), "g"});
+	for (int i = 0; i < 20; i++) v1.push_back({"config/foo/c" + std::to_string(i) + ".ini", "c1"});
+	for (int i = 0; i < 40; i++) v1.push_back({"Extra/Pack/f" + std::to_string(i), "e1"});
+	ZipPlan p1 = stage(d.sd, 1, v1);
+	writeStartJournal(d.sd, "sd", 1, JournalKind::Install, "foo");
+	CHECK(commit(mkInput(d, d.sd, 1, "foo", false, p1, "1.0")).ok);
+	for (int s = 0; s < 4; s++)
+		for (int i = 0; i < 30; i++) put(d.sd + "/apps/Foo/s" + std::to_string(s) + "/u" + std::to_string(i), "mine");
+	put(d.sd + "/apps/Foo/saves/a.sav", "save");
+	std::error_code ec;
+	fs::remove(d.sd + "/apps/Foo/dropme/a.txt", ec);          // the user deleted a file the manifest lists
+	fs::remove(d.sd + "/apps/Foo/s1/shipped7", ec);           // ... and a file the new archive ships again
+	fs::remove(d.sd + "/apps/Foo/gone/f3", ec);               // ... and one inside an old-only folder
+	fs::remove(d.sd + "/Extra/Pack/f5", ec);
+	put(d.sd + "/Extra/Pack/mine.txt", "m");
+	writeStartJournal(d.sd, "sd", 2, JournalKind::Update, "foo");
+}
+struct BigResult {
+	Snap tree;
+	std::string manifest;
+	int ops = 0;
+	size_t kept = 0;
+	bool ok = false;
+};
+static BigResult bigUpdateRun(bool plainCalls) {
+	Dev d;
+	bigUpdateSetup(d);
+	Manifest old;
+	bool have = false;
+	{
+		ManifestLoad ml = loadManifest(d.sd, "foo", "sd");
+		have = ml.status == LoadStatus::Ok;
+		old = ml.manifest;
+	}
+	CHECK(have);
+	std::vector<std::pair<std::string, std::string>> v2 = {{"apps/foo/boot.dol", "new"}, {"apps/foo/readme.txt", "r2"}};
+	for (int s = 0; s < 4; s++)
+		for (int i = 0; i < 34; i++) v2.push_back({"apps/foo/s" + std::to_string(s) + "/shipped" + std::to_string(i), "v2"});
+	for (int i = 0; i < 20; i++) v2.push_back({"config/foo/c" + std::to_string(i) + ".ini", "c2"});
+	v2.push_back({"config/foo/new.ini", "n"});
+	for (int i = 0; i < 40; i++) v2.push_back({"extra/pack/f" + std::to_string(i), "e2"});
+	ZipPlan p2 = stage(d.sd, 2, v2);
+	CommitInput in = mkInput(d, d.sd, 2, "foo", true, p2, "2.0");
+	in.oldManifest = &old;
+	if (plainCalls) {
+		in.fileOps.stat = realStatT;
+		in.fileOps.list = realListT;
+	}
+	const CommitResult r = commit(in);
+	BigResult out;
+	out.ok = r.ok && r.stagingRemoved;
+	out.ops = r.ops;
+	out.kept = r.kept.size();
+	out.tree = snap(d.sd);
+	std::string m;
+	slurp(d.sd + "/apps/OpenShop/installed/foo.json", m);
+	out.manifest = m;
+	out.tree.erase("apps/OpenShop/installed/foo.json");
+	return out;
+}
+static void testFastPathsMatchPlainStat() {
+	const BigResult fast = bigUpdateRun(false), plain = bigUpdateRun(true);
+	CHECK(fast.ok && plain.ok);
+	CHECK(fast.ops > 100 && fast.ops == plain.ops && fast.kept == plain.kept);
+	if (fast.tree != plain.tree) diff(plain.tree, fast.tree);
+	CHECK(fast.tree == plain.tree);
+	CHECK(!fast.manifest.empty() && fast.manifest == plain.manifest);
+	// spot checks on the fast result: the user's deletions are gone from the manifest, the shipped files and the user's are on the card
+	CHECK(fast.manifest.find("dropme/a.txt") == std::string::npos);       // deleted by the user: not recorded any more
+	CHECK(fast.manifest.find("gone/f3\"") == std::string::npos);          // so is the one in the old-only folder
+	CHECK(fast.manifest.find("gone/f4\"") != std::string::npos);          // ... the others stay
+	CHECK(fast.manifest.find("s1/shipped7\"") != std::string::npos);      // shipped again by v2: recorded
+	CHECK(fast.manifest.find("s0/u0") == std::string::npos);              // user files are never recorded
+	CHECK(fast.tree.count("apps/Foo/s0/u0") && fast.tree.count("apps/Foo/s3/shipped33") && fast.tree.count("apps/Foo/saves/a.sav"));
+	CHECK(fast.tree.count("Extra/Pack/mine.txt") && fast.tree.count("Extra/Pack/f39") && !fast.tree.count("extra"));
+	CHECK(fast.tree.at("Extra/Pack/f5") == "e2" && fast.tree.at("config/foo/new.ini") == "n");
+}
+
+// ---- review 2026-12-07 H1/M2: the probe against names FatFs folds more widely than foldKeyUnicode ---------------------------------------
+// A stat that behaves like FAT on the case-sensitive PC host: when the exact name is not there, the entry whose name matches under a WIDE
+// fold (ASCII lower case plus the pairs below, which foldKeyUnicode does not know) is the answer. Injected, it also switches the commit's
+// own shortcuts off; CommitInput::listingProbe switches the probe's listings back on, which is the code under test.
+struct WidePair { const char* up; const char* lo; const char* label; };
+static const WidePair kWidePairs[] = {{"\xE1\xB8\x80", "\xE1\xB8\x81", "U+1E00/U+1E01"}, {"\xE1\xBE\x88", "\xE1\xBE\x80", "U+1F88/U+1F80"},
+                                      {"\xD4\xB1", "\xD5\xA1", "U+0531/U+0561"},             {"\xEF\xBC\xA1", "\xEF\xBD\x81", "U+FF21/U+FF41"},
+                                      {"\xE2\x85\xA0", "\xE2\x85\xB0", "U+2160/U+2170"}};
+static std::string wideFold(std::string s) {
+	for (const WidePair& w : kWidePairs) {
+		const std::string up = w.up;
+		for (size_t at; (at = s.find(up)) != std::string::npos;) s.replace(at, up.size(), w.lo);
+	}
+	for (char& c : s) if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+	return s;
+}
+static int g_wideStatCalls = 0;
+static int wideStat(const char* p, FileStat* o) {
+	g_wideStatCalls++;
+	if (realStatT(p, o) != 0 || o->exists) return realStatT(p, o);
+	const std::string path = p;
+	const size_t sl = path.rfind('/');
+	if (sl == std::string::npos) return 0;
+	std::vector<std::string> names;
+	if (!realListT(path.substr(0, sl), names)) return 0;
+	for (const std::string& n : names)
+		if (wideFold(n) == wideFold(path.substr(sl + 1))) return realStatT((path.substr(0, sl + 1) + n).c_str(), o);
+	return 0;
+}
+static int g_parkFiles = 0;
+static bool g_preexisting = false, g_sawManifest = false;
+static std::string g_pdRoot, g_pdStage;
+static void captureAtJournal(const char* phase) {
+	if (std::strcmp(phase, "journal") != 0) return;
+	const JournalLoad jl = loadJournal(g_pdRoot, "sd");
+	for (const JournalOp& op : jl.journal.ops)
+		if (op.type == OpType::ParkFile) g_parkFiles++;
+	std::string text;
+	slurp(g_pdRoot + "/" + g_pdStage, text);
+	const ManifestParse mp = parseManifest(text);
+	g_sawManifest = mp.ok;
+	for (const ManifestFile& f : mp.manifest.files)
+		if (f.preexisting) g_preexisting = true;
+}
+// One install whose archive ships Extra/<archiveName>.cfg while the device has Extra/<deviceName>.cfg. The commit's ops fail afterwards
+// on this host (std::rename knows only the exact spelling) and roll back; what matters is the plan, captured when the journal is written.
+static void widePlan(const std::string& deviceName, const std::string& archiveName, bool& parked, bool& preexisting, bool listing = true) {
+	Dev d;
+	put(d.sd + "/Extra/" + deviceName + ".cfg", "mine");
+	writeStartJournal(d.sd, "sd", 5, JournalKind::Install, "bar");
+	ZipPlan p = stage(d.sd, 5, {{"apps/Bar2/boot.dol", "b"}, {"Extra/" + archiveName + ".cfg", "new"}});
+	CommitInput in = mkInput(d, d.sd, 5, "bar", false, p, "1.0");
+	in.fileOps.stat = wideStat;
+	in.fileOps.list = realListT;
+	in.listingProbe = listing;
+	in.onPhase = captureAtJournal;
+	g_parkFiles = 0;
+	g_preexisting = g_sawManifest = false;
+	g_pdRoot = d.sd;
+	g_pdStage = stagedManifestPath(stagingRelPath(5));
+	(void)commit(in);
+	parked = g_parkFiles == 1;
+	preexisting = g_preexisting && g_sawManifest;
+}
+static void testProbeWideFolding() {
+	for (const WidePair& w : kWidePairs) {
+		for (int dir = 0; dir < 2; dir++) {
+			const std::string dev = std::string("a") + (dir ? w.up : w.lo), arc = std::string("a") + (dir ? w.lo : w.up);
+			bool parked = false, pre = false;
+			widePlan(dev, arc, parked, pre);
+			if (!parked || !pre) std::printf("    wide pair %s dir %d: parked=%d preexisting=%d\n", w.label, dir, parked, pre);
+			CHECK(parked && pre); // the user's file is parked and recorded as preexisting, never overwritten as "new"
+		}
+	}
+	// the very case of the review: the device has Extra/<U+1E01>.cfg, the archive ships Extra/<U+1E00>.cfg
+	bool parked = false, pre = false;
+	widePlan("\xE1\xB8\x81", "\xE1\xB8\x80", parked, pre);
+	CHECK(parked && pre);
+	// control: a different name is absent, one stat per probe is not needed (no park, not preexisting)
+	widePlan("\xE1\xB8\x81", "\xE1\xB8\x82", parked, pre);
+	CHECK(!parked && !pre);
+	// control: ASCII case difference of an ASCII name still answers from the listing (the same entry)
+	widePlan("Conf", "conf", parked, pre);
+	CHECK(parked && pre);
+	// the same scenario with every shortcut off (plain stats) gives the same answers
+	widePlan("\xE1\xB8\x81", "\xE1\xB8\x80", parked, pre, false);
+	CHECK(parked && pre);
+}
+
+// M2: adversarial names and entries on the fast paths. Trailing dots and spaces and 8.3 aliases ("PROGRA~1") are not handled by the
+// probe or the listings: they rely on validateEntryName refusing such archive names (Rules tests), so none can reach commit().
+static void testFastPathAdversarial() {
+	// A staged symlink inside an updated app folder (the carry-over's listing and the walk's reuse of it must still see it): unsafe.
+	{
+		Dev d;
+		put(d.sd + "/apps/foo/boot.dol", "old");
+		put(d.sd + "/apps/foo/data/a.sav", "mine");
+		writeStartJournal(d.sd, "sd", 3, JournalKind::Update, "foo");
+		ZipPlan p = stage(d.sd, 3, {{"apps/foo/boot.dol", "new"}, {"apps/foo/data/b.txt", "b"}});
+		CHECK(symlink("/etc", (stagingAbs(d.sd, 3) + "/root/apps/foo/data/link").c_str()) == 0);
+		const CommitResult r = commit(mkInput(d, d.sd, 3, "foo", true, p, "2"));
+		CHECK(!r.ok && r.error == CommitError::Unsafe);
+		CHECK(get(d.sd + "/apps/foo/boot.dol") == "old" && get(d.sd + "/apps/foo/data/a.sav") == "mine");
+	}
+	// ... and one in an outside folder, and with injected calls (entries of kind Unknown, answered by stat)
+	for (int injected = 0; injected < 2; injected++) {
+		Dev d;
+		writeStartJournal(d.sd, "sd", 3, JournalKind::Install, "foo");
+		ZipPlan p = stage(d.sd, 3, {{"apps/foo/boot.dol", "new"}, {"config/foo/x.ini", "x"}});
+		CHECK(symlink("/etc", (stagingAbs(d.sd, 3) + "/root/config/foo/link").c_str()) == 0);
+		CommitInput in = mkInput(d, d.sd, 3, "foo", false, p, "1");
+		if (injected) { in.fileOps.stat = realStatT; in.fileOps.list = realListT; }
+		const CommitResult r = commit(in);
+		CHECK(!r.ok && r.error == CommitError::Unsafe);
+		CHECK(!there(d.sd + "/apps/foo"));
+	}
+	// Non-ASCII names that FAT folds, in a normal update with listing-based probing on injected (Unknown-kind) listings: the same plan as
+	// plain stats (the folding stat is the reference).
+	for (const WidePair& w : kWidePairs) {
+		bool a = false, b = false, c = false, d2 = false;
+		widePlan(std::string("n") + w.lo + "x", std::string("n") + w.up + "x", a, b, true);
+		widePlan(std::string("n") + w.lo + "x", std::string("n") + w.up + "x", c, d2, false);
+		CHECK(a == c && b == d2 && a && b);
+	}
+	// A non-ASCII name that is simply different is absent (no extra park), and a non-ASCII staged name with an ASCII device name too.
+	bool parked = false, pre = false;
+	widePlan("plain", std::string("p") + kWidePairs[0].up, parked, pre);
+	CHECK(!parked && !pre);
+}
+
 // A plan near the op cap: no O(ops^2) work in the plan, the commit or the roll back. Prints the timings.
 static void testNearCap() {
 	using Clock = std::chrono::steady_clock;
@@ -1503,6 +1721,9 @@ int main(int argc, char** argv) {
 	testReadErrorsAreNotAbsence();
 	testLeftoverStaging();
 	testNearCap();
+	testFastPathsMatchPlainStat();
+	testProbeWideFolding();
+	testFastPathAdversarial();
 	std::printf("power cuts\n");
 	for (const Scenario& sc : kScenarios) {
 		testCrashEverywhere(sc, false);

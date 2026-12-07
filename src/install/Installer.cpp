@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -852,7 +853,16 @@ JobSpec makeInstallSpec(const AppEntry& app, const std::string& root, const std:
 PreflightResult queueTimeCheck(const JobSpec& spec, Device device, uint32_t nowMs, const PreflightEnv& env) {
 	PreflightEnv e = env;
 	e.net = net::netState(nowMs); // Unknown passes; only a known-down network refuses here
-	return preflight(spec, device, e);
+	// Main thread, once per click: it asks the card for its free space (statvfs). Increment 17 keeps that call at queue time (the job's own
+	// check at its start stays the authoritative one). Measured: 0 ms in Dolphin (2026-12-07). On hardware it is UNMEASURED: the reasoning is
+	// that FatFs's f_getfree reads the FSInfo free-cluster count when that is valid and scans the FAT only when it is not, but that has not
+	// been timed on a real SD card or USB drive. The time is logged ("queue-time check took N ms") so a slow card shows up in the hardware
+	// log; the plan's fallback is the cached start-up value.
+	const auto t0 = std::chrono::steady_clock::now();
+	PreflightResult r = preflight(spec, device, e);
+	const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+	LOG("queue-time check for %s took %lld ms (%s)", spec.slug.c_str(), ms, r.ok() ? "ok" : "refused");
+	return r;
 }
 
 Installer::Installer(Config cfg) : cfg_(std::make_shared<const Config>(std::move(cfg))) {}

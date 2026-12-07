@@ -82,9 +82,11 @@ Mix_Chunk* makeChunk(const std::vector<Sint16>& pcm) {
 }
 } // namespace
 
-void init(const std::string& dataDir) {
+void init(const std::string& dataDir, int bufferFrames) {
 	Mix_Init(MIX_INIT_MP3 | MIX_INIT_OGG);
-	if (Mix_OpenAudio(48000, MIX_DEFAULT_FORMAT, 2, 1024) != 0) {
+	const int chunk = bufferFrames > 0 ? bufferFrames : 1024;
+	LOG("Audio: mixer buffer %d sample frames (%d ms at 48 kHz)", chunk, chunk * 1000 / 48000);
+	if (Mix_OpenAudio(48000, MIX_DEFAULT_FORMAT, 2, chunk) != 0) {
 		LOG("Mix_OpenAudio: %s", Mix_GetError());
 		return;
 	}

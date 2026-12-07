@@ -16,7 +16,7 @@ namespace net {
 
 namespace {
 
-// Room for the 8 KB receive buffer, the parser and, later, jansson and a TLS stack. SDL_CreateThread's default is
+// Room for the 8 KB receive buffer, the parser and jansson. SDL_CreateThread's default is
 // whatever the platform picks (a small LWP stack on the Wii is the worry), so ask for a known size.
 constexpr size_t kStackBytes = 256 * 1024;
 

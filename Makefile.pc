@@ -197,11 +197,16 @@ devhooks-check: $(STAMP)
 	$(CXX) $(SANFLAGS) -pthread -o $(DHDIR)/devhooks_test $(DHDIR)/test.o $(DHDIR)/on.o $(DHDIR)/catalog.o $(DHDIR)/namerules.o $(DHDIR)/rules.o
 	$(DHDIR)/devhooks_test
 
-test: $(TESTBINS) devhooks-check
+# AC 25 (M3 Increment 17): no "secure" / "verified" / "safe" / "https" / "tamper" / "encrypt" in a user-visible string literal (the built messages are
+# checked by install_test and toasts_test as well). Needs python3.
+wording-check:
+	python3 -I tools/wording_check.py
+
+test: $(TESTBINS) devhooks-check wording-check
 	@set -e; for t in $(RUNTESTS); do echo "== $$t"; $$t; done
 
 clean:
 	rm -rf $(BUILD)
 
 -include $(OBJS:.o=.d) $(TESTOBJS:.o=.d)
-.PHONY: clean test devhooks-check
+.PHONY: clean test devhooks-check wording-check

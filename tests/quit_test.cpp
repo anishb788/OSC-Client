@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // M3 Increment 16: the pending-quit state machine (core/QuitFlow.h, pure) and the dev exit options (core/DevOptions).
+#include <cstdlib>
 #include <string>
 
 #include "Check.h"
@@ -186,6 +187,17 @@ static void testDevOptions() {
 		CHECK(p.powerOffAfterMs == 3600000); // capped at an hour
 	}
 	for (const char* at : {"job", "download", "extract", "commit", "question", "delete"}) CHECK(parse(std::string("triggerat=") + at + "\n").triggerAt == at);
+	{
+		// M3 Increment 17: stepms (clamped) and audiobuf (a power of two from 256 to 8192, else the default)
+		const DevOptions o = parse("stepms=8\naudiobuf=2048\n");
+		CHECK(o.stepMs == 8 && o.audioBuf == 2048);
+		CHECK(o.active().find("stepms=8") != std::string::npos && o.active().find("audiobuf=2048") != std::string::npos && o.describe().find("audiobuf=2048") != std::string::npos);
+		CHECK(parse("stepms=99999\n").stepMs == 1000);
+		for (const char* bad : {"100", "3000", "128", "16384", "x", "-1", "0"}) CHECK(parse(std::string("audiobuf=") + bad + "\n").audioBuf == 0);
+		for (const char* good : {"256", "512", "1024", "4096", "8192"}) CHECK(parse(std::string("audiobuf=") + good + "\n").audioBuf == std::atoi(good));
+		const DevOptions d;
+		CHECK(d.stepMs == 0 && d.audioBuf == 0);
+	}
 }
 
 // M2: how the app leaves, by exit kind and whether the install worker was given up on.

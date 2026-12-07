@@ -9,7 +9,7 @@
 //      (mock, offline, refresh) are on unless the value is "0", "false", "no" or "off"; fail, topbar, mockdelay
 //      and ratelimit take the values described next to their fields.
 //   2. <dataDir>/devstart (Wii, written by `./dev`; env vars don't reach Dolphin): one key=value
-//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, mockdrop, mockbump, ratelimit, cachettl, api, icons, autorefresh, autorefreshany, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, console, devjobs, devjobms, devjobfail, devjobask, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort, quitafter, closeafter, resetafter, poweroffafter, triggerat, commitdelayms, commitwaitms. A line without '=' is a bare screen name
+//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, mockdrop, mockbump, ratelimit, cachettl, api, icons, autorefresh, autorefreshany, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, console, devjobs, devjobms, devjobfail, devjobask, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort, quitafter, closeafter, resetafter, poweroffafter, triggerat, commitdelayms, commitwaitms, stepms, audiobuf. A line without '=' is a bare screen name
 //      (the old one-line format).
 struct DevOptions {
 	std::string screen; // "" = normal start; "detail:<slug>" opens that app's Detail screen (plain "detail" opens the featured app)
@@ -200,6 +200,14 @@ struct DevOptions {
 	// commitwaitms=<ms> (env OPENSHOP_COMMIT_WAIT_MS; DEBUGTOOLS builds only): how long an exit waits for a job that is committing before it gives up on the install
 	// worker (the default is 30 s). A small value (with devjobcommit / commitdelayms) makes the "worker detached" exit path testable. 0 = the default.
 	int commitWaitMs = 0;
+	// stepms=<ms> (env OPENSHOP_STEP_MS; every build, M3 Increment 17): how long the install worker extracts before it yields to the main thread and reports
+	// progress (Installer::Config::stepBudgetMs; 0 = the built-in default). A shorter budget keeps the frame time and the music steadier during a big extraction,
+	// at a small cost in speed. Clamped to 1..1000.
+	int stepMs = 0;
+	// audiobuf=<samples> (env OPENSHOP_AUDIO_BUF; every build, Increment 17): SDL_mixer's buffer size in sample frames (default 1024 = 21 ms at 48 kHz). A bigger
+	// buffer (2048, 4096) survives a longer stall of the audio thread, e.g. while the install worker extracts, at the price of later sound effects. 0 = the default.
+	// Only 256, 512, 1024, 2048, 4096 and 8192 are taken.
+	int audioBuf = 0;
 
 	static DevOptions load(const std::string& dataDir);
 	// Parses the devstart file text into `o`. Exposed separately so it can be tested without files.

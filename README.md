@@ -4,14 +4,15 @@ A modern homebrew browser for the Wii, inspired by the Wii Shop Channel's look a
 It's an **Open Shop Channel client**: the app catalog comes from the
 [Open Shop Channel](https://oscwii.org) repository.
 
-Status: **Milestone 2 (live catalog)**. OpenShop loads the real catalog from the Open Shop Channel,
-shows real app icons, caches both on the SD card and keeps working offline from that cache.
-Downloading and installing apps isn't implemented yet (Milestone 3).
+Status: **Milestone 3 (installing apps)**. OpenShop loads the real catalog from the Open Shop Channel, shows real app
+icons, caches both on the SD card and keeps working offline from that cache. It can now **download, install, update and
+delete apps** on the SD card or a USB drive, with a download queue, an installed-apps list and a record of everything it
+installs. The M3 checks that need a real console (USB on a Wii, vWii, Wii mini, the power button) are still to be done;
+see the hardware list in `.claude/epics/m3-app-installation/epic.md`.
 
-The catalog is fetched over **plain HTTP** (`http://hbb1.oscwii.org/api/v4`). The Wii build has no TLS
-yet (planned for Milestone 4), so the catalog and icons travel unencrypted and unauthenticated. Don't
-use OpenShop on a network you don't trust to carry that. Every request identifies itself with the
-User-Agent `OpenShop/0.2.0 (Nintendo Wii; Open Shop Channel client)` (`Linux;` on PC).
+The catalog, icons and app archives come from `http://hbb1.oscwii.org` over **plain HTTP**. Every request identifies itself with the
+User-Agent `OpenShop/0.2.0 (Nintendo Wii; Open Shop Channel client)` (`Linux;` on PC). Each archive is checked against the size and
+MD5 the catalog gives; the MD5 detects a damaged or truncated download, it does not protect against someone altering it on the way.
 
 ## Features so far
 
@@ -33,6 +34,29 @@ User-Agent `OpenShop/0.2.0 (Nintendo Wii; Open Shop Channel client)` (`Linux;` o
 - **Custom background music**: put `bgm.mp3` (or `bgm.ogg`) in the app folder
   (`sd:/apps/OpenShop/bgm.mp3`). Toggle it with the 1 button (F2 on PC).
 - 4:3 and 16:9 layouts, following the console's widescreen setting.
+- **Download and install** (M3): the **Download** button on an app's page queues it. The archive is downloaded, its size and
+  MD5 are checked, it is unpacked into a staging folder and then moved into `apps/<folder>` on the chosen device, with a record
+  of every file and folder OpenShop created (`apps/OpenShop/installed/<slug>.json`). An interrupted install (power cut, reset)
+  is finished or undone at the next start. Installing over an app you copied by hand is an update: the files the archive
+  ships are replaced and everything else in the folder (saves, settings) is kept.
+- **Update** and **Update all**: an installed app with a newer version shows **Update to v...**; My apps lists them all
+  and **Update all (N)** queues them in one go.
+- **Delete** on an app's page: asks what to remove. *Only what OpenShop installed* removes the files and folders it recorded
+  and keeps everything you added; *Everything in the app's folder* (offered only when the folder is clearly this app's and no
+  other app uses it) removes the whole folder. Files another installed app also uses are never removed.
+- **Questions before anything unusual**: apps that write to the Wii's internal memory (WRITES_TO_NAND) or are marked deprecated,
+  an archive that adds a top-level folder the shop did not list ("Add a new folder?"), a folder that belongs to a different app
+  ("Replace the existing folder?"), and apps not made for your console ("Not made for this console" with a "Download anyway"
+  button) each ask first, with Cancel as the default.
+- **Downloads screen** (the Downloads capsule in the top bar, with a progress strip, a count badge and a failure badge): NOW,
+  UP NEXT and FINISHED. Cancel a running download, Remove one that is waiting, Retry a failed one, Clear finished. Open a
+  failed row for the full reason.
+- **My apps** (Home tile, with an "N updates" badge): the *Updates* and *All installed* toggles, UP TO DATE rows, and a
+  *Not in the Open Shop Channel catalog* section for folders OpenShop does not know (they can be deleted too).
+- **Toasts**: a small pill above the bottom bar says when an install, update or delete finished or failed. It never takes
+  input and waits behind dialogs.
+- **Leaving during downloads**: HOME (or closing the window) asks "Downloads are in progress. Stop them and exit?"; a commit
+  that is already moving files is allowed to finish first. The console's Reset and Power buttons do the same without a question.
 
 ## Controls
 
@@ -45,14 +69,36 @@ User-Agent `OpenShop/0.2.0 (Nintendo Wii; Open Shop Channel client)` (`Linux;` o
 | HOME | F1 | Exit menu |
 | 1 | F2 | Toggle music |
 
+### Where apps are installed ("Show apps on")
+
+One saved setting, **Show apps on**: *SD card* (the default) or *USB drive*. Installing, updating, deleting and the My apps list
+all work on that one device; there is no per-download choice. The choice is kept in `appsdevice.ini` next to the app (a row in
+Settings arrives with M4; until then the file, or `--appsdevice` in the dev options, is the way to change it). The rules at
+start-up:
+
+| Saved | SD card | USB drive | Used this session |
+|---|---|---|---|
+| SD | present | any | SD card |
+| USB | any | present | USB drive |
+| USB | present | missing | **SD card** (the saved choice stays USB; a toast says "No USB drive found, showing apps on the SD card") |
+| any | missing | present | **USB drive** (a Wii mini has no SD slot) |
+| any | missing | missing | none: installs say "No SD card or USB drive found" |
+
+The device is fixed for the session; it cannot be switched while a download is queued or running ("Finish or cancel downloads
+first"). Each device keeps its own records in `<device>:/apps/OpenShop/installed/`, so a record never claims files on the other one.
+On the Wii the app starts from whichever device the Homebrew Channel loaded it from, but "Show apps on" decides where apps go.
+
 ## Development
 
 ```
 ./dev watch              # Wii build in Dolphin, rebuilt and relaunched on every save
 ./dev watch-pc           # native Linux build, the fastest way to iterate on UI
-./dev run --screen detail   # start on a screen: home, search, list, detail, downloads, myapps, dialog
+./dev run --screen detail   # start on a screen: home, search, list, detail, detail:<slug>, downloads, myapps, dialog
 ./dev pc --mock --offline --refresh   # dev options (see the header of ./dev)
-./dev package            # dist/OpenShop.zip for the Homebrew Channel
+./dev run --install TinyLoad --perf   # queue a real install of one app, with frame-time and heap logging
+./dev package            # dist/OpenShop.zip for the Homebrew Channel (refuses a work tree with uncommitted changes)
+./dev package --dev      # the same for a dirty tree: dist/OpenShop-dev.zip, marked "DEV PACKAGE - NOT A RELEASE" in SOURCE.txt
+./dev source [--dev]     # print the SOURCE.txt that package would write
 ./dev build              # Wii build only (add WERROR=1 to fail on warnings, DEBUGTOOLS=1 for the hardware test build)
 ./dev wiiload            # send the .dol to a real Wii running HBC (WIILOAD=tcp:<wii-ip>)
 ./dev clean | headers | shell
@@ -77,7 +123,16 @@ reference):
 | `--api <url>` | catalog API base instead of `http://hbb1.oscwii.org/api/v4` |
 | `--icons <url>` | fetch icons from `<url>/<slug>/icon.png` (a local test server) |
 | `--autorefresh <ms>` | press Refresh by itself that long after Home appears |
-| `--perf` | log draw / present / frame times and the texture count |
+| `--perf` | log draw / present / frame times and the texture count every 120 frames; and, for every stretch with a download or other job in line, one summary line: worst frame (unclamped), frames over 50 and 100 ms, heap in use at start / peak / end, highest Text and icon texture counts (`perf: job window closed ...`) |
+| `--install <slug>` | queue a real Install (or Update, if the app is already there) for that app once the catalog is in; small test apps: `TinyLoad`, `Eject_DVD`, `SensorMii` |
+| `--appsdevice sd\|usb`, `--appsdeviceswap` | force "Show apps on" for this session (never saved), or switch to the other device once after the first scan |
+| `--devjobs <n>`, `--devjobms <ms>`, `--devjobfail`, `--devjobslug <slug>` | queue n fake jobs that only wait (no network or disk), to see the queue, the Downloads screen and the toasts |
+| `--devtoast <list>` | show toasts with no job behind them (`installed,updated,deleted,failed,notice,...`) |
+| `--console wii\|vwii\|wii_mini` | pretend to be that console (DEBUGTOOLS build): the "Not made for this console" warnings |
+| `--delete <slug>[:installed\|everything\|whole]`, `--updateall`, `--deletestepms`, `--deleteabort` | DEBUGTOOLS: queue what the Delete dialogs or "Update all" would, without clicking; pause after each removal step, or exit at once after step n like a power cut |
+| `--quitafter`, `--closeafter`, `--resetafter`, `--poweroffafter`, `--triggerat` | DEBUGTOOLS: press HOME / close / Reset / Power by itself, optionally when a job reaches a stage |
+| `--stepms <ms>`, `--audiobuf <frames>` | how long the install worker extracts per slice (default 12) and SDL_mixer's buffer (default 1024): knobs for frame time and music while a big app is extracted |
+| `--heapprobe`, `--stackprobe`, `--commitprobe cap\|flush`, `--claimprobe` | one-off Wii measurements (heap layout, worker stack, a worst-case update commit, staging claims) |
 | `--nettest <script>`, `--nettestbg <url>`, `--nettestquit` | dev-only network self-test (syntax in `src/net/NetSelfTest.h`) |
 
 On PC they reach the app as `OPENSHOP_*` environment variables (`OPENSHOP_MOCK`, `OPENSHOP_API`, ...). On
@@ -92,7 +147,7 @@ the same file, so **delete `devstart`** from the SD card when you're done testin
   `SAN=1` for AddressSanitizer and UBSan. The network tests talk to a loopback server inside the test
   binaries, so no internet access is needed.
 - **Test server:** `tools/http_test_server.py` (stdlib Python) serves the endpoints the network layer is
-  checked against: fixed and chunked bodies, redirects (including to https), a stalled response, junk JSON,
+  checked against: fixed and chunked bodies, redirects, a stalled response, junk JSON,
   a slow download, and `/headers`, which echoes the request head so the User-Agent can be checked. Point the app at it
   with `./dev pc --api http://127.0.0.1:<port>/api/v4` (catalog requests then reach its `/headers`-style logging); it logs every request head to stderr.
 - **Debug build for real hardware:** `./dev build DEBUGTOOLS=1` (switching between debug and normal rebuilds by itself; `./dev package` always makes a clean release build) builds an
@@ -105,6 +160,23 @@ the same file, so **delete `devstart`** from the SD card when you're done testin
   below), so the cache written during a session is there after `./dev` stops it. Real-Wii results
   (load time, Wi-Fi behaviour) can't be reproduced in Dolphin.
 
+- **USB testing:** Dolphin has **no USB mass storage**, so the USB path of "Show apps on" can only be tried on the PC build
+  (a `./usbdrive` folder next to `./sdcard` is the USB drive: `./dev pc --appsdevice usb`, `--appsdeviceswap`) and on a real
+  console. Everything about it that does not touch the hardware (device choice and fallback, per-device records, recovery of a
+  journal on the other device) is covered by the host tests with two temp roots. Real-console checks still open: USB on a Wii
+  (HBC listing, mount, free space on a large drive), vWii, Wii mini, the Power button.
+- **Dolphin SD size:** Dolphin's virtual SD card is a raw FAT image (`.dolphin/dolphin-sd.raw`). A big app needs room for the
+  archive and its extracted files side by side while it installs (about 300 MB for `mame4wii`, whose archive is ~79 MB and which
+  declares ~205 MB), so `./dev run --install mame4wii` warns when the image is under 400 MB. Delete the file so Dolphin makes
+  a new one, or enlarge the card in Dolphin's Wii settings.
+- **Measuring a large install:** `./dev run --install mame4wii --perf` logs, when the job ends, one `perf: job window closed ...`
+  line (worst frame, frames over 50 / 100 ms, heap in use at start / peak / end, Text and icon texture counts) and the usual
+  120-frame `perf:` lines. `--stepms` and `--audiobuf` change the extraction slice and the music buffer to try against stutter.
+- **Source checks:** `tools/licence_check.py` (every library in the Wii link map is named in a section title or summary row of the notices and nothing outside the image was
+  linked), `tools/spdx_check.sh` (every file added since M2 has its SPDX header), `tools/wording_check.py` (no "secure" /
+  "verified" / "safe" wording in the string literals of `src/install`, `src/ui`, `src/screens`, `App.cpp` and `net/Sinks.cpp`, headers included;
+  a short allowlist in the script names the few non-UI strings; also run by `make -f Makefile.pc test`), `tools/source_check.sh` (the
+  SOURCE.txt rules), `tools/refresh_survival_check.sh` (a catalog Refresh never harms running jobs; ASan).
 - **Toolchain:** the official `devkitpro/devkitppc` container via podman. A native devkitPro
   install is used instead when `$DEVKITPPC` is set.
 - **PC build:** needs `sudo apt install libsdl2-dev libsdl2-ttf-dev libsdl2-mixer-dev libsdl2-image-dev libjansson-dev libzip-dev zlib1g-dev`
@@ -137,7 +209,8 @@ Everything lives in `sd:/apps/OpenShop/` (`sdcard/apps/OpenShop/` in Dolphin and
 
 ```
 boot.dol, meta.xml             the Homebrew Channel package (./dev package); an icon.png is optional and not yet provided
-LICENSE, THIRD_PARTY_NOTICES.txt, OFL.txt   OpenShop's licence, and the notices for the linked libraries and the font
+LICENSE, THIRD_PARTY_NOTICES.txt, OFL.txt, SOURCE.txt   OpenShop's licence, the notices for the linked libraries and the font, and where the source is
+appsdevice.ini                 the saved "Show apps on" choice (sd or usb)
 bgm.mp3 or bgm.ogg             optional background music (you provide it)
 cache/
   cache.json                   manifest: format, base URL, fetch time (the commit point of a cache write)
@@ -147,8 +220,17 @@ devstart                       dev options for the Wii build (dev only, delete a
 debuglog.txt, nettest.txt      only written by the DEBUGTOOLS / --nettest builds
 ```
 
-A normal launch writes only inside `cache/`. A corrupt or truncated cache is detected, ignored and replaced.
-Deleting `cache/` is always safe.
+Installing adds, on the device apps go to (`<device>:/apps/OpenShop/` on the SD card or the USB drive; the app itself may run from the other one):
+
+```
+installed/<slug>.json          what OpenShop installed for that app (files, folders it created) and how to take it out again
+installed/.journal             only while an install or update is moving files: the plan that start-up recovery finishes or undoes
+staging/<job>/                 a download and its unpacked files while a job runs; leftovers are removed at the next start
+```
+
+The apps themselves go to `<device>:/apps/<folder>` (and, for the few apps whose archive says so, other top-level folders).
+A normal launch without installs writes only inside `cache/`. A corrupt or truncated cache is detected, ignored and replaced.
+Deleting `cache/` is always safe. **Don't delete `installed/` by hand**: without it OpenShop no longer knows which files it put on the card.
 
 ### Layout
 
@@ -158,8 +240,11 @@ src/
   core/            shared types, input, logging, dev options (DevOptions), SD file helpers (FileUtil)
   platform/        Wii (WPAD/IR, SD paths) vs. PC (SDL mouse/keyboard)
   gfx/             renderer helpers (AA rounded rects, SDF icons, cursor), text cache, theme
-  ui/              immediate-mode UI: focus, pointer + D-pad spatial navigation, widgets
-  screens/         Loading, Home, List, Detail, Search
+  ui/              immediate-mode UI: focus, pointer + D-pad spatial navigation, widgets, toasts
+  screens/         Loading, Home, List, Detail, Search, Downloads, My apps
+  install/         the installer: pre-flight, download with size and MD5 check, validated unpacking (libzip), commit with journal and
+                   recovery, records, the job queue and its worker thread, delete, the installed-apps scan, user-facing texts
+  third_party/     vendored sources with their licences (md5)
   catalog/         app model, search/sort, OSC API parsing, SD cache, loaders, mock data (tools/gen_mock_catalog.py)
   net/             HTTP client (Wii and POSIX sockets), the one cooperative network worker, test hooks
   audio/           SDL_mixer: synthesized UI sounds, user background music
@@ -170,8 +255,18 @@ assets/fonts/      M PLUS Rounded 1c, Latin subset (SIL OFL 1.1, see OFL.txt)
 
 1. **Foundation (done):** the UI, navigation, input and the mock catalog.
 2. **Live catalog (done):** `hbb1.oscwii.org/api/v4`, real icons, offline cache, Refresh.
-3. **Installing:** download queue, MD5 check, extract to SD or USB, detect installed apps and updates, uninstall.
+3. **Installing (done, real-console checks open):** download queue, size and MD5 check, extract to SD or USB, detect installed apps
+   and updates, update, delete.
 4. **Polish:** settings, GameCube controller support.
+
+## Source
+
+OpenShop is free software (GPL-3.0-or-later). Its source lives at <https://github.com/anishb788/OSC-Client> (the `origin` remote of
+this checkout). Every release zip made by `./dev package` has a `SOURCE.txt` in the app folder with that URL and the exact commit (and tag) the
+`boot.dol` was built from, so the code you run can be found, read and rebuilt (`./dev package` in a checkout of that commit). `./dev
+package` refuses to make a release from a work tree with uncommitted changes, from a commit that is on no remote-tracking branch (push it
+first), or when `origin` is not an http(s) URL; `./dev package --dev` makes a clearly marked `OpenShop-dev.zip` instead. Vendored sources keep their licence texts (`src/third_party/md5/`), and `THIRD_PARTY_NOTICES.txt` lists
+every library the Wii build links and where its licence comes from.
 
 ## Credits
 

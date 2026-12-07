@@ -79,6 +79,18 @@ bool makeDirs(const std::string& dir, const FileOps& ops = {});
 // The names (not paths) of the entries in `dir`, without "." and "..". False if the directory cannot be opened.
 bool listDir(const std::string& dir, std::vector<std::string>& names, const FileOps& ops = {});
 
+// What a directory listing itself says about an entry (readdir's d_type). Unknown means "ask lstat": a symlink, a special file,
+// a file system that does not fill d_type, and EVERY entry when the caller injected `ops.list` or `ops.stat` (so a test that cuts
+// or fails a call still sees its call). On the Wii newlib's readdir fills d_type from the stat libfat hands back while it lists
+// (checked in the devkitppc image: readdir_r stores st_mode >> 12), so a walk needs no per-entry stat there (M3 Increment 17).
+enum class EntryKind : unsigned char { Unknown, File, Dir };
+struct DirItem {
+	std::string name;
+	EntryKind kind = EntryKind::Unknown;
+};
+// Like listDir, with the kind of each entry. File = a regular file, Dir = a real directory (never a link).
+bool listDirTyped(const std::string& dir, std::vector<DirItem>& items, const FileOps& ops = {});
+
 // Visits the entry names of `dir` one at a time (no "." / ".."), stopping when `visit` returns false: a listing that never holds the whole directory in
 // memory and can stop early. False if the directory cannot be opened.
 bool forEachEntry(const std::string& dir, const std::function<bool(const std::string&)>& visit, const FileOps& ops = {});

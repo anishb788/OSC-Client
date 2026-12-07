@@ -5,8 +5,10 @@ namespace audio {
 enum class Sfx { Hover, Select, Back, Page, Error, Home, Count };
 
 // Opens the mixer, synthesizes UI sounds and starts background music if the
-// user supplied bgm.mp3 (or bgm.ogg) in dataDir.
-void init(const std::string& dataDir);
+// user supplied bgm.mp3 (or bgm.ogg) in dataDir. `bufferFrames` is SDL_mixer's buffer in sample frames (0 = the default, 1024 = 21 ms
+// at 48 kHz): a larger one rides out a longer stall of the audio thread (M3 Increment 17: while a big archive is extracted), and
+// delays sound effects by the same amount.
+void init(const std::string& dataDir, int bufferFrames = 0);
 void shutdown();
 void play(Sfx s);
 

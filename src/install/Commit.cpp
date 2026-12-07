@@ -43,16 +43,45 @@ bool moveEntry(const FileOps& ops, const std::string& from, const std::string& t
 	return rc == 0;
 }
 
-bool listEntries(const FileOps& ops, const std::string& absDir, std::vector<DirEntry>& out) {
+// One directory level with the kind of every entry, sorted by name. The kind comes from the listing itself when it carries one
+// (FileUtil's listDirTyped: the Wii's readdir does), and from an lstat per entry otherwise. False when the directory cannot be read
+// or an entry cannot be stat'ed or has vanished.
+struct Listed {
+	std::string name;
+	bool isDir = false;  // a real directory (not a link)
+	bool isLink = false; // PC only
+};
+using ListedCache = std::map<std::string, std::vector<Listed>>; // absolute dir -> its listing (filled by the carry-over, drained by walkTree)
+
+bool listStat(const FileOps& ops, const std::string& absDir, std::vector<Listed>& out) {
 	out.clear();
-	std::vector<std::string> names;
-	if (!listDir(absDir, names, ops)) return false;
-	std::sort(names.begin(), names.end());
-	for (const std::string& n : names) {
-		FileStat st;
-		if (statOf(ops, absDir + "/" + n, st) != 0 || !st.exists) return false;
-		out.push_back({n, st.isDir && !st.isLink});
+	std::vector<DirItem> items;
+	if (!listDirTyped(absDir, items, ops)) return false;
+	std::sort(items.begin(), items.end(), [](const DirItem& a, const DirItem& b) { return a.name < b.name; });
+	out.reserve(items.size());
+	for (DirItem& it : items) {
+		Listed l;
+		l.name = std::move(it.name);
+		if (it.kind == EntryKind::Unknown) {
+			FileStat st;
+			if (statOf(ops, absDir + "/" + l.name, st) != 0 || !st.exists) return false;
+			l.isDir = st.isDir && !st.isLink;
+			l.isLink = st.isLink;
+		} else {
+			l.isDir = it.kind == EntryKind::Dir;
+		}
+		out.push_back(std::move(l));
 	}
+	return true;
+}
+
+bool listEntries(const FileOps& ops, const std::string& absDir, std::vector<DirEntry>& out, ListedCache* keep = nullptr) {
+	out.clear();
+	std::vector<Listed> l;
+	if (!listStat(ops, absDir, l)) return false;
+	out.reserve(l.size());
+	for (const Listed& e : l) out.push_back({e.name, e.isDir});
+	if (keep) (*keep)[absDir] = std::move(l);
 	return true;
 }
 
@@ -63,24 +92,102 @@ struct Entry {
 };
 constexpr size_t kMaxWalkEntries = kMaxManifestPaths;
 
-// Preorder (a dir before its children), sorted by name. Symlinks and other odd entries make it fail with `unsafe`.
+// Preorder (a dir before its children), sorted by name. Symlinks and other odd entries make it fail with `unsafe`. `cache` (optional)
+// holds listings the carry-over already made of this tree (nothing changes in staging in between): each one is used once and dropped.
 bool walkTree(const FileOps& ops, const std::string& absDir, const std::string& rel, int depth, std::vector<Entry>& out,
-              std::string& err, bool& unsafe) {
+              std::string& err, bool& unsafe, ListedCache* cache = nullptr) {
 	if (depth > kRemoveMaxDepth) { err = "folders nested too deeply"; unsafe = true; return false; }
-	std::vector<std::string> names;
-	if (!listDir(absDir, names, ops)) { err = "cannot read " + absDir; return false; }
-	std::sort(names.begin(), names.end());
-	for (const std::string& n : names) {
-		FileStat st;
-		if (statOf(ops, absDir + "/" + n, st) != 0 || !st.exists) { err = "cannot stat " + absDir + "/" + n; return false; }
-		if (st.isLink) { err = "a symlink in the staged tree: " + absDir + "/" + n; unsafe = true; return false; }
+	std::vector<Listed> names;
+	const auto hit = cache ? cache->find(absDir) : ListedCache::iterator();
+	if (cache && hit != cache->end()) {
+		names = std::move(hit->second);
+		cache->erase(hit);
+	} else if (!listStat(ops, absDir, names)) {
+		err = "cannot read " + absDir;
+		return false;
+	}
+	for (const Listed& l : names) {
+		if (l.isLink) { err = "a symlink in the staged tree: " + absDir + "/" + l.name; unsafe = true; return false; }
 		if (out.size() >= kMaxWalkEntries) { err = "too many files"; unsafe = true; return false; }
-		const std::string r = rel.empty() ? n : rel + "/" + n;
-		out.push_back({r, st.isDir});
-		if (st.isDir && !walkTree(ops, absDir + "/" + n, r, depth + 1, out, err, unsafe)) return false;
+		const std::string r = rel.empty() ? l.name : rel + "/" + l.name;
+		out.push_back({r, l.isDir});
+		if (l.isDir && !walkTree(ops, absDir + "/" + l.name, r, depth + 1, out, err, unsafe, cache)) return false;
 	}
 	return true;
 }
+
+// "Is it on the device" for root-relative paths, answered from ONE listing per parent folder instead of one lstat per path (libfat
+// scans a folder linearly for every lookup, so 19000 stats in one folder are quadratic: M3 Increment 6's Dolphin probe spent 293 s
+// there). Used only against the real file system: when the caller injected `stat` or `list` (tests that fail or cut a call) every
+// answer is a plain presenceOf, so those calls are still seen (CommitInput::listingProbe overrides that for the probe's own tests).
+// The device does not change while a commit is being planned, so a listing stays valid. A parent that is not a plain folder (absent,
+// a file, a link, unreadable) is never cached as "everything absent": it is answered by presenceOf of the path itself.
+//
+// WHEN "ABSENT" IS TRUSTWORTHY (review 2026-12-07 H1). FatFs folds names with its own, much wider up-case table than foldKeyUnicode
+// (Latin Extended Additional U+1E00/U+1E01, Greek extended U+1F88/U+1F80, Armenian, fullwidth forms, Roman numerals, ... see the
+// claimKey note in Rules.h), so a listing that has no entry with the leaf's foldKeyUnicode does NOT prove that the card has no entry
+// the leaf would open. The listing is therefore keyed the claimKey way (ASCII lower case, EVERY non-ASCII code point collapsed to one
+// placeholder, the few non-ASCII code points whose partner is ASCII mapped to it): a miss on that key is a proof of absence under any
+// folding. A hit that is the same name, or the same name under foldKeyUnicode, is "present". A hit on the collapsed key only might be
+// the same name to FatFs or might not: presenceOf on the real path asks the card itself. Names with trailing dots or spaces and
+// 8.3 aliases ("PROGRA~1") are not covered here: Rules rejects such archive names (validateEntryName), so no leaf asked about has one.
+class DeviceProbe {
+public:
+	DeviceProbe(const FileOps& ops, std::string root, bool force = false)
+	    : ops_(ops), root_(std::move(root)), cached_(force || (!ops.stat && !ops.list)) {}
+	// `out->size` is not filled (the listing has no sizes); exists / isDir / isLink are.
+	Presence probe(const std::string& rel, FileStat* out = nullptr) {
+		if (out) *out = FileStat{};
+		if (!cached_) return presenceOf(joinRoot(root_, rel), ops_, out);
+		const size_t slash = rel.rfind('/');
+		const std::string parent = slash == std::string::npos ? std::string() : rel.substr(0, slash);
+		const std::string leaf = slash == std::string::npos ? rel : rel.substr(slash + 1);
+		Parent& p = parentEntry(parent);
+		if (!p.listed) return presenceOf(joinRoot(root_, rel), ops_, out);
+		const std::string key = claimKey(leaf);
+		auto it = std::lower_bound(p.items.begin(), p.items.end(), key, [](const Item& a, const std::string& k) { return a.key < k; });
+		if (it == p.items.end() || it->key != key) return Presence::Absent; // no entry can be this name under any folding
+		const std::string fold = foldKeyUnicode(leaf);
+		const Item* hit = nullptr;
+		for (; it != p.items.end() && it->key == key; ++it) {
+			if (it->name == leaf) { hit = &*it; break; }
+			if (!hit && foldKeyUnicode(it->name) == fold) hit = &*it;
+		}
+		if (!hit) return presenceOf(joinRoot(root_, rel), ops_, out); // only the collapsed keys agree: the card decides
+		if (hit->kind == EntryKind::Unknown) return presenceOf(joinRoot(root_, parent.empty() ? hit->name : parent + "/" + hit->name), ops_, out);
+		if (out) { out->exists = true; out->isDir = hit->kind == EntryKind::Dir; }
+		return Presence::Present;
+	}
+
+private:
+	struct Item {
+		std::string key, name;
+		EntryKind kind = EntryKind::Unknown;
+	};
+	struct Parent {
+		bool listed = false;
+		std::vector<Item> items; // sorted by key
+	};
+	Parent& parentEntry(const std::string& parent) {
+		auto f = parents_.find(parent);
+		if (f != parents_.end()) return f->second;
+		Parent& p = parents_[parent];
+		const std::string abs = parent.empty() ? root_ : joinRoot(root_, parent);
+		FileStat st;
+		std::vector<DirItem> items;
+		if (presenceOf(abs, ops_, &st) == Presence::Present && st.isDir && !st.isLink && listDirTyped(abs, items, ops_)) {
+			p.items.reserve(items.size());
+			for (DirItem& it : items) p.items.push_back({claimKey(it.name), std::move(it.name), it.kind});
+			std::sort(p.items.begin(), p.items.end(), [](const Item& a, const Item& b) { return a.key < b.key || (a.key == b.key && a.name < b.name); });
+			p.listed = true;
+		}
+		return p;
+	}
+	const FileOps& ops_;
+	std::string root_;
+	bool cached_;
+	std::map<std::string, Parent> parents_;
+};
 
 // ---- carry-over ---------------------------------------------------------------------------------------------------------
 // The name an old entry is kept under when the new archive has a different KIND of entry with its name (user decision
@@ -314,25 +421,48 @@ bool conformCase(const FileOps& ops, const std::string& stagedDir, const std::st
 	const Presence dp = presenceOf(deviceDir, ops, &dst);
 	if (dp == Presence::Error) { err = "cannot stat " + deviceDir; return false; }
 	if (dp == Presence::Absent || !dst.isDir) return true;
-	std::vector<std::string> staged, dev;
-	if (!listDir(stagedDir, staged, ops)) { err = "cannot read " + stagedDir; return false; }
-	if (!listDir(deviceDir, dev, ops)) { err = "cannot read " + deviceDir; return false; }
-	std::sort(staged.begin(), staged.end());
-	std::sort(dev.begin(), dev.end());
-	for (const std::string& s : staged) {
-		std::string real = s;
-		if (!std::binary_search(dev.begin(), dev.end(), s)) {
-			for (const std::string& d : dev)
-				if (pathroot::equalsNoCase(d, s)) { real = d; break; }
-			if (real != s) {
-				if (std::binary_search(staged.begin(), staged.end(), real)) { err = "two staged names differ only by case: " + s; return false; }
-				if (!renameStagedCase(ops, stagedDir, s, real)) { err = "cannot rename the staged " + s + " to " + real; return false; }
+	std::vector<DirItem> staged, dev;
+	if (!listDirTyped(stagedDir, staged, ops)) { err = "cannot read " + stagedDir; return false; }
+	if (!listDirTyped(deviceDir, dev, ops)) { err = "cannot read " + deviceDir; return false; }
+	const auto byName = [](const DirItem& a, const DirItem& b) { return a.name < b.name; };
+	std::sort(staged.begin(), staged.end(), byName);
+	std::sort(dev.begin(), dev.end(), byName);
+	// The kind of one entry on one side: from the listing when it has one, else an lstat (false: a real error).
+	const auto kindOf = [&](const std::string& dir, const std::string& name, EntryKind k, FileStat& st) {
+		st = FileStat{};
+		if (k != EntryKind::Unknown) { st.exists = true; st.isDir = k == EntryKind::Dir; return true; }
+		return presenceOf(dir + "/" + name, ops, &st) != Presence::Error;
+	};
+	for (const DirItem& s : staged) {
+		std::string real = s.name;
+		const DirItem* devItem = nullptr;
+		const auto exact = std::lower_bound(dev.begin(), dev.end(), s, byName);
+		if (exact != dev.end() && exact->name == s.name) {
+			devItem = &*exact;
+		} else {
+			for (const DirItem& d : dev)
+				if (pathroot::equalsNoCase(d.name, s.name)) { real = d.name; devItem = &d; break; }
+			if (real != s.name) {
+				const auto clash = std::lower_bound(staged.begin(), staged.end(), DirItem{real, EntryKind::Unknown}, byName);
+				if (clash != staged.end() && clash->name == real) { err = "two staged names differ only by case: " + s.name; return false; }
+				if (!renameStagedCase(ops, stagedDir, s.name, real)) { err = "cannot rename the staged " + s.name + " to " + real; return false; }
 			}
 		}
 		FileStat a, b;
-		if (presenceOf(stagedDir + "/" + real, ops, &a) == Presence::Error || presenceOf(deviceDir + "/" + real, ops, &b) == Presence::Error) {
-			err = "cannot stat " + real;
-			return false;
+		if (devItem) {
+			if (!kindOf(stagedDir, real, s.kind, a) || !kindOf(deviceDir, real, devItem->kind, b)) {
+				err = "cannot stat " + real;
+				return false;
+			}
+		} else {
+			// Not found by name. For an ASCII name that is final (equalsNoCase is exact for it). A name with a non-ASCII byte may
+			// still be an entry to FatFs's wider folding (see DeviceProbe): ask the card about the path itself.
+			bool high = false;
+			for (const char c : s.name) high = high || (unsigned char)c >= 0x80;
+			if (!high) continue;
+			const Presence bp = presenceOf(deviceDir + "/" + real, ops, &b);
+			if (bp == Presence::Error || !kindOf(stagedDir, real, s.kind, a)) { err = "cannot stat " + real; return false; }
+			if (bp == Presence::Absent) continue;
 		}
 		if (a.exists && b.exists && a.isDir && b.isDir && !a.isLink && !b.isLink &&
 		    !conformCase(ops, stagedDir + "/" + real, deviceDir + "/" + real, depth + 1, err))
@@ -446,10 +576,11 @@ CommitResult commit(const CommitInput& in) {
 	std::vector<CommitResult::Kept> kept;
 	// "Is it on the device AFTER the commit", as far as the old tree goes: an old entry that is kept under another name is no
 	// longer at its path (nor is anything inside a kept folder).
+	DeviceProbe device(ops, in.root, in.listingProbe); // one listing per device folder, not one lstat per path
 	auto exists = [&](const std::string& rel) {
 		for (const std::string& k : keptFrom)
 			if (underFold(rel, k)) return false;
-		const Presence p = presenceOf(joinRoot(in.root, rel), ops);
+		const Presence p = device.probe(rel);
 		if (p == Presence::Error) {
 			if (statProblem.empty()) statProblem = rel;
 			return true; // keeps the entry; the plan is refused below
@@ -494,11 +625,12 @@ CommitResult commit(const CommitInput& in) {
 		// The carry-over first: it decides which old entries are kept under another name, and that decides what `exists` says.
 		std::vector<std::string> carried;
 		std::map<std::string, std::string> sourceOf; // carried path (relative to the app dir) -> old path (relative to the app dir)
+		ListedCache newListings; // the new tree's folders the carry-over listed: walkTree below reuses them (one listing, not two)
 		if (existing) {
 			const std::string oldAbs = joinRoot(in.root, rel), newAbs = stRoot + "/" + rel;
 			const CarryResult cr = carryOver(
 			    [&](const std::string& d, std::vector<DirEntry>& out) { return listEntries(ops, d.empty() ? oldAbs : oldAbs + "/" + d, out); },
-			    [&](const std::string& d, std::vector<DirEntry>& out) { return listEntries(ops, d.empty() ? newAbs : newAbs + "/" + d, out); });
+			    [&](const std::string& d, std::vector<DirEntry>& out) { return listEntries(ops, d.empty() ? newAbs : newAbs + "/" + d, out, &newListings); });
 			if (!cr.ok)
 				return fail(cr.fail == CarryFail::TooMany ? CommitError::TooMany : cr.fail == CarryFail::TooDeep ? CommitError::Unsafe : CommitError::Io,
 				            "cannot carry the old files over: " + cr.error);
@@ -527,7 +659,8 @@ CommitResult commit(const CommitInput& in) {
 		std::vector<Entry> tree;
 		std::string err;
 		bool unsafe = false;
-		if (!walkTree(ops, stRoot + "/" + rel, "", 0, tree, err, unsafe)) return walkFail(err, unsafe);
+		if (!walkTree(ops, stRoot + "/" + rel, "", 0, tree, err, unsafe, &newListings)) return walkFail(err, unsafe);
+		newListings.clear();
 
 		ManifestDir md;
 		md.path = rel;
@@ -559,7 +692,7 @@ CommitResult commit(const CommitInput& in) {
 			j.ops.push_back(std::move(rf));
 		}
 		if (j.ops.size() > kMaxJournalOps)
-			return fail(CommitError::TooMany, "too many files to update safely (more than " + std::to_string(kMaxJournalOps) + " steps)");
+			return fail(CommitError::TooMany, "too many files to update (more than " + std::to_string(kMaxJournalOps) + " steps)");
 	}
 
 	for (const ZipPlan::Folder& f : in.plan.otherFolders) {
@@ -595,7 +728,7 @@ CommitResult commit(const CommitInput& in) {
 		if (!walkTree(ops, stRoot + "/" + top, top, 1, tree, err, unsafe)) return walkFail(err, unsafe);
 		for (const Entry& e : tree) {
 			FileStat dst;
-			if (presenceOf(joinRoot(in.root, e.rel), ops, &dst) == Presence::Error) return fail(CommitError::Io, "cannot stat " + e.rel);
+			if (device.probe(e.rel, &dst) == Presence::Error) return fail(CommitError::Io, "cannot stat " + e.rel);
 			if (e.isDir) {
 				if (dst.exists && !dst.isDir) return fail(CommitError::Conflict, e.rel + " is a file on the device");
 				if (dst.exists) continue;
@@ -623,7 +756,7 @@ CommitResult commit(const CommitInput& in) {
 			j.ops.push_back(wf);
 			neu.files.push_back({e.rel, dst.exists, true});
 			if (j.ops.size() > kMaxJournalOps)
-				return fail(CommitError::TooMany, "too many files to update safely (more than " + std::to_string(kMaxJournalOps) + " steps)");
+				return fail(CommitError::TooMany, "too many files to update (more than " + std::to_string(kMaxJournalOps) + " steps)");
 		}
 	}
 
@@ -640,7 +773,7 @@ CommitResult commit(const CommitInput& in) {
 	auto refuseProblem = [&](const char* what, const std::string& p) {
 		const bool size = p.find("over the cap") != std::string::npos || p.find("too many") != std::string::npos;
 		return fail(size ? CommitError::TooMany : CommitError::Unsafe,
-		            size ? "too many files to update safely (" + std::string(what) + ": " + p + ")" : std::string("the ") + what + " cannot be recorded: " + p);
+		            size ? "too many files to update (" + std::string(what) + ": " + p + ")" : std::string("the ") + what + " cannot be recorded: " + p);
 	};
 	Manifest finalM = in.update ? mergeForUpdate(in.oldManifest, neu, exists) : neu;
 	if (in.update && !in.oldManifest) {

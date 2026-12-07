@@ -749,7 +749,53 @@ static void testForEachEntry() {
 	CHECK(!forEachEntry("whatever", [](const std::string&) { return true; }, ops));
 }
 
+// M3 Increment 17: listDirTyped hands out readdir's d_type (File / Dir), keeps links and anything it cannot tell as Unknown, and gives
+// Unknown for every entry when a listing or stat call is injected (so tests that cut a call still see it).
+static void testListDirTyped() {
+	TempDir t;
+	const std::string d = t.path + "/d";
+	fs::create_directories(d + "/sub");
+	{ std::ofstream(d + "/f.txt") << "x"; }
+	std::error_code ec;
+	fs::create_symlink("f.txt", d + "/link", ec);
+	auto kinds = [](const std::vector<DirItem>& v) {
+		std::vector<std::pair<std::string, EntryKind>> out;
+		for (const DirItem& i : v) out.push_back({i.name, i.kind});
+		std::sort(out.begin(), out.end());
+		return out;
+	};
+	std::vector<DirItem> items;
+	CHECK(listDirTyped(d, items));
+	const auto k = kinds(items);
+	CHECK(k.size() == (ec ? 2u : 3u));
+	for (const auto& [n, kind] : k) {
+		if (n == "f.txt") CHECK(kind == EntryKind::File || kind == EntryKind::Unknown);
+		if (n == "sub") CHECK(kind == EntryKind::Dir || kind == EntryKind::Unknown);
+		if (n == "link") CHECK(kind == EntryKind::Unknown); // never File or Dir: a link is looked at with lstat
+	}
+	int typed = 0;
+	for (const auto& [n, kind] : k) typed += kind != EntryKind::Unknown;
+	CHECK(typed >= 2); // ext4, tmpfs and overlayfs fill d_type: the shortcut is really taken here
+	{
+		FileOps o;
+		o.stat = [](const char*, FileStat* out) { *out = FileStat{}; return 0; };
+		CHECK(listDirTyped(d, items, o));
+		CHECK(items.size() == k.size());
+		for (const DirItem& i : items) CHECK(i.kind == EntryKind::Unknown);
+	}
+	{
+		FileOps o;
+		o.list = [](const std::string&, std::vector<std::string>& names) { names = {"a", "b"}; return true; };
+		CHECK(listDirTyped("/nowhere", items, o) && items.size() == 2 && items[0].kind == EntryKind::Unknown);
+		o.list = [](const std::string&, std::vector<std::string>&) { return false; };
+		CHECK(!listDirTyped(d, items, o) && items.empty());
+	}
+	CHECK(!listDirTyped(t.path + "/missing", items) && items.empty());
+	CHECK(!listDirTyped(d + "/f.txt", items)); // a file is not a directory
+}
+
 int main() {
+	testListDirTyped();
 	testForEachEntry();
 	testRemoveRefusals();
 	testRemoveWorks();

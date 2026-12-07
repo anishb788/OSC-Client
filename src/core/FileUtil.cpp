@@ -160,6 +160,30 @@ bool listDir(const std::string& dir, std::vector<std::string>& names, const File
 	return ops.list ? ops.list(dir, names) : realList(dir, names);
 }
 
+bool listDirTyped(const std::string& dir, std::vector<DirItem>& items, const FileOps& ops) {
+	items.clear();
+	if (ops.list || ops.stat) { // injected calls: the caller wants those to answer, so no shortcut
+		std::vector<std::string> names;
+		if (!listDir(dir, names, ops)) return false;
+		items.reserve(names.size());
+		for (std::string& n : names) items.push_back({std::move(n), EntryKind::Unknown});
+		return true;
+	}
+	DIR* d = ::opendir(dir.c_str());
+	if (!d) return false;
+	while (const dirent* e = ::readdir(d)) {
+		if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
+		EntryKind k = EntryKind::Unknown;
+#ifdef DT_REG
+		if (e->d_type == DT_REG) k = EntryKind::File;
+		else if (e->d_type == DT_DIR) k = EntryKind::Dir;
+#endif
+		items.push_back({e->d_name, k});
+	}
+	::closedir(d);
+	return true;
+}
+
 bool forEachEntry(const std::string& dir, const std::function<bool(const std::string&)>& visit, const FileOps& ops) {
 	if (ops.list) { // an injected listing returns everything at once; the visitor still stops early
 		std::vector<std::string> names;

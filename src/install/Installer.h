@@ -102,7 +102,7 @@ public:
 #endif
 		std::function<uint32_t()> nowMs;        // default SDL_GetTicks
 		uint32_t retryDelayMs = 1000;           // the pause before the automatic retry
-		uint32_t stepBudgetMs = 30;             // how long one ZipExtract::step() works before the runner looks at cancel and reports progress
+		uint32_t stepBudgetMs = 12;             // how long one ZipExtract::step() works before the runner looks at cancel and reports progress
 		uint32_t cancelWaitMs = 5000;           // how long a cancelled job waits for the net worker to let go of the transfer
 		uint32_t confirmPollMs = 50;            // while AwaitingConfirmation: how often the paused job looks at the answer and at cancel
 		// The stale-catalog refresh (see above). Empty catalogBaseUrl = no refresh: a mismatch is "damaged" at once.

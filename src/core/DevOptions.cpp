@@ -44,6 +44,12 @@ std::string parseTriggerAt(const std::string& v) {
 	return {};
 }
 
+// SDL_mixer's buffer size in sample frames: 256 .. 8192 in powers of two, 0 (the default) for anything else.
+int parseAudioBuf(const std::string& v) {
+	const int n = parseNonNegative(v);
+	return n >= 256 && n <= 8192 && (n & (n - 1)) == 0 ? n : 0;
+}
+
 // Plain stdio and getenv (no SDL or platform layer) so the host tests can link this file on its own.
 bool readSmallFile(const std::string& path, std::string& out) {
 	std::FILE* f = std::fopen(path.c_str(), "rb");
@@ -127,6 +133,8 @@ void DevOptions::parseFile(const std::string& text, DevOptions& o) {
 		else if (key == "triggerat") o.triggerAt = parseTriggerAt(val);
 		else if (key == "commitdelayms") o.commitDelayMs = std::clamp(parseNonNegative(val), 0, 120000);
 		else if (key == "commitwaitms") o.commitWaitMs = std::clamp(parseNonNegative(val), 0, 120000);
+		else if (key == "stepms") o.stepMs = std::clamp(parseNonNegative(val), 0, 1000);
+		else if (key == "audiobuf") o.audioBuf = parseAudioBuf(val);
 	}
 }
 
@@ -186,6 +194,8 @@ DevOptions DevOptions::load(const std::string& dataDir) {
 	if (const char* v = std::getenv("OPENSHOP_TRIGGER_AT"); v && *v) o.triggerAt = parseTriggerAt(v);
 	if (const char* v = std::getenv("OPENSHOP_COMMIT_DELAY_MS"); v && *v) o.commitDelayMs = std::clamp(parseNonNegative(v), 0, 120000);
 	if (const char* v = std::getenv("OPENSHOP_COMMIT_WAIT_MS"); v && *v) o.commitWaitMs = std::clamp(parseNonNegative(v), 0, 120000);
+	if (const char* v = std::getenv("OPENSHOP_STEP_MS"); v && *v) o.stepMs = std::clamp(parseNonNegative(v), 0, 1000);
+	if (const char* v = std::getenv("OPENSHOP_AUDIO_BUF"); v && *v) o.audioBuf = parseAudioBuf(v);
 	return o;
 }
 
@@ -218,7 +228,7 @@ std::string DevOptions::describe() const {
 	       (deleteAbortAfter > 0 ? " deleteabort=" + std::to_string(deleteAbortAfter) : std::string()) +
 	       (quitAfterMs >= 0 ? " quitafter=" + std::to_string(quitAfterMs) : std::string()) + (closeAfterMs >= 0 ? " closeafter=" + std::to_string(closeAfterMs) : std::string()) +
 	       (resetAfterMs >= 0 ? " resetafter=" + std::to_string(resetAfterMs) : std::string()) + (powerOffAfterMs >= 0 ? " poweroffafter=" + std::to_string(powerOffAfterMs) : std::string()) +
-	       (triggerAt.empty() ? std::string() : " triggerat=" + triggerAt) + (commitDelayMs > 0 ? " commitdelayms=" + std::to_string(commitDelayMs) : std::string()) + (commitWaitMs > 0 ? " commitwaitms=" + std::to_string(commitWaitMs) : std::string()) +
+	       (triggerAt.empty() ? std::string() : " triggerat=" + triggerAt) + (commitDelayMs > 0 ? " commitdelayms=" + std::to_string(commitDelayMs) : std::string()) + (commitWaitMs > 0 ? " commitwaitms=" + std::to_string(commitWaitMs) : std::string()) + (stepMs > 0 ? " stepms=" + std::to_string(stepMs) : std::string()) + (audioBuf > 0 ? " audiobuf=" + std::to_string(audioBuf) : std::string()) +
 	       (nettest.empty() && nettestBg.empty() ? std::string() : " nettest=" + nettest + " nettestbg=" + nettestBg + " nettestquit=" + (nettestQuit ? "1" : "0"));
 }
 
@@ -274,6 +284,8 @@ std::string DevOptions::active() const {
 	if (!triggerAt.empty()) add("triggerat=" + triggerAt);
 	if (commitDelayMs > 0) add("commitdelayms=" + std::to_string(commitDelayMs));
 	if (commitWaitMs > 0) add("commitwaitms=" + std::to_string(commitWaitMs));
+	if (stepMs > 0) add("stepms=" + std::to_string(stepMs));
+	if (audioBuf > 0) add("audiobuf=" + std::to_string(audioBuf));
 	if (testBadMd5) add("badmd5=1"); // it also applies to Detail's Download and Try again, so it counts without install=
 	if (!nettest.empty() || !nettestBg.empty() || nettestQuit) add("nettest=" + nettest + " nettestbg=" + nettestBg);
 	return out;

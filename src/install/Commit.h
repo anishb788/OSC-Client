@@ -6,7 +6,7 @@
 // FLOW  commit(in)
 //   1. PLAN (reads, plus renames INSIDE staging only; a failure changes nothing on the device): walk the staged tree and the
 //      device, build the finished manifest (merged with the old one on update), dry-run it (dryRunMerge / manifestSaveProblem)
-//      and the op list (journalSaveProblem). A plan that does not fit is refused here, "too many files to update safely".
+//      and the op list (journalSaveProblem). A plan that does not fit is refused here, "too many files to update".
 //   2. Write the finished manifest to <staging>/manifest.json, then the commit-phase journal (fsynced) with step = -1.
 //   3. Run the ops in order. The journal is NOT rewritten (step stays -1; review M4): recovery probes the real state.
 //   4. Remove the journal, then the job's staging dir (a failed staging removal is only logged; Increment 7's Cleanup job
@@ -86,7 +86,7 @@ enum class CommitError {
 	Conflict,   // a file where a folder must go (or the reverse), outside apps/
 	Unsafe,     // a special file, a symlink, nesting or a plan the records would refuse for another reason than size
 	NameRefused, // an existing entry's name (or the name it would be kept under) cannot be recorded; `detail` names it
-	TooMany,    // only counts: the manifest or the journal would not fit its caps ("too many files to update safely")
+	TooMany,    // only counts: the manifest or the journal would not fit its caps ("too many files to update")
 	Io,         // the plan could not be written (staged manifest, journal)
 	OpFailed,   // an op failed after the first rename; see rolledBack
 };
@@ -102,6 +102,9 @@ struct CommitInput {
 	ZipPlan plan;                          // ZipExtract's plan: which app dirs and other folders were extracted
 	std::vector<std::string> removeRoots;  // FileUtil::removeTree's roots (platform::storageRoots() in the app)
 	FileOps fileOps;
+	// Test hook: answer "is it on the device" from folder listings even though `stat` / `list` are injected (the commit does that
+	// by itself only against the real calls), so the listing probe can be tested with a stat that folds names the way FAT does.
+	bool listingProbe = false;
 	// Test hook: called after op `index` has run and before the journal is rewritten (a cut here leaves step behind).
 	void (*afterOp)(int index) = nullptr;
 	// Dev/measurement hook (the Dolphin commit probe): called at "walk" (tree walked, ops listed), "merge" (manifest merged),

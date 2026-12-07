@@ -445,32 +445,54 @@ void Jobs::beginShutdown() {
 	worker_.requestStop();
 }
 
-void Jobs::shutdown() {
-	if (!started_) return;
+Jobs::StopState Jobs::pollShutdown() {
+	if (!started_) return detached_ ? StopState::Detached : StopState::Stopped; // never started, or already settled
 	beginShutdown();
 	const uint32_t t0 = shutdownT0_;
-	for (;;) {
-		if (worker_.exited()) {
-			worker_.join();
-			if (cfg_.measureStack) LOG("perf: install worker stack: deepest use about %zu of %zu bytes (a lower bound)", worker_.stackHighWater(), worker_.stackBytes());
-			LOG("install worker stopped in %u ms", cfg_.nowMs() - t0);
-			break;
-		}
-		const JobEntry* r = q_.running();
-		const bool committing = r && r->cell->inCommit();
-		const uint32_t budget = committing ? cfg_.commitWaitMs : cfg_.exitWaitMs;
-		if (cfg_.nowMs() - t0 > budget) {
-			// A detached worker keeps running on its own copy of the state and may still LOG after the App has torn down logging
-			// (debuglog::closeFile, SDL_Quit): at exit only, PC and DEBUGTOOLS builds, harmless to the card (the journal covers a cut).
-			LOG("shutdown: the install worker did not stop within %u ms%s; leaving it (the journal makes a cut commit recoverable)", budget,
-			    committing ? " (committing)" : "");
-			worker_.detach();
-			break;
-		}
-		SDL_Delay(5);
+	if (worker_.exited()) {
+		worker_.join();
+		if (cfg_.measureStack) LOG("perf: install worker stack: deepest use about %zu of %zu bytes (a lower bound)", worker_.stackHighWater(), worker_.stackBytes());
+		LOG("install worker stopped in %u ms", cfg_.nowMs() - t0);
+		applyResults(); // settles the books
+		started_ = false;
+		return StopState::Stopped;
 	}
-	applyResults(); // settles the books (a no-op for a detached worker)
-	started_ = false;
+	const JobEntry* r = q_.running();
+	const bool committing = r && r->cell->inCommit();
+	// A commit that ended while we were waiting (inCommit true -> false) restarts the clock with the short budget: the worker now only has to
+	// stop, and it must get its full exitWaitMs from that moment, not whatever is left of the time the commit used up.
+	const uint32_t nowT = cfg_.nowMs();
+	if (committing) sawCommit_ = true;
+	else if (sawCommit_ && !commitEnded_) {
+		commitEnded_ = true;
+		commitEndMs_ = nowT;
+		LOG("shutdown: the commit ended after %u ms; giving the worker %u ms to stop", nowT - t0, cfg_.exitWaitMs);
+	}
+	const uint32_t from = commitEnded_ && !committing ? commitEndMs_ : t0;
+	const uint32_t budget = committing ? cfg_.commitWaitMs : cfg_.exitWaitMs;
+	if (nowT - from > budget) {
+		// A detached worker keeps running on its own copy of the state and may still LOG after the App has torn down logging
+		// (debuglog::closeFile, SDL_Quit): at exit only, PC and DEBUGTOOLS builds, harmless to the card (the journal covers a cut).
+		LOG("shutdown: the install worker did not stop within %u ms%s; leaving it (the journal makes a cut commit recoverable)", budget,
+		    committing ? " (committing)" : "");
+		worker_.detach();
+		detached_ = true;
+		applyResults(); // a no-op for a detached worker
+		started_ = false;
+		return StopState::Detached;
+	}
+	return StopState::Waiting;
+}
+
+bool Jobs::committingNow() const {
+	if (!started_) return false;
+	const JobEntry* r = q_.running();
+	return r && r->cell->inCommit();
+}
+
+void Jobs::shutdown() {
+	if (!started_) return;
+	while (pollShutdown() == StopState::Waiting) SDL_Delay(5);
 }
 
 } // namespace install

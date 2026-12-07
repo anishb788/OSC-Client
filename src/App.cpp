@@ -7,6 +7,8 @@
 #include <ctime>
 #include <set>
 
+#include <unistd.h> // _exit (the detached-worker exit)
+
 #include <SDL_image.h>
 
 #include "audio/Audio.h"
@@ -51,6 +53,10 @@ bool App::init(int argc, char** argv) {
 	audio::init(platform::dataDir());
 
 	opts = DevOptions::load(platform::dataDir());
+#ifndef OPENSHOP_DEBUGTOOLS
+	if (opts.quitAfterMs >= 0 || opts.closeAfterMs >= 0 || opts.resetAfterMs >= 0 || opts.powerOffAfterMs >= 0)
+		LOG("Dev options: quitafter=, closeafter=, resetafter= and poweroffafter= only work in the DEBUGTOOLS build (./dev builds it by itself); ignored");
+#endif
 	platform::initConsole(opts.console); // after the dev options: the console= override; logs what was detected
 	// The app stays usable without it, but submit() then returns 0 and nothing network-related can run.
 	if (!worker_.start()) LOG("ERROR: the net worker failed to start; every network job will be rejected (worker().running() is false)");
@@ -109,6 +115,9 @@ bool App::init(int argc, char** argv) {
 		for (const auto& r : platform::storageRoots()) jc.removeRoots.push_back(r.root);
 		jc.measureStack = opts.perf;
 		jc.logProgress = opts.devJobs > 0 || opts.perf || !opts.installSlug.empty();
+#ifdef OPENSHOP_DEBUGTOOLS
+		if (opts.commitWaitMs > 0) jc.commitWaitMs = (uint32_t)opts.commitWaitMs; // dev: makes the detached-worker exit reachable (Increment 16 review)
+#endif
 		if (!jobs_.start(jc)) {
 			LOG("Jobs: the install worker could not be started; installs will fail");
 		} else {
@@ -121,8 +130,10 @@ bool App::init(int argc, char** argv) {
 			ic.fresh = fresh_;
 #if OPENSHOP_INSTALLER_TESTHOOKS
 			ic.devUndeclared = opts.undeclared; // DEBUGTOOLS builds only (Increment 10)
+			ic.devCommitDelayMs = (uint32_t)std::max(0, opts.commitDelayMs); // DEBUGTOOLS builds only (Increment 16)
 #else
 			if (!opts.undeclared.empty()) LOG("Dev options: undeclared=%s only works in the DEBUGTOOLS build (./dev builds it by itself); ignored", opts.undeclared.c_str());
+			if (opts.commitDelayMs > 0) LOG("Dev options: commitdelayms= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 #endif
 			installer_ = std::make_unique<install::Installer>(std::move(ic));
 			jobs_.setRunner(install::JobKind::Install, installer_->runner(install::JobKind::Install)); // download, verify, extract, commit (Increments 8, 8a)
@@ -233,10 +244,23 @@ void App::openDevStartScreen() {
 	else LOG("Unknown start screen '%s' (home, search, list, detail, detail:<slug>, downloads, myapps, dialog)", which.c_str());
 }
 
+// The exit steps (Increment 16, the red-screen hunt). In a DEBUGTOOLS build every step is logged BEFORE it runs and the line is on the card
+// (fflush + fsync) before the step starts, with the debuglog file kept open until the last one: after a hang or a red screen the file ends at the
+// step that never finished. A release build logs nothing extra and does the same steps.
+#ifdef OPENSHOP_DEBUGTOOLS
+#define EXIT_STEP(...)                       \
+	do {                                     \
+		LOG("[exit] " __VA_ARGS__);          \
+		debuglog::flushNow();                \
+	} while (0)
+#else
+#define EXIT_STEP(...) do {} while (0)
+#endif
+
 void App::shutdown() {
-	// Ask both workers to stop first (queued install jobs dropped, the running one cancelled unless it is committing; every net
-	// transfer cancelled), so their waits overlap; then join the install worker (bounded: 1.5 s, or 30 s while it is committing) and
-	// the net worker (its own 1 s budget). Increment 16 moves these waits out of here into the pending-quit state.
+	// Normally the pending-quit state (quitTick) has already waited for the install worker, in the main loop, so the window and the drawing kept
+	// going; then these calls find nothing left to wait for. They stay for the paths that end the main loop another way (the net self-test's quit,
+	// an init failure after the worker started): bounded, as before (1.5 s, or 30 s while a commit is in progress).
 	jobs_.beginShutdown();
 	worker_.cancelAll();
 	jobs_.shutdown();
@@ -253,17 +277,53 @@ void App::shutdown() {
 	if (netTest_) net::nettestLogTo("");
 #ifdef OPENSHOP_DEBUGTOOLS
 	LOG("[debug] worker stopped in %u ms; net shutdown: %s; exiting", SDL_GetTicks() - stopT0, netDown);
+#endif
+	const bool detached = jobs_.detachedWorker();
+	const quitflow::Kind leaveKind = quit_.pending() ? quit_.kind() : quitflow::Kind::Quit;
+	const quitflow::ExitPlan plan = quitflow::planExit(leaveKind, detached);
+	EXIT_STEP("workers done (install worker %s, net worker stopped); exit kind: %s", detached ? "DETACHED: it may still write, so nothing is torn down under it that it uses" : "joined",
+	          leaveKind == quitflow::Kind::PowerOff ? "power off" : leaveKind == quitflow::Kind::Reset ? "reset" : "quit");
+	if (plan.teardown) {
+		EXIT_STEP("screens, icon cache and their textures");
+		stack.clear();
+		// Textures must go before the renderer does (Gfx::shutdown below).
+		ui.icons = nullptr;
+		icons_.reset();
+		EXIT_STEP("IMG_Quit");
+		IMG_Quit();
+		EXIT_STEP("audio: Mix_HaltMusic / Mix_CloseAudio / Mix_Quit (SDL's AESND device closes with it)");
+		audio::shutdown();
+		EXIT_STEP("text: TTF_Quit");
+		text.shutdown();
+	} else {
+		EXIT_STEP("detached worker: skipping the teardown of screens, icons, IMG, audio, TTF, the renderer and SDL (the worker may still use them)");
+	}
+	// The probable fix for the red screen: SDL_Quit frees both XFBs while the video interface still scans them. Blank the output first and wait for it to take effect.
+	// Also when detached: a stale frame must not be on screen while the loader takes over.
+	EXIT_STEP("video: blank the output and wait for the vertical sync (before the framebuffers are freed or abandoned)");
+	platform::quiesceVideo();
+	if (plan.teardown) {
+		EXIT_STEP("Gfx: renderer and window");
+		gfx.shutdown();
+		EXIT_STEP("SDL_Quit (video, audio, timer, joystick: frees the XFBs)");
+		SDL_Quit();
+	}
+	EXIT_STEP("audio hardware: unregister the DMA callback, stop the audio DMA");
+	platform::stopAudioHardware();
+	EXIT_STEP("storage: no explicit unmount (never done; files are flushed on close, the journal is fsynced)%s", detached ? "; a detached worker may still write, so the card stays as it is" : "");
+	if (plan.fastExitAfter) {
+		EXIT_STEP("done (detached worker): %s", plan.callsPowerOff ? "SYS_ResetSystem(SYS_POWEROFF), then _exit(0) if that returns" : "_exit(0): no atexit handlers, no static destructors; libogc's __syscall_exit shuts the system down and starts the loader");
+#ifdef OPENSHOP_DEBUGTOOLS
+		debuglog::closeFile();
+#endif
+		if (plan.callsPowerOff) platform::powerOff(); // the Wii does not return from it; the PC build only logs
+		std::fflush(nullptr);
+		_exit(0);
+	}
+	EXIT_STEP("done: shutdown() returns, main() returns%s, then the C library's exit runs (IOS shutdown) and the loader starts", plan.callsPowerOff ? " and powers off" : "");
+#ifdef OPENSHOP_DEBUGTOOLS
 	debuglog::closeFile();
 #endif
-	stack.clear();
-	// Textures must go before the renderer does (Gfx::shutdown below).
-	ui.icons = nullptr;
-	icons_.reset();
-	IMG_Quit();
-	audio::shutdown();
-	text.shutdown();
-	gfx.shutdown();
-	SDL_Quit();
 }
 
 void App::push(std::unique_ptr<Screen> s) {
@@ -1003,7 +1063,12 @@ void App::dropDialog() {
 	dialogAnim = 0;
 }
 
-void App::quitPrompt() {
+void App::quitPrompt() { exitRequested(quitflow::Source::Home); }
+
+void App::quit() { beginQuit(quitflow::Kind::Quit); }
+void App::quitOrAsk() { exitRequested(quitflow::Source::WindowClose); }
+
+void App::openExitMenu() {
 	Dialog d;
 	d.title = std::string(platform::exitLabel()) + " OpenShop?";
 #ifdef __wii__
@@ -1015,9 +1080,187 @@ void App::quitPrompt() {
 	d.cancelIndex = 0;
 	d.primaryIndex = 1;
 	d.pausesMusic = true;
-	d.onChoose = [this](int i) { if (i == 1) quit(); };
+	// A job that started while this menu was open must not be cut without asking: the answer goes through the same door again.
+	d.onChoose = [this](int i) {
+		if (i != 1) return;
+		if (jobsActive()) askStopQuestion();
+		else beginQuit(quitflow::Kind::Quit);
+	};
 	audio::play(audio::Sfx::Home);
 	showDialog(std::move(d));
+}
+
+// "Downloads are in progress. Stop them and exit?" (Increment 16). Cancel is focused: stopping work is never one stray A press away.
+void App::askStopQuestion() {
+	bool downloads = false, deletes = false;
+	for (const install::JobView& v : jobs_.snapshot().line) {
+		if (v.internal) continue;
+		(v.kind == install::JobKind::Delete ? deletes : downloads) = true;
+	}
+	Dialog d;
+	d.title = std::string(platform::exitLabel()) + " OpenShop?";
+	d.message = quitflow::questionText(downloads, deletes);
+	d.buttons = {"Cancel", std::string("Stop and ") + (platform::exitLabel()[0] == 'E' ? "exit" : "quit")};
+	d.cancelIndex = 0;
+	d.primaryIndex = 1;
+	d.focusIndex = 0;
+	d.pausesMusic = true;
+	d.stopQuestion = true;
+	d.onChoose = [this](int i) {
+		if (i == 1) beginQuit(quitflow::Kind::Quit);
+	};
+	audio::play(audio::Sfx::Home);
+	showDialog(std::move(d));
+}
+
+// The one door every way of leaving goes through (core/QuitFlow.h has the table).
+void App::exitRequested(quitflow::Source src) {
+	const bool open = dialog && dialog->stopQuestion;
+#ifdef __wii__
+	constexpr bool isPc = false;
+#else
+	constexpr bool isPc = true;
+#endif
+	if (quitflow::secondCloseForcesExit(src, open, isPc) && !quit_.pending()) {
+		// PC: a second SIGINT / SIGTERM / window close while the question is open is a "yes" (the commit wait still applies).
+		LOG("quit: a second close request while the stop question is open: stopping and exiting");
+		beginQuit(quitflow::Kind::Quit);
+		return;
+	}
+	const quitflow::Decision d = quitflow::route(src, jobsActive(), quit_.pending(), open);
+	switch (d.route) {
+	case quitflow::Route::ExitMenu: openExitMenu(); break;
+	case quitflow::Route::StopQuestion: askStopQuestion(); break;
+	case quitflow::Route::BeginQuit:
+		LOG("quit: %s%s", src == quitflow::Source::Reset ? "Reset" : src == quitflow::Source::Power ? "Power" : "window close",
+		    jobsActive() ? " with a job in line: stopping it first" : "");
+		beginQuit(d.kind);
+		break;
+	case quitflow::Route::Ignore: break;
+	}
+}
+
+void App::beginQuit(quitflow::Kind k) {
+	const char* name = k == quitflow::Kind::PowerOff ? "power off" : k == quitflow::Kind::Reset ? "reset" : "exit";
+	if (!quit_.begin(k, SDL_GetTicks())) {
+		LOG("quit: already leaving; the exit is now: %s", quitflow::Kind::PowerOff == quit_.kind() ? "power off" : quit_.kind() == quitflow::Kind::Reset ? "reset" : "exit");
+		return;
+	}
+	const bool committing = jobs_.committingNow();
+	LOG("quit: leaving (%s); %zu user job(s) in line%s; cancelling what can be cancelled", name, jobs_.snapshot().active,
+	    committing ? ", one of them is committing: waiting for it (it is finished, never cut)" : "");
+	dropDialog(); // an open question or menu goes away without being answered (a job question: the job is cancelled below, which ends its pause)
+	jobs_.beginShutdown(); // queued jobs dropped, the running one cancelled unless it is committing, the install worker asked to stop
+	worker_.cancelAll();   // every net transfer cancelled, so the two waits overlap
+}
+
+// Once per frame while an exit is pending. True: the install worker is joined (or given up on, bounded) and the main loop should end.
+bool App::quitTick() {
+	const uint32_t now = SDL_GetTicks();
+	const bool committing = jobs_.committingNow();
+	quitflow::Stop stop = quitflow::Stop::Waiting;
+	switch (jobs_.pollShutdown()) {
+	case install::Jobs::StopState::Waiting: break;
+	case install::Jobs::StopState::Stopped: stop = quitflow::Stop::Stopped; break;
+	case install::Jobs::StopState::Detached: stop = quitflow::Stop::Detached; break;
+	}
+	const quitflow::Status st = quit_.poll(stop, committing, now);
+	if (st.finished) {
+		LOG("quit: the wait is over after %u ms (install worker %s); leaving the main loop", quit_.waitedMs(now), st.detached ? "given up on" : "joined");
+		return true;
+	}
+	if (st.showDialog) {
+		const install::Device dev = hasAppsDevice() ? appsDevice() : install::Device::Sd;
+		const std::string msg = quitflow::finishingText(st.committing, install::deviceLabel(dev));
+		if (!dialog || dialog->kind != Dialog::Kind::Progress) {
+			Dialog d;
+			d.kind = Dialog::Kind::Progress;
+			d.title = "Finishing up…";
+			d.message = msg;
+			d.cancellable = false;
+			d.pausesMusic = true;
+			LOG("quit: the wait has lasted %u ms: showing \"Finishing up...\" (%s)", quit_.waitedMs(now), st.committing ? "a commit is being finished" : "stopping jobs");
+			showDialog(std::move(d));
+		} else {
+			dialog->message = msg;
+		}
+	}
+	return false;
+}
+
+// The Reset / Power flags (Wii: set by the callbacks, PC: by the dev triggers) and the dev exit triggers.
+void App::systemTick() {
+	switch (platform::takeSystemRequest()) {
+	case platform::SystemRequest::None: break;
+	case platform::SystemRequest::Reset: exitRequested(quitflow::Source::Reset); break;
+	case platform::SystemRequest::PowerOff: exitRequested(quitflow::Source::Power); break;
+	}
+	devExitTick();
+}
+
+// Dev exit triggers (quitafter= closeafter= resetafter= poweroffafter= triggerat=, DEBUGTOOLS builds only). Each performs the real path: HOME then Exit (with
+// the question while a job is in line; answered one frame later), the window's close event, the Reset flag, the Power flag.
+void App::devExitTick() {
+	if (opts.quitAfterMs < 0 && opts.closeAfterMs < 0 && opts.resetAfterMs < 0 && opts.powerOffAfterMs < 0) return;
+#ifdef OPENSHOP_DEBUGTOOLS
+	const uint32_t now = SDL_GetTicks();
+	// Answer the question / menu the quit trigger opened, one frame after it was drawn.
+	if (devExitAnswer_ && dialog && dialog->kind == Dialog::Kind::Message && dialog->buttons.size() == 2) {
+		devExitAnswer_ = false;
+		LOG("Dev exit: answering '%s' with '%s'", dialog->title.c_str(), dialog->buttons[1].c_str());
+		auto cb = std::move(dialog->onChoose);
+		dialog.reset();
+		if (cb) cb(1);
+		return;
+	}
+	if (!devExitStarted_) {
+		quitflow::JobFacts f;
+		for (const install::JobView& v : jobs_.snapshot().line) {
+			if (v.internal || v.state == install::JobState::Queued) continue;
+			f.running = true;
+			f.downloading |= v.stageId == install::Stage::Downloading;
+			f.extracting |= v.stageId == install::Stage::Extracting;
+			f.committing |= v.inCommit;
+			f.question |= v.confirmPending;
+			f.deleting |= v.kind == install::JobKind::Delete;
+		}
+		if (!quitflow::triggerHolds(opts.triggerAt, f)) return;
+		devExitStarted_ = true;
+		devExitBaseMs_ = std::max<uint32_t>(1, now);
+		LOG("Dev exit: the timers start now%s%s", opts.triggerAt.empty() ? " (main loop start)" : " (triggerat=", opts.triggerAt.empty() ? "" : (opts.triggerAt + ")").c_str());
+	}
+	const uint32_t t = now - devExitBaseMs_;
+	if (opts.resetAfterMs >= 0 && !devExitReset_ && t >= (uint32_t)opts.resetAfterMs) {
+		devExitReset_ = true;
+		LOG("Dev exit: simulating the Reset button (%u ms)", t);
+		platform::raiseSystemRequest(platform::SystemRequest::Reset);
+	}
+	if (opts.powerOffAfterMs >= 0 && !devExitPower_ && t >= (uint32_t)opts.powerOffAfterMs) {
+		devExitPower_ = true;
+		LOG("Dev exit: simulating the Power button (%u ms)", t);
+		platform::raiseSystemRequest(platform::SystemRequest::PowerOff);
+	}
+	if (opts.closeAfterMs >= 0 && !devExitClose_ && t >= (uint32_t)opts.closeAfterMs) {
+		devExitClose_ = true;
+		LOG("Dev exit: simulating the window's close button (%u ms)", t);
+		exitRequested(quitflow::Source::WindowClose);
+		if (dialog && dialog->stopQuestion) devExitAnswer_ = true;
+	}
+	if (opts.quitAfterMs >= 0 && !devExitQuit_ && t >= (uint32_t)opts.quitAfterMs) {
+		// HOME does nothing while a dialog is open or a screen change is fading (the real button is ignored then too): try again next frame.
+		if (quit_.pending()) {
+			devExitQuit_ = true;
+		} else if (dialog || fadeDir != 0) {
+			if (!devExitHomeLogged_) LOG("Dev exit: HOME would be ignored now (a dialog is open or the screen is changing); waiting");
+			devExitHomeLogged_ = true;
+		} else {
+			devExitQuit_ = true;
+			LOG("Dev exit: pressing HOME (%u ms)", t);
+			if (!stack.back()->handleHome(*this)) exitRequested(quitflow::Source::Home);
+			if (dialog && dialog->kind == Dialog::Kind::Message) devExitAnswer_ = true;
+		}
+	}
+#endif
 }
 
 void App::comingSoon(const char* what) {
@@ -1090,15 +1333,23 @@ void App::run() {
 		perfMax = std::max(perfMax, (double)dt * 1000.0);
 
 		platform::poll(in, dt, gfx.width());
-		if (in.quit) break;
+		// The window's close button (PC) and the exit key chain: with a job in line this asks first; with none it leaves at once, as before.
+		if (in.quit) exitRequested(quitflow::Source::WindowClose);
+		systemTick(); // Reset / Power flags (Wii callbacks) and the dev exit triggers
 		worker_.drainResults();
-		jobs_.update(); // applies what the install worker reported, starts the next job, rebuilds the snapshot
-		pollFreshApps(); // the stale-catalog refresh's facts, before the index re-matches
-		indexTick();    // the installed-apps index: re-match, (re)start the scan, take its result, learn from finished jobs
-		pollJobToasts();
-		pollConfirmation(); // raises / closes the AwaitingConfirmation question (never mid-transition, never over another dialog)
-		devToastFeed();
-		if (opts.autoRefreshMs >= 0) autoRefreshTick();
+		jobs_.update(); // applies what the install worker reported, starts the next job, rebuilds the snapshot (does nothing once leaving)
+		if (quit_.pending()) {
+			// Leaving (Increment 16): no new work, no questions, no refresh; the frame keeps drawing while the install worker finishes what it
+			// must (a commit) and stops the rest. quitTick() opens the "Finishing up..." dialog when the wait takes a moment.
+			if (quitTick()) break;
+		} else {
+			pollFreshApps(); // the stale-catalog refresh's facts, before the index re-matches
+			indexTick();    // the installed-apps index: re-match, (re)start the scan, take its result, learn from finished jobs
+			pollJobToasts();
+			pollConfirmation(); // raises / closes the AwaitingConfirmation question (never mid-transition, never over another dialog)
+			devToastFeed();
+			if (opts.autoRefreshMs >= 0) autoRefreshTick();
+		}
 #ifdef OPENSHOP_DEBUGTOOLS
 		debuglog::pump();
 #endif
@@ -1131,7 +1382,7 @@ void App::run() {
 				fadeDir = 0;
 			}
 		}
-		ui.inputEnabled = fadeDir == 0;
+		ui.inputEnabled = fadeDir == 0 && !quit_.pending(); // H2: while leaving, nothing under the "Finishing up..." dialog (or the frames before it) reacts
 		ui.setModalDepth(dialog ? 1 : 0);
 		ui.beginFrame(in, dt);
 		icons_->beginFrame(ui.time, loads.generation());
@@ -1148,7 +1399,7 @@ void App::run() {
 		// Toasts: after the screen, UNDER the dialog (its dim covers the toast) and under the white screen fade (the toast washes out with
 		// the page it belongs to, rather than floating over a blank white frame). The timers stand still while a dialog is open, read
 		// AFTER this frame's input, so a toast cannot start in the very frame a dialog opens.
-		toasts_.update(dt, dialog.has_value());
+		toasts_.update(dt, dialog.has_value() || quit_.pending()); // toasts wait behind a dialog, and while an exit is pending
 		switch (toasts_.takeSound()) { // one sound per toast that starts showing; none for a notice
 		case toasts::Sound::Select: audio::play(audio::Sfx::Select); break;
 		case toasts::Sound::Error: audio::play(audio::Sfx::Error); break;

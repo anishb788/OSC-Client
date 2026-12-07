@@ -25,7 +25,7 @@ public:
 	bool handleHome(App& app) override {
 		if (!failed_) return false;
 		LOG("HOME on the error screen: exiting");
-		app.quit();
+		app.quitOrAsk();
 		return true;
 	}
 
@@ -193,7 +193,7 @@ private:
 		// pointer is aimed and no dialog or fade is on top, so it never fights the user or the HOME dialog.
 		ui.focusForDpad(retry);
 		if (pillButton(ui, exit, {cx + gap / 2, by, bw, 48}, platform::exitLabel(), {.fontSize = 19}))
-			app.quit();
+			app.quitOrAsk();
 	}
 
 	LoaderOptions opts_;

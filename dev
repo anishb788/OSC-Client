@@ -49,6 +49,13 @@
 #     --updateall                                 dev-only (M3 Increment 14a review, builds the DEBUGTOOLS variant by itself): once the first installed-apps scan has answered, press My apps' "Update all" without clicking: the same App::queueUpdateAll path as the button, over the apps that have an update and no job in line. With flagged apps (WRITES_TO_NAND / DEPRECATED) among them the combined question still opens; otherwise the updates are queued directly. Fires once per launch. Example: --screen myapps --updateall
 #     --deletestepms <ms>                         dev-only (builds the DEBUGTOOLS variant): pause this long after every removal step of a Delete job (the log lists each step), so a power cut can be staged by hand
 #     --deleteabort <n>                           dev-only (builds the DEBUGTOOLS variant): the process exits at once (no clean-up) after the n-th removal step of a Delete job, like a power cut; the record stays, so starting again shows the app and Delete can be run again
+#     --quitafter <ms>                            dev-only (M3 Increment 16, builds the DEBUGTOOLS variant by itself): presses HOME and chooses Exit after <ms> (from the start of the main loop; with --triggerat, from that moment): the same path as the button, so with a job queued or running the "Downloads are in progress. Stop them and exit?" question opens and the trigger answers it with "Stop and exit" one frame later. The app then cancels what it can, waits for a commit to finish ("Finishing up...") and exits; the DEBUGTOOLS log lists every "[exit]" step after "worker stopped"
+#     --closeafter <ms>                           dev-only (Increment 16): the window's close button (SDL_QUIT) after <ms>: with a job in line it asks the same question (answered the same way), with none it exits at once. Works while a dialog is open
+#     --resetafter <ms>                           dev-only (Increment 16): the console's Reset button (the callback's flag): no question, the graceful exit starts at once and returns to the loader
+#     --poweroffafter <ms>                        dev-only (Increment 16): the console's Power button: no question; after the graceful exit the app calls SYS_ResetSystem(SYS_POWEROFF) (Dolphin: emulation stops, and Dolphin may close; on the PC it just exits)
+#     --triggerat <when>                          with the four above: start their timers when <when> first holds instead of at the start of the main loop: job (a user job is running), download, extract, commit (its commit phase), question (a job question is open), delete (a Delete job is running)
+#     --commitdelayms <ms>                        dev-only (Increment 16, DEBUGTOOLS): a real Install / Update pauses this long inside its commit (after the commit journal is written, before the first rename), to quit during a real commit, e.g. --install TinyLoad --commitdelayms 6000 --triggerat commit --quitafter 1000
+#     --commitwaitms <ms>                         dev-only (Increment 16 review, DEBUGTOOLS): an exit waits only this long (default 30000) for a job that is committing, then gives up on the install worker; with --devjobs 1 --devjobms 20000 --devjobcommit (or --commitdelayms) it makes the "worker detached" exit reachable, e.g. --commitwaitms 500 --triggerat commit --quitafter 1000
 #     --install <slug>                            dev-only (M3 Increments 8 and 8a): once the first catalog is in, queue an Install job for that app exactly as the Download button will (target = the "Show apps on" device; add --appsdevice usb for USB). Downloads <slug>'s archive over plain http into staging, checks its size and MD5, validates and unpacks it, and commits it into <device>/apps/<dir> with a manifest in apps/OpenShop/installed/<slug>.json (logs "installed"). Run it again on an installed app, or on a folder installed by hand whose name is the app's slug, and it is an UPDATE (it waits for the installed-apps scan, then queues an Update job: files the archive ships are replaced, everything else in the folder is kept, and the "<App> updated" toast follows). An archive that writes to a top-level folder the shop did not list (or into an app folder that is already on the card and is not this app's) pauses for a confirmation dialog first; see --undeclared to try it. Works in Dolphin (devstart) and on PC. Good small test apps: TinyLoad (22 KB), Eject_DVD (77 KB), SensorMii (72 KB); with a declared extra folder: gxgeo, wii7800; a few hundred files: see the Increment 8a notes
 #     --badmd5                                    with --install, and for every job Detail's Download / Try again button queues: the job expects a wrong MD5, so it must fail with "The download was damaged. Please try again." and leave nothing behind
 #     --undeclared <folder>                       dev-only (M3 Increment 10, builds the DEBUGTOOLS variant by itself): the installer treats that one top-level folder as NOT listed by the shop, so an archive that really ships it (gxgeo and wii7800 ship /gxgeo and /wii7800) pauses in AwaitingConfirmation and the "Add a new folder?" dialog opens, e.g. --install gxgeo --undeclared gxgeo --screen home
@@ -128,14 +135,14 @@ dkp() {
 # when DEBUGTOOLS changes, so the next plain ./dev run builds the normal variant again.
 probe_make_args() {
 	PROBE_ARGS=()
-	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )); then
+	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )) || [[ -n "$OPT_QUITAFTER$OPT_CLOSEAFTER$OPT_RESETAFTER$OPT_POWEROFFAFTER$OPT_TRIGGERAT$OPT_COMMITDELAYMS$OPT_COMMITWAITMS" ]]; then
 		case " $* " in *" DEBUGTOOLS="*) ;; *) PROBE_ARGS=(DEBUGTOOLS=1) ;; esac
 	fi
 }
 
 build() {
 	probe_make_args "$@"
-	[[ ${#PROBE_ARGS[@]} -eq 0 ]] || info "--commitprobe / --claimprobe / --undeclared / --stalemd5 / --delete / --updateall / --devjobask / --console: building the DEBUGTOOLS variant"
+	[[ ${#PROBE_ARGS[@]} -eq 0 ]] || info "--commitprobe / --claimprobe / --undeclared / --stalemd5 / --delete / --updateall / --devjobask / --console / --quitafter etc.: building the DEBUGTOOLS variant"
 	info "Building $TARGET"
 	if dkp make -j"$(nproc)" ${PROBE_ARGS[@]+"${PROBE_ARGS[@]}"} "$@"; then
 		ok "Built $TARGET.dol"
@@ -304,6 +311,13 @@ devstart_text() {
 	(( OPT_UPDATEALL )) && echo "updateall=1"
 	[[ -n "$OPT_DELETESTEPMS" ]] && echo "deletestepms=$OPT_DELETESTEPMS"
 	[[ -n "$OPT_DELETEABORT" ]] && echo "deleteabort=$OPT_DELETEABORT"
+	[[ -n "$OPT_QUITAFTER" ]] && echo "quitafter=$OPT_QUITAFTER"
+	[[ -n "$OPT_CLOSEAFTER" ]] && echo "closeafter=$OPT_CLOSEAFTER"
+	[[ -n "$OPT_RESETAFTER" ]] && echo "resetafter=$OPT_RESETAFTER"
+	[[ -n "$OPT_POWEROFFAFTER" ]] && echo "poweroffafter=$OPT_POWEROFFAFTER"
+	[[ -n "$OPT_TRIGGERAT" ]] && echo "triggerat=$OPT_TRIGGERAT"
+	[[ -n "$OPT_COMMITDELAYMS" ]] && echo "commitdelayms=$OPT_COMMITDELAYMS"
+	[[ -n "$OPT_COMMITWAITMS" ]] && echo "commitwaitms=$OPT_COMMITWAITMS"
 	return 0
 }
 
@@ -376,8 +390,9 @@ stop_pc() {
 		rm -f build-pc/.pid
 		# The pid file can be stale (the pid may have been reused), so only kill an actual openshop.
 		if [[ "$pid" =~ ^[0-9]+$ && "$(cat "/proc/$pid/comm" 2>/dev/null)" == openshop ]]; then
+			# With a download running, the first TERM only opens the "Stop and exit?" question; a second one (a second close request) answers it.
 			kill "$pid" >/dev/null 2>&1 || true
-			local i; for i in $(seq 1 25); do pid_alive "$pid" || break; sleep 0.2; done
+			local i; for i in $(seq 1 25); do pid_alive "$pid" || break; (( i == 5 )) && kill "$pid" >/dev/null 2>&1; sleep 0.2; done
 			wait "$pid" 2>/dev/null || true
 		fi
 	fi
@@ -392,7 +407,7 @@ launch_pc() {
 		OPENSHOP_MOCKDELAY="$OPT_MOCKDELAY" OPENSHOP_MOCKDROP="$OPT_MOCKDROP" OPENSHOP_MOCKBUMP="$OPT_MOCKBUMP" OPENSHOP_RATELIMIT="$OPT_RATELIMIT" OPENSHOP_CACHETTL="$OPT_CACHETTL" OPENSHOP_API="$OPT_API" OPENSHOP_ICONS="$OPT_ICONS" OPENSHOP_AUTOREFRESH="$OPT_AUTOREFRESH" OPENSHOP_AUTOREFRESHANY="$OPT_AUTOREFRESHANY" OPENSHOP_PERF="$OPT_PERF" OPENSHOP_HEAPPROBE="$OPT_HEAPPROBE" OPENSHOP_STACKPROBE="$OPT_STACKPROBE" \
 		OPENSHOP_COMMITPROBE="$OPT_COMMITPROBE" OPENSHOP_COMMITPROBE_FILES="$OPT_COMMITPROBE_FILES" OPENSHOP_COMMITPROBE_STACK="$OPT_COMMITPROBE_STACK" OPENSHOP_CLAIMPROBE="$OPT_CLAIMPROBE" \
 		OPENSHOP_NETTEST="$OPT_NETTEST" OPENSHOP_NETTESTBG="$OPT_NETTESTBG" OPENSHOP_NETTESTQUIT="$OPT_NETTESTQUIT" \
-		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_CONSOLE="$OPT_CONSOLE" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBFAILFIRST="$OPT_DEVJOBFAILFIRST" OPENSHOP_DEVJOBASK="$OPT_DEVJOBASK" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" OPENSHOP_STALEMD5="$OPT_STALEMD5" OPENSHOP_DEV_DELETE="$OPT_DELETE" OPENSHOP_DEV_UPDATEALL="$OPT_UPDATEALL" OPENSHOP_DELETE_STEP_MS="$OPT_DELETESTEPMS" OPENSHOP_DELETE_ABORT="$OPT_DELETEABORT" "$PC_BIN" &
+		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_CONSOLE="$OPT_CONSOLE" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBFAILFIRST="$OPT_DEVJOBFAILFIRST" OPENSHOP_DEVJOBASK="$OPT_DEVJOBASK" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" OPENSHOP_STALEMD5="$OPT_STALEMD5" OPENSHOP_DEV_DELETE="$OPT_DELETE" OPENSHOP_DEV_UPDATEALL="$OPT_UPDATEALL" OPENSHOP_DELETE_STEP_MS="$OPT_DELETESTEPMS" OPENSHOP_DELETE_ABORT="$OPT_DELETEABORT" OPENSHOP_QUIT_AFTER="$OPT_QUITAFTER" OPENSHOP_CLOSE_AFTER="$OPT_CLOSEAFTER" OPENSHOP_RESET_AFTER="$OPT_RESETAFTER" OPENSHOP_POWEROFF_AFTER="$OPT_POWEROFFAFTER" OPENSHOP_TRIGGER_AT="$OPT_TRIGGERAT" OPENSHOP_COMMIT_DELAY_MS="$OPT_COMMITDELAYMS" OPENSHOP_COMMIT_WAIT_MS="$OPT_COMMITWAITMS" "$PC_BIN" &
 	echo $! > build-pc/.pid
 }
 
@@ -461,7 +476,7 @@ headers() {
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 
 cmd="${1:-}"; shift || true
-START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_CONSOLE=""; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0
+START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_CONSOLE=""; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0; OPT_QUITAFTER=""; OPT_CLOSEAFTER=""; OPT_RESETAFTER=""; OPT_POWEROFFAFTER=""; OPT_TRIGGERAT=""; OPT_COMMITDELAYMS=""; OPT_COMMITWAITMS=""
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--screen)
@@ -524,6 +539,17 @@ while [[ $# -gt 0 ]]; do
 		--delete)
 			OPT_DELETE="${2:-}"
 			[[ "$OPT_DELETE" =~ ^[A-Za-z0-9._-]{1,64}(:(installed|everything|whole))?$ && "$OPT_DELETE" != .* ]] || { err "--delete: needs <slug> or <slug>:installed|everything|whole, e.g. --delete TinyLoad:everything"; exit 1; }
+			shift 2 ;;
+		--quitafter|--closeafter|--resetafter|--poweroffafter|--commitdelayms|--commitwaitms)
+			[[ "${2:-}" =~ ^[0-9]{1,7}$ ]] || { err "$1: needs a number of milliseconds"; exit 1; }
+			case "$1" in
+				--quitafter) OPT_QUITAFTER="$2" ;; --closeafter) OPT_CLOSEAFTER="$2" ;; --resetafter) OPT_RESETAFTER="$2" ;;
+				--poweroffafter) OPT_POWEROFFAFTER="$2" ;; --commitdelayms) OPT_COMMITDELAYMS="$2" ;; --commitwaitms) OPT_COMMITWAITMS="$2" ;;
+			esac
+			shift 2 ;;
+		--triggerat)
+			OPT_TRIGGERAT="${2:-}"
+			[[ "$OPT_TRIGGERAT" =~ ^(job|download|extract|commit|question|delete)$ ]] || { err "--triggerat: job, download, extract, commit, question or delete"; exit 1; }
 			shift 2 ;;
 		--deletestepms|--deleteabort)
 			[[ "${2:-}" =~ ^[0-9]{1,6}$ ]] || { err "$1: needs a number"; exit 1; }

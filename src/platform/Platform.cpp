@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -27,12 +28,14 @@
 
 #ifdef __wii__
 #include <fat.h>
+#include <ogc/audio.h>
 #include <ogc/conf.h>
 #include <ogc/es.h>
 #include <ogc/ipc.h>
 #include <ogc/system.h>
 #include <strings.h>
 #include <ogc/usbstorage.h>
+#include <ogc/video.h>
 #include <wiiuse/wpad.h>
 #else
 #include <pthread.h>
@@ -664,10 +667,79 @@ void initConsole(const std::string& devOverride) {
 
 Console console() { return gConsole; }
 
+// ----- Reset / Power requests and the last steps of leaving (M3 Increment 16) -----
+//
+// FINDINGS (devkitPro's SDL2 for the Wii, disassembled in the devkitpro/devkitppc image, 2026-12-06):
+//   * SDL2main's main() registers SYS_SetResetCallback / SYS_SetPowerCallback / WPAD_SetPowerButtonCallback with callbacks that set
+//     OGC_ResetRequested / OGC_PowerOffRequested, and SDL's OGC_PumpEvents reacts to them: Reset pushes SDL_QUIT, and Power does
+//     SYS_ResetSystem(SYS_POWEROFF) straight from inside the event pump, i.e. in the middle of whatever the install worker is writing.
+//     installSystemCallbacks() takes all three over right after SDL_Init, so SDL's flags never get set and only the main loop decides.
+//   * OGC_VideoQuit (SDL_Quit) free()s both XFBs without blanking the video or waiting for a vertical sync, so the video interface keeps
+//     scanning memory that is handed back at once and then overwritten by the loader: a red-bordered, dark blue picture. quiesceVideo() blanks
+//     the output and waits for the blanking to take effect BEFORE the XFBs are freed (see the red-screen note of Increment 16).
+//   * SDL's audio device close stops its AESND voice and pauses AESND, but the audio DMA keeps running over memory the loader reuses.
+//     stopAudioHardware() unregisters the DMA callback and stops the DMA after SDL_Quit.
+//   * Nothing in the app (or SDL2main) ever unmounts the card: libfat's dvm volumes are not unmounted at exit; a file closed with fclose is
+//     flushed and the journal is fsynced. So there is no unmount step and nothing for a detached worker to race with there.
+namespace {
+std::atomic<uint8_t> gSystemRequest{0}; // SystemRequest, only ever raised (an IRQ callback and the main thread both touch it)
+
+void raise(SystemRequest r) {
+	uint8_t cur = gSystemRequest.load();
+	while ((uint8_t)r > cur && !gSystemRequest.compare_exchange_weak(cur, (uint8_t)r)) {}
+}
+
+#ifdef __wii__
+void onReset(u32, void*) { raise(SystemRequest::Reset); }
+void onPower() { raise(SystemRequest::PowerOff); }
+void onWiimotePower(s32) { raise(SystemRequest::PowerOff); }
+#endif
+} // namespace
+
+void installSystemCallbacks() {
+#ifdef __wii__
+	SYS_SetResetCallback(onReset);
+	SYS_SetPowerCallback(onPower);
+	WPAD_SetPowerButtonCallback(onWiimotePower);
+	LOG("system: Reset / Power callbacks installed (they only set a flag; the main loop takes the graceful path)");
+#endif
+}
+
+SystemRequest takeSystemRequest() { return (SystemRequest)gSystemRequest.exchange(0); }
+
+void raiseSystemRequest(SystemRequest r) { raise(r); }
+
+void quiesceVideo() {
+#ifdef __wii__
+	VIDEO_SetBlack(true);
+	VIDEO_Flush();
+	VIDEO_WaitVSync(); // the blanking takes effect on the next sync; progressive modes need a second one
+	VIDEO_WaitVSync();
+#endif
+}
+
+void stopAudioHardware() {
+#ifdef __wii__
+	AUDIO_RegisterDMACallback(nullptr);
+	AUDIO_StopDMA();
+#endif
+}
+
+void powerOff() {
+#ifdef __wii__
+	// SYS_POWEROFF is 4 in this libogc; SYS_ResetSystem picks Standby or Idle from the system configuration (the "Standby Mode" / "Idle Mode" setting)
+	// by itself, so there is nothing to choose here.
+	SYS_ResetSystem(SYS_POWEROFF, 0, 0);
+#else
+	LOG("system: power off requested; the PC build just exits");
+#endif
+}
+
 #ifdef __wii__
 
 void init(int argc, char** argv) {
 	disableHeapTrim(); // before any large allocation
+	installSystemCallbacks(); // SDL_Init has run: replaces the callbacks SDL2main registered (see "Reset / Power requests" above)
 	LOG("argv[0] raw: %s (argc=%d)", argc > 0 && argv && argv[0] ? argv[0] : "(none)", argc);
 	mountStorage();
 	// HBC passes the full path of boot.dol, e.g. "sd:/apps/OpenShop/boot.dol". A launch from USB shows up here.

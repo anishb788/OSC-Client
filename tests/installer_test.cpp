@@ -130,6 +130,8 @@ static bool hookList(const std::string& dir, std::vector<std::string>& names) {
 }
 
 // One harness: a root, a net worker, Jobs with the Install runner. The preflight is relaxed to loopback URLs the way a test may.
+static std::atomic<uint32_t> g_rigCommitDelayMs{0}; // Installer::Config::devCommitDelayMs for the next Rig (Increment 16)
+
 struct Rig {
 	Temp tmp;
 	std::string root;
@@ -173,6 +175,7 @@ struct Rig {
 			ic.preflight.urlAllowed = [](const std::string& u) { return u.rfind("http://127.0.0.1:", 0) == 0; };
 		}
 		ic.verifyOnly = !full;
+		ic.devCommitDelayMs = g_rigCommitDelayMs;
 		if (g_useRemoveHook) ic.fileOps.remove = &hookRemove;
 		ic.catalogBaseUrl = catalogBase;
 		ic.catalogCacheDir = cacheDir;
@@ -1176,6 +1179,50 @@ static void testCancelExtractAndHandOver() {
 	}
 }
 
+// Increment 16: leaving DURING a real commit. The commit is paused inside (after its journal is written, before the first rename), the exit begins
+// (queued jobs dropped, the net transfers cancelled, the install worker asked to stop) and is polled the way the main loop does; the commit is waited for
+// and finished: the app folder ends fully new, the journal and staging are gone, and the job is Done (never cut, never Cancelled).
+static void testExitDuringRealCommit() {
+	LoopbackServer srv;
+	Temp scratch;
+	const std::string zb = buildZipBytes(scratch, kApp);
+	g_rigCommitDelayMs = 1500;
+	Rig slow(true, true, 20, true);
+	g_rigCommitDelayMs = 0;
+	CHECK(slow.run(fullSpec(slow, srv, zb)).state == JobState::Done); // a first install (it pauses too); the next one is an update
+	const std::string app2 = slow.root + "/apps/fullapp";
+	CHECK(spit(app2 + "/boot.dol", "launchable old version"));
+	const JobId id = slow.jobs.add(JobKind::Install, fullSpec(slow, srv, zb));
+	const JobId queued = slow.jobs.add(JobKind::Install, fullSpec(slow, srv, zb)); // waits behind it: must be dropped
+	CHECK(id != 0 && queued != 0);
+	CHECK(pump(slow.jobs, [&] { return !slow.jobs.snapshot().line.empty() && slow.jobs.snapshot().line[0].id == id && slow.jobs.snapshot().line[0].inCommit; }));
+	CHECK(slow.jobs.committingNow() && slow.journal()); // the commit journal is on the card
+	const uint32_t t0 = now();
+	slow.jobs.beginShutdown();
+	slow.worker.cancelAll();
+	Jobs::StopState st = Jobs::StopState::Waiting;
+	int waited = 0;
+	while (st == Jobs::StopState::Waiting && now() - t0 < 20000) {
+		st = slow.jobs.pollShutdown();
+		if (st == Jobs::StopState::Waiting) {
+			waited++;
+			SDL_Delay(5);
+		}
+	}
+	std::printf("  exit during a real commit (1500 ms pause inside): waited %u ms, %d poll(s)\n", now() - t0, waited);
+	CHECK(st == Jobs::StopState::Stopped && !slow.jobs.detachedWorker());
+	CHECK(now() - t0 > 500); // it waited for the commit
+	CHECK(fileText(app2 + "/boot.dol") == patternBody(150000) && fileText(app2 + "/data/a.bin") == patternBody(70000)); // fully new
+	CHECK(!slow.anyStaging() && !slow.journal());
+	CHECK(fileText(slow.root + "/apps/OpenShop/installed/fullapp.json").find("\"fullapp\"") != std::string::npos);
+	bool sawDone = false, sawQueued = false;
+	for (const JobEntry& e : slow.jobs.queue().history()) { // (the snapshot is no longer rebuilt once the exit began)
+		if (e.id == id) sawDone = e.state == JobState::Done;
+		if (e.id == queued) sawQueued = true;
+	}
+	CHECK(sawDone && !sawQueued); // the running one finished, the queued one is not in the history (dropped)
+}
+
 // A commit step that fails is rolled back by the commit itself: the job fails, nothing changed, staging and journal are gone.
 static void testCommitFailureRollsBack() {
 	LoopbackServer srv;
@@ -1564,6 +1611,7 @@ int main() {
 	testPlanTimeRefusalScrubs();
 	testRecordsUnreadable();
 	testShutdownDuringExtractAndHandOver();
+	testExitDuringRealCommit();
 	testInterruptedLeavesJournal();
 	testLargeArchiveWithManyOtherApps();
 	return checkReport("installer_test");

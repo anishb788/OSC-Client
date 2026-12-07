@@ -155,12 +155,21 @@ public:
 	bool start(const Config& cfg);
 	bool running() const { return started_; }
 	// Phase 1 of shutdown, does not wait: refuses new jobs, drops queued ones, requests cancel of the running one (unless it is
-	// committing) and asks the worker to stop. App::shutdown calls it, then asks the net worker to cancel, then shutdown(), so the
+	// committing) and asks the worker to stop. App's pending-quit state calls it, then asks the net worker to cancel, so the
 	// waits overlap. Idempotent.
 	void beginShutdown();
-	// beginShutdown(), then waits (bounded: commitWaitMs while committing, exitWaitMs otherwise) for the worker and joins it. A
-	// worker that does not stop in time is detached and logged; the journal makes a cut commit recoverable. Main thread.
-	// (Increment 16 moves this wait out of App::shutdown into the pending-quit state.)
+	// Phase 2, non-blocking, once per frame while the app is leaving (App's pending-quit state, Increment 16): calls beginShutdown() if
+	// that has not happened, then checks the install worker. Stopped = it exited and was joined. Detached = it did not stop within the
+	// budget (commitWaitMs while committing, exitWaitMs otherwise, from beginShutdown) and was given up on (logged; the journal makes a cut
+	// commit recoverable). Waiting = keep drawing and ask again. After Stopped / Detached the answer stays the same. Main thread.
+	enum class StopState { Waiting, Stopped, Detached };
+	StopState pollShutdown();
+	// True when pollShutdown() gave up on the worker: it may still write, so nothing may be unmounted or torn down under it.
+	bool detachedWorker() const { return detached_; }
+	// The running job is in a commit phase (it cannot be cancelled, so a shutdown waits for it). False once the system stopped.
+	bool committingNow() const;
+	// beginShutdown(), then pollShutdown() until it is no longer Waiting (blocks the calling thread: tests, and App::shutdown as a
+	// last resort when the main loop ended without the pending-quit state). Main thread.
 	void shutdown();
 
 	// ---- the pipeline driver ----
@@ -230,6 +239,9 @@ private:
 	bool started_ = false, stopping_ = false;
 	uint32_t shutdownT0_ = 0;
 	bool stuckAtShutdown_ = false;
+	bool detached_ = false;
+	bool sawCommit_ = false, commitEnded_ = false; // pollShutdown: a commit was seen, and then ended (the short budget restarts from commitEndMs_)
+	uint32_t commitEndMs_ = 0;
 	uint32_t lastLogMs_ = 0;
 	std::map<JobId, JobState> logged_; // last state logged per job (transitions only)
 };

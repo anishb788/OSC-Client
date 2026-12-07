@@ -49,6 +49,23 @@ void stackProbe();
 // thread. Before initConsole: Wii. Dolphin and the PC build report Wii.
 void initConsole(const std::string& devOverride);
 Console console();
+// ---- Reset / Power / the last steps of leaving (M3 Increment 16; findings in Platform.cpp) ----
+// Wii: the console's Reset button and Power button (and the Wii Remote's power button) only raise a flag from their callbacks; the main loop
+// takes it with takeSystemRequest() once per frame and starts the graceful exit. PC: nothing raises one except the dev triggers
+// (raiseSystemRequest, DEBUGTOOLS builds only call it). Never both: PowerOff wins over Reset when both are pending.
+enum class SystemRequest : unsigned char { None = 0, Reset = 1, PowerOff = 2 };
+// Replaces the callbacks SDL2main registered (Wii; call after SDL_Init). platform::init() does it. No-op on the PC.
+void installSystemCallbacks();
+// Main thread: the strongest request since the last call, and clears it.
+SystemRequest takeSystemRequest();
+void raiseSystemRequest(SystemRequest r);
+// Wii: blanks the video output and waits for it to take effect. Call BEFORE the framebuffers are freed (Gfx::shutdown / SDL_Quit): otherwise
+// the video interface scans freed memory while the loader overwrites it (the red screen on exit). No-op on the PC.
+void quiesceVideo();
+// Wii: stops the audio DMA (after SDL_Quit has closed SDL's device). No-op on the PC.
+void stopAudioHardware();
+// Wii: SYS_ResetSystem(SYS_POWEROFF). Call last, after everything was torn down. PC: logs and returns.
+void powerOff();
 // Pumps SDL events and fills `in` for this frame. layoutW is the logical width.
 void poll(Input& in, float dt, int layoutW);
 bool widescreen();

@@ -9,7 +9,7 @@
 //      (mock, offline, refresh) are on unless the value is "0", "false", "no" or "off"; fail, topbar, mockdelay
 //      and ratelimit take the values described next to their fields.
 //   2. <dataDir>/devstart (Wii, written by `./dev`; env vars don't reach Dolphin): one key=value
-//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, mockdrop, mockbump, ratelimit, cachettl, api, icons, autorefresh, autorefreshany, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, console, devjobs, devjobms, devjobfail, devjobask, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort. A line without '=' is a bare screen name
+//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, mockdrop, mockbump, ratelimit, cachettl, api, icons, autorefresh, autorefreshany, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, console, devjobs, devjobms, devjobfail, devjobask, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort, quitafter, closeafter, resetafter, poweroffafter, triggerat, commitdelayms, commitwaitms. A line without '=' is a bare screen name
 //      (the old one-line format).
 struct DevOptions {
 	std::string screen; // "" = normal start; "detail:<slug>" opens that app's Detail screen (plain "detail" opens the featured app)
@@ -183,6 +183,23 @@ struct DevOptions {
 	// deleteabort=<n> (env OPENSHOP_DELETE_ABORT; DEBUGTOOLS only): after the n-th removal step of a Delete job the process exits at once
 	// (std::_Exit, no clean-up of any kind: a power cut as far as the card is concerned). 0 / unset = off.
 	int deleteAbortAfter = 0;
+	// Exit triggers (M3 Increment 16; env OPENSHOP_QUIT_AFTER, _CLOSE_AFTER, _RESET_AFTER, _POWEROFF_AFTER, _TRIGGER_AT; DEBUGTOOLS only: a release build ignores them with a log
+	// line). Each simulates one way of leaving, so the exit paths can be tried without pressing anything (-1 = off, 0 = at once):
+	//   quitafter=<ms>     the user presses HOME and chooses Exit: the same path as the button (the exit menu, or the "stop them and exit?" question while a job is
+	//                      queued or running; the trigger answers that question with the Exit button one frame later)
+	//   closeafter=<ms>    the window's close button / SDL_QUIT (works while a dialog is open; PC only has a window, but the path is the same on the Wii)
+	//   resetafter=<ms>    the console's Reset button (the callback's flag; no question)
+	//   poweroffafter=<ms> the console's Power button (the callback's flag; no question; ends in SYS_ResetSystem(SYS_POWEROFF) on the Wii, a plain exit on the PC)
+	// The timers count from when the main loop starts, or, with triggerat=<when>, from the first frame the condition holds: job (a user job is running),
+	// download (it is downloading), extract, commit (its commit phase), question (a job question is open), delete (a Delete job is running).
+	int quitAfterMs = -1, closeAfterMs = -1, resetAfterMs = -1, powerOffAfterMs = -1;
+	std::string triggerAt;
+	// commitdelayms=<ms> (env OPENSHOP_COMMIT_DELAY_MS; DEBUGTOOLS builds only): a real Install / Update pauses this long inside its commit phase (after the commit
+	// journal is written, before the first rename), so an exit during the commit can be tried against a real install. 0 = off.
+	int commitDelayMs = 0;
+	// commitwaitms=<ms> (env OPENSHOP_COMMIT_WAIT_MS; DEBUGTOOLS builds only): how long an exit waits for a job that is committing before it gives up on the install
+	// worker (the default is 30 s). A small value (with devjobcommit / commitdelayms) makes the "worker detached" exit path testable. 0 = the default.
+	int commitWaitMs = 0;
 
 	static DevOptions load(const std::string& dataDir);
 	// Parses the devstart file text into `o`. Exposed separately so it can be tested without files.

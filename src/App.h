@@ -12,6 +12,7 @@
 #include "catalog/CatalogLoader.h"
 #include "catalog/LoadTracker.h"
 #include "core/DevOptions.h"
+#include "core/QuitFlow.h"
 #include "gfx/Gfx.h"
 #include "gfx/IconCache.h"
 #include "gfx/Text.h"
@@ -90,6 +91,8 @@ struct Dialog {
 	std::function<void()> onCancel;
 	// Background music is paused while this dialog is open and resumes when it closes (by any path).
 	bool pausesMusic = false;
+	// The "Downloads are in progress. Stop them and exit?" question (Increment 16): a second exit request (the window's close button) does not open another one.
+	bool stopQuestion = false;
 };
 
 class App {
@@ -220,11 +223,23 @@ public:
 	toasts::Toasts& toasts() { return toasts_; }
 	// HomeScreen calls this on every frame it draws; the first one raises the apps-device fallback notice (once per session).
 	void homeShown();
-	void quit() { quitRequested = true; }
+	// Starts the pending-quit state (Increment 16): no question is asked (the caller already knows the user wants to leave). Queued jobs are dropped, what
+	// can be cancelled is cancelled, and the main loop keeps drawing (a "Finishing up..." dialog after 300 ms) until the install worker is joined or
+	// given up on; then run() returns and shutdown() tears the rest down. Use quitPrompt() to ask first.
+	void quit();
+	// Window close (PC: the close button, SDL_QUIT) and the console's Reset / Power buttons all end up in the same pending-quit state; see core/QuitFlow.h.
+	// What the exit turns into once everything is torn down: return to the loader, or SYS_ResetSystem(SYS_POWEROFF) (main() acts on it after shutdown()).
+	quitflow::Kind exitKind() const { return quit_.kind(); }
+	bool exitPending() const { return quit_.pending(); }
 	// A dialog opened while the LoadingScreen is on top (App's HOME menu) must never capture `AppEntry` pointers or
 	// references: the catalog may be replaced underneath it, and the handover to Home waits for the dialog.
 	void showDialog(Dialog d);
-	void quitPrompt(); // "Exit OpenShop?" confirmation
+	// HOME / Exit / Back on Home: "Exit OpenShop?" with nothing to stop, "Downloads are in progress. Stop them and exit?" while a user job is queued or running
+	// (Increment 16); ignored while an exit is already pending.
+	void quitPrompt();
+	// "Leave now, no menu": nothing in line -> the exit starts at once; a user job queued or running -> the stop question first (same route as the window's close
+	// button). For screens that exit without an "Exit OpenShop?" menu (the loading error screen).
+	void quitOrAsk();
 
 	// The top bar every browsing screen draws instead of calling drawTopBar directly: fills in which action
 	// buttons are visible (none by default; `topbar=all` previews all three), draws, and dispatches a click.
@@ -250,6 +265,19 @@ public:
 
 private:
 	void drawDialog();
+	// ---- leaving (Increment 16) ----
+	bool jobsActive() const { return jobs_.snapshot().active > 0; } // a user job is queued or running
+	void openExitMenu();
+	void askStopQuestion();
+	void exitRequested(quitflow::Source src); // the one door: HOME, window close, Reset, Power all come through the routing table in core/QuitFlow.h
+	void beginQuit(quitflow::Kind k);
+	bool quitTick(); // once per frame while pending; true when the main loop should end now
+	void systemTick(); // the Reset / Power flags and the dev exit triggers
+	void devExitTick();
+	quitflow::QuitFlow quit_;
+	bool devExitStarted_ = false, devExitQuit_ = false, devExitClose_ = false, devExitReset_ = false, devExitPower_ = false, devExitHomeLogged_ = false;
+	bool devExitAnswer_ = false; // quitafter: answer the question / menu with its Exit button one frame after it opened
+	uint32_t devExitBaseMs_ = 0; // 0 = the trigger condition has not held yet
 	// Closes the dialog without a button choice: a Progress dialog's onCancel is called; a Message dialog is dropped without
 	// calling onChoose.
 	void dropDialog();

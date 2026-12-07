@@ -2,7 +2,9 @@
 #include "install/Installer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 
 #include <SDL_mutex.h>
@@ -29,6 +31,17 @@ namespace install {
 namespace {
 
 constexpr uint32_t kWaitSliceMs = 100; // how often the runner looks at cancel, progress and the net job while it waits
+
+#if OPENSHOP_INSTALLER_TESTHOOKS
+// Installer::Config::devCommitDelayMs: Commit's onPhase hook is a plain function pointer, so the delay travels in a global (one commit runs at a time).
+std::atomic<uint32_t> gDevCommitDelayMs{0};
+void devCommitPause(const char* phase) {
+	if (std::strcmp(phase, "journal") != 0) return; // the commit journal is written: from here a cut would need recovery, so this is the window to quit in
+	const uint32_t ms = gDevCommitDelayMs.load();
+	LOG("install: dev commit delay: pausing %u ms inside the commit (journal written, no rename yet)", ms);
+	SDL_Delay(ms);
+}
+#endif
 
 // The copy of the download's result that the net worker hands to the runner (nothing in it points into the job or the sink).
 struct DownloadShared {
@@ -622,6 +635,12 @@ TaskOutcome extractAndCommit(const Installer::Config& c, const JobSpec& spec, Ru
 	in.plan = plan;
 	in.removeRoots = c.removeRoots;
 	in.fileOps = c.fileOps;
+#if OPENSHOP_INSTALLER_TESTHOOKS
+	if (c.devCommitDelayMs) {
+		gDevCommitDelayMs.store(c.devCommitDelayMs);
+		in.onPhase = &devCommitPause;
+	}
+#endif
 	guard.release(); // from here the commit's own cleanup owns the staging dir and the journal
 	const CommitResult cr = commit(in);
 	if (!cr.ok) {

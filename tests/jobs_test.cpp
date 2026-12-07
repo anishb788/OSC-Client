@@ -352,6 +352,109 @@ static void testShutdown() {
 	}
 }
 
+// Increment 16: pollShutdown() is the non-blocking half of shutdown(): the main loop keeps running while the worker finishes or is given up on.
+static void testPollShutdown() {
+	Temp t;
+	{
+		// A job that can be cancelled: every call returns at once, the answer turns Stopped within the exit budget, and it stays that way.
+		Jobs j;
+		CHECK(j.start(cfgFor(t.path)));
+		j.queueDevSleeps(3, 30000, false, false, t.path);
+		CHECK(pump(j, [&] { return !j.snapshot().line.empty() && j.snapshot().line[0].total > 0; }));
+		CHECK(!j.committingNow());
+		const uint32_t t0 = now();
+		uint32_t worstCall = 0;
+		Jobs::StopState st = Jobs::StopState::Waiting;
+		int calls = 0;
+		while (st == Jobs::StopState::Waiting && now() - t0 < 3000) {
+			const uint32_t c0 = now();
+			st = j.pollShutdown();
+			worstCall = std::max(worstCall, now() - c0);
+			calls++;
+			if (st == Jobs::StopState::Waiting) SDL_Delay(2);
+		}
+		std::printf("  pollShutdown during a 30 s Sleep job: %u ms, %d call(s), slowest call %u ms\n", now() - t0, calls, worstCall);
+		CHECK(st == Jobs::StopState::Stopped);
+		CHECK(now() - t0 < 1000);
+		CHECK(worstCall < 100); // it never waits inside the call
+		CHECK(!j.detachedWorker() && !j.running());
+		CHECK(j.queue().activeCount() == 0);
+		CHECK(j.pollShutdown() == Jobs::StopState::Stopped && j.pollShutdown() == Jobs::StopState::Stopped);
+		j.shutdown(); // after pollShutdown: a no-op
+	}
+	{
+		// A commit in progress is waited for, not cut: Waiting while it runs (and committingNow says so), then Stopped, the job Done.
+		Jobs j;
+		CHECK(j.start(cfgFor(t.path)));
+		j.queueDevSleeps(2, 1000, false, true, t.path); // the second half (500 ms) is the commit phase
+		CHECK(pump(j, [&] { return !j.snapshot().line.empty() && j.snapshot().line[0].inCommit; }));
+		CHECK(j.committingNow());
+		const uint32_t t0 = now();
+		int waiting = 0;
+		Jobs::StopState st = Jobs::StopState::Waiting;
+		while (st == Jobs::StopState::Waiting && now() - t0 < 5000) {
+			st = j.pollShutdown();
+			if (st == Jobs::StopState::Waiting) {
+				waiting++;
+				CHECK(j.committingNow());
+				SDL_Delay(5);
+			}
+		}
+		std::printf("  pollShutdown during a simulated commit: %u ms, waited %d poll(s)\n", now() - t0, waiting);
+		CHECK(st == Jobs::StopState::Stopped && !j.detachedWorker());
+		CHECK(waiting > 5); // the main loop would have drawn that many frames meanwhile
+		CHECK(!j.queue().history().empty() && j.queue().history()[0].state == JobState::Done);
+		CHECK(j.queue().activeCount() == 0); // the job queued behind it was dropped
+		CHECK(!j.committingNow());
+	}
+	{
+		// A commit that outlasts the budget is given up on: Detached, remembered, and shutdown() afterwards returns at once.
+		Jobs j;
+		Jobs::Config c = cfgFor(t.path);
+		c.commitWaitMs = 100;
+		CHECK(j.start(c));
+		j.queueDevSleeps(1, 1200, false, true, t.path);
+		CHECK(pump(j, [&] { return !j.snapshot().line.empty() && j.snapshot().line[0].inCommit; }));
+		const uint32_t t0 = now();
+		Jobs::StopState st = Jobs::StopState::Waiting;
+		while (st == Jobs::StopState::Waiting && now() - t0 < 3000) {
+			st = j.pollShutdown();
+			if (st == Jobs::StopState::Waiting) SDL_Delay(5);
+		}
+		CHECK(st == Jobs::StopState::Detached && j.detachedWorker());
+		CHECK(now() - t0 >= 100 && now() - t0 < 600);
+		CHECK(j.pollShutdown() == Jobs::StopState::Detached);
+		const uint32_t t1 = now();
+		j.shutdown();
+		CHECK(now() - t1 < 50);
+		SDL_Delay(1300); // the abandoned thread finishes on its own, after the Jobs object may be gone
+	}
+	{
+		// L1: a commit that lasts longer than exitWaitMs and then completes is Stopped, never Detached (exitWaitMs counts from the commit's end).
+		Jobs j;
+		Jobs::Config c = cfgFor(t.path);
+		c.exitWaitMs = 1500;
+		c.commitWaitMs = 10000;
+		CHECK(j.start(c));
+		j.queueDevSleeps(2, 5000, false, true, t.path); // the second half (2.5 s) is the commit phase
+		CHECK(pump(j, [&] { return !j.snapshot().line.empty() && j.snapshot().line[0].inCommit; }, 5000));
+		const uint32_t t0 = now();
+		Jobs::StopState st = Jobs::StopState::Waiting;
+		while (st == Jobs::StopState::Waiting && now() - t0 < 8000) {
+			st = j.pollShutdown();
+			if (st == Jobs::StopState::Waiting) SDL_Delay(5);
+		}
+		std::printf("  pollShutdown: a 2.5 s commit with exitWaitMs 1500: %u ms\n", now() - t0);
+		CHECK(st == Jobs::StopState::Stopped && !j.detachedWorker());
+		CHECK(now() - t0 > 1500);
+	}
+	{
+		// Never started: nothing to wait for.
+		Jobs j;
+		CHECK(j.pollShutdown() == Jobs::StopState::Stopped && !j.detachedWorker() && !j.committingNow());
+	}
+}
+
 // A Refresh (or anything else the UI does) cannot touch the job system: the same ids finish, and update() never waits.
 static void testMainThreadNeverBlocks() {
 	Temp t;
@@ -1298,6 +1401,7 @@ int main() {
 	testDevStages();
 	testCancel();
 	testShutdown();
+	testPollShutdown();
 	testMainThreadNeverBlocks();
 	testNoRunnerAndThrow();
 	testJournalRefusal();

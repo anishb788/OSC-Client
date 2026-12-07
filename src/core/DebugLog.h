@@ -20,6 +20,9 @@ void openFile(const std::string& path);
 void pump();
 // Main thread: pumps, then closes the file.
 void closeFile();
+// Main thread: pumps, then fflush + fsync on the file(s), so every line pushed so far is on the card when this returns. For the exit steps (Increment 16:
+// a hang or a crash on the way out shows the last step reached); per-frame pump() only fflushes.
+void flushNow();
 // Main thread. Also copies every line from now on into `path` (a per-test log), until endSection(). Lines pushed
 // before this call never go to the new file. Returns false if the file couldn't be created.
 bool beginSection(const std::string& path);

@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <deque>
 
+#include <unistd.h>
+
 namespace debuglog {
 namespace {
 constexpr size_t kCap = 600;
@@ -95,6 +97,19 @@ void closeFile() {
 	endSection();
 	if (g_file) std::fclose(g_file);
 	g_file = nullptr;
+}
+
+void flushNow() {
+	// No lock held across the fflush / fsync on purpose: g_file and g_section are only ever assigned on the main thread (openFile, beginSection,
+	// endSection, closeFile), which is the only caller here, and other threads touch only the line ring under the lock (push). pump() takes the lock
+	// itself for the ring. Holding it over an fsync (slow on a card) would stall every logging thread for no gain.
+	pump();
+	for (std::FILE* f : {g_file, g_section}) {
+		if (!f) continue;
+		std::fflush(f);
+		const int fd = ::fileno(f);
+		if (fd >= 0) (void)::fsync(fd); // a card that cannot fsync (ENOSYS) just keeps the fflush
+	}
 }
 
 void tail(std::vector<std::string>& out, size_t max) {

@@ -97,6 +97,8 @@ run_pass detail detail:cavex
 run_pass myapps myapps
 ASKPASS=1
 BIN=build-pc-san-debug/openshop
-run_pass question home OPENSHOP_DEVJOBASK=1
+# Increment 16: with a job in line (here the paused question job) a SIGINT / window close now ASKS "Stop them and exit?" instead of quitting, and nothing answers it in
+# a headless run. So this pass leaves through the dev close trigger (closeafter=, the same path: the question opens, the trigger answers it, the job is cancelled, exit 0).
+run_pass question home OPENSHOP_DEVJOBASK=1 OPENSHOP_CLOSE_AFTER=$(( (SECS - 4) * 1000 ))
 (( fail == 0 )) && echo "refresh survival check: OK" || echo "refresh survival check: FAILED"
 exit $fail

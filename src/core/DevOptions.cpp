@@ -31,6 +31,19 @@ int parseNonNegative(const std::string& v) {
 	return n;
 }
 
+// An exit trigger delay in ms (Increment 16): -1 (off) for anything that is not a number, capped at an hour.
+int parseTrigger(const std::string& v) {
+	const int n = parseNonNegative(v);
+	return n < 0 ? -1 : std::min(n, 3600000);
+}
+
+// The condition the exit triggers wait for: "" (the main loop start) for anything unknown.
+std::string parseTriggerAt(const std::string& v) {
+	for (const char* ok : {"job", "download", "extract", "commit", "question", "delete"})
+		if (v == ok) return v;
+	return {};
+}
+
 // Plain stdio and getenv (no SDL or platform layer) so the host tests can link this file on its own.
 bool readSmallFile(const std::string& path, std::string& out) {
 	std::FILE* f = std::fopen(path.c_str(), "rb");
@@ -107,6 +120,13 @@ void DevOptions::parseFile(const std::string& text, DevOptions& o) {
 		else if (key == "updateall") o.updateAll = truthy(val);
 		else if (key == "deletestepms") o.deleteStepMs = std::clamp(parseNonNegative(val), 0, 60000);
 		else if (key == "deleteabort") o.deleteAbortAfter = std::clamp(parseNonNegative(val), 0, 100000);
+		else if (key == "quitafter") o.quitAfterMs = parseTrigger(val);
+		else if (key == "closeafter") o.closeAfterMs = parseTrigger(val);
+		else if (key == "resetafter") o.resetAfterMs = parseTrigger(val);
+		else if (key == "poweroffafter") o.powerOffAfterMs = parseTrigger(val);
+		else if (key == "triggerat") o.triggerAt = parseTriggerAt(val);
+		else if (key == "commitdelayms") o.commitDelayMs = std::clamp(parseNonNegative(val), 0, 120000);
+		else if (key == "commitwaitms") o.commitWaitMs = std::clamp(parseNonNegative(val), 0, 120000);
 	}
 }
 
@@ -159,6 +179,13 @@ DevOptions DevOptions::load(const std::string& dataDir) {
 	if (const char* v = std::getenv("OPENSHOP_DEV_UPDATEALL"); v && *v) o.updateAll = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_DELETE_STEP_MS"); v && *v) o.deleteStepMs = std::clamp(parseNonNegative(v), 0, 60000);
 	if (const char* v = std::getenv("OPENSHOP_DELETE_ABORT"); v && *v) o.deleteAbortAfter = std::clamp(parseNonNegative(v), 0, 100000);
+	if (const char* v = std::getenv("OPENSHOP_QUIT_AFTER"); v && *v) o.quitAfterMs = parseTrigger(v);
+	if (const char* v = std::getenv("OPENSHOP_CLOSE_AFTER"); v && *v) o.closeAfterMs = parseTrigger(v);
+	if (const char* v = std::getenv("OPENSHOP_RESET_AFTER"); v && *v) o.resetAfterMs = parseTrigger(v);
+	if (const char* v = std::getenv("OPENSHOP_POWEROFF_AFTER"); v && *v) o.powerOffAfterMs = parseTrigger(v);
+	if (const char* v = std::getenv("OPENSHOP_TRIGGER_AT"); v && *v) o.triggerAt = parseTriggerAt(v);
+	if (const char* v = std::getenv("OPENSHOP_COMMIT_DELAY_MS"); v && *v) o.commitDelayMs = std::clamp(parseNonNegative(v), 0, 120000);
+	if (const char* v = std::getenv("OPENSHOP_COMMIT_WAIT_MS"); v && *v) o.commitWaitMs = std::clamp(parseNonNegative(v), 0, 120000);
 	return o;
 }
 
@@ -189,6 +216,9 @@ std::string DevOptions::describe() const {
 	       (undeclared.empty() ? std::string() : " undeclared=" + undeclared) + (staleMd5.empty() ? std::string() : " stalemd5=" + staleMd5) + (deleteSlug.empty() ? std::string() : " delete=" + deleteSlug) + (updateAll ? " updateall=1" : "") +
 	       (deleteStepMs > 0 ? " deletestepms=" + std::to_string(deleteStepMs) : std::string()) +
 	       (deleteAbortAfter > 0 ? " deleteabort=" + std::to_string(deleteAbortAfter) : std::string()) +
+	       (quitAfterMs >= 0 ? " quitafter=" + std::to_string(quitAfterMs) : std::string()) + (closeAfterMs >= 0 ? " closeafter=" + std::to_string(closeAfterMs) : std::string()) +
+	       (resetAfterMs >= 0 ? " resetafter=" + std::to_string(resetAfterMs) : std::string()) + (powerOffAfterMs >= 0 ? " poweroffafter=" + std::to_string(powerOffAfterMs) : std::string()) +
+	       (triggerAt.empty() ? std::string() : " triggerat=" + triggerAt) + (commitDelayMs > 0 ? " commitdelayms=" + std::to_string(commitDelayMs) : std::string()) + (commitWaitMs > 0 ? " commitwaitms=" + std::to_string(commitWaitMs) : std::string()) +
 	       (nettest.empty() && nettestBg.empty() ? std::string() : " nettest=" + nettest + " nettestbg=" + nettestBg + " nettestquit=" + (nettestQuit ? "1" : "0"));
 }
 
@@ -237,6 +267,13 @@ std::string DevOptions::active() const {
 	if (updateAll) add("updateall=1");
 	if (deleteStepMs > 0) add("deletestepms=" + std::to_string(deleteStepMs));
 	if (deleteAbortAfter > 0) add("deleteabort=" + std::to_string(deleteAbortAfter));
+	if (quitAfterMs >= 0) add("quitafter=" + std::to_string(quitAfterMs));
+	if (closeAfterMs >= 0) add("closeafter=" + std::to_string(closeAfterMs));
+	if (resetAfterMs >= 0) add("resetafter=" + std::to_string(resetAfterMs));
+	if (powerOffAfterMs >= 0) add("poweroffafter=" + std::to_string(powerOffAfterMs));
+	if (!triggerAt.empty()) add("triggerat=" + triggerAt);
+	if (commitDelayMs > 0) add("commitdelayms=" + std::to_string(commitDelayMs));
+	if (commitWaitMs > 0) add("commitwaitms=" + std::to_string(commitWaitMs));
 	if (testBadMd5) add("badmd5=1"); // it also applies to Detail's Download and Try again, so it counts without install=
 	if (!nettest.empty() || !nettestBg.empty() || nettestQuit) add("nettest=" + nettest + " nettestbg=" + nettestBg);
 	return out;

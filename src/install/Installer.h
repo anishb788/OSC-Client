@@ -126,6 +126,9 @@ public:
 		// Tests and the DEBUGTOOLS dev option undeclared=<folder> (Increment 10): the shop's subdirectory hint is treated as NOT listing this
 		// top-level folder (case-insensitive), so an archive that really ships it reaches AwaitingConfirmation with it as undeclared.
 		std::string devUndeclared;
+		// Tests and the DEBUGTOOLS dev option commitdelayms=<ms> (Increment 16): the commit pauses this long after its journal is written and before the
+		// first rename, so an exit during a REAL commit can be tried (the app waits for it, "Finishing up...").
+		uint32_t devCommitDelayMs = 0;
 		// Tests: replaces fwrite for the extracted data (an injected ENOSPC).
 		size_t (*zipWriteFn)(const void*, size_t, size_t, std::FILE*) = nullptr;
 #endif

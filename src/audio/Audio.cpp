@@ -145,4 +145,15 @@ void setMusicSuspended(bool suspended) {
 	}
 	applyMusicState();
 }
+
+#ifdef OPENSHOP_DEBUGTOOLS
+ExitState exitState() {
+	ExitState st;
+	if (!gOpen) return st;
+	st.sfxPlaying = Mix_Playing(-1);
+	st.musicPlaying = Mix_PlayingMusic() != 0;
+	st.musicPaused = Mix_PausedMusic() != 0;
+	return st;
+}
+#endif
 } // namespace audio

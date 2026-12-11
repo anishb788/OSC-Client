@@ -50,6 +50,9 @@ int parseAudioBuf(const std::string& v) {
 	return n >= 256 && n <= 8192 && (n & (n - 1)) == 0 ? n : 0;
 }
 
+// exitwatch: "2" = write at every tick, any other truthy value = 1 (write only while stuck), else off.
+int parseExitWatch(const std::string& v) { return v == "2" ? 2 : (truthy(v) ? 1 : 0); }
+
 // Plain stdio and getenv (no SDL or platform layer) so the host tests can link this file on its own.
 bool readSmallFile(const std::string& path, std::string& out) {
 	std::FILE* f = std::fopen(path.c_str(), "rb");
@@ -135,6 +138,9 @@ void DevOptions::parseFile(const std::string& text, DevOptions& o) {
 		else if (key == "commitwaitms") o.commitWaitMs = std::clamp(parseNonNegative(val), 0, 120000);
 		else if (key == "stepms") o.stepMs = std::clamp(parseNonNegative(val), 0, 1000);
 		else if (key == "audiobuf") o.audioBuf = parseAudioBuf(val);
+		else if (key == "exitwatch") o.exitWatch = parseExitWatch(val);
+		else if (key == "exittest") o.exitTest = truthy(val);
+		else if (key == "exitprobehold") o.exitProbeHold = std::clamp(parseNonNegative(val), 0, 60000);
 	}
 }
 
@@ -196,6 +202,9 @@ DevOptions DevOptions::load(const std::string& dataDir) {
 	if (const char* v = std::getenv("OPENSHOP_COMMIT_WAIT_MS"); v && *v) o.commitWaitMs = std::clamp(parseNonNegative(v), 0, 120000);
 	if (const char* v = std::getenv("OPENSHOP_STEP_MS"); v && *v) o.stepMs = std::clamp(parseNonNegative(v), 0, 1000);
 	if (const char* v = std::getenv("OPENSHOP_AUDIO_BUF"); v && *v) o.audioBuf = parseAudioBuf(v);
+	if (const char* v = std::getenv("OPENSHOP_EXIT_WATCH"); v && *v) o.exitWatch = parseExitWatch(v);
+	if (const char* v = std::getenv("OPENSHOP_EXIT_TEST"); v && *v) o.exitTest = truthy(v);
+	if (const char* v = std::getenv("OPENSHOP_EXIT_PROBE_HOLD"); v && *v) o.exitProbeHold = std::clamp(parseNonNegative(v), 0, 60000);
 	return o;
 }
 
@@ -228,7 +237,7 @@ std::string DevOptions::describe() const {
 	       (deleteAbortAfter > 0 ? " deleteabort=" + std::to_string(deleteAbortAfter) : std::string()) +
 	       (quitAfterMs >= 0 ? " quitafter=" + std::to_string(quitAfterMs) : std::string()) + (closeAfterMs >= 0 ? " closeafter=" + std::to_string(closeAfterMs) : std::string()) +
 	       (resetAfterMs >= 0 ? " resetafter=" + std::to_string(resetAfterMs) : std::string()) + (powerOffAfterMs >= 0 ? " poweroffafter=" + std::to_string(powerOffAfterMs) : std::string()) +
-	       (triggerAt.empty() ? std::string() : " triggerat=" + triggerAt) + (commitDelayMs > 0 ? " commitdelayms=" + std::to_string(commitDelayMs) : std::string()) + (commitWaitMs > 0 ? " commitwaitms=" + std::to_string(commitWaitMs) : std::string()) + (stepMs > 0 ? " stepms=" + std::to_string(stepMs) : std::string()) + (audioBuf > 0 ? " audiobuf=" + std::to_string(audioBuf) : std::string()) +
+	       (triggerAt.empty() ? std::string() : " triggerat=" + triggerAt) + (commitDelayMs > 0 ? " commitdelayms=" + std::to_string(commitDelayMs) : std::string()) + (commitWaitMs > 0 ? " commitwaitms=" + std::to_string(commitWaitMs) : std::string()) + (stepMs > 0 ? " stepms=" + std::to_string(stepMs) : std::string()) + (audioBuf > 0 ? " audiobuf=" + std::to_string(audioBuf) : std::string()) + (exitWatch > 0 ? " exitwatch=" + std::to_string(exitWatch) : std::string()) + (exitTest ? " exittest=1" : "") + (exitProbeHold > 0 ? " exitprobehold=" + std::to_string(exitProbeHold) : std::string()) +
 	       (nettest.empty() && nettestBg.empty() ? std::string() : " nettest=" + nettest + " nettestbg=" + nettestBg + " nettestquit=" + (nettestQuit ? "1" : "0"));
 }
 
@@ -286,6 +295,9 @@ std::string DevOptions::active() const {
 	if (commitWaitMs > 0) add("commitwaitms=" + std::to_string(commitWaitMs));
 	if (stepMs > 0) add("stepms=" + std::to_string(stepMs));
 	if (audioBuf > 0) add("audiobuf=" + std::to_string(audioBuf));
+	if (exitWatch > 0) add("exitwatch=" + std::to_string(exitWatch));
+	if (exitTest) add("exittest=1");
+	if (exitProbeHold > 0) add("exitprobehold=" + std::to_string(exitProbeHold));
 	if (testBadMd5) add("badmd5=1"); // it also applies to Detail's Download and Try again, so it counts without install=
 	if (!nettest.empty() || !nettestBg.empty() || nettestQuit) add("nettest=" + nettest + " nettestbg=" + nettestBg);
 	return out;

@@ -60,28 +60,39 @@ inline Decision route(Source s, bool jobsActive, bool pending, bool questionOpen
 }
 
 // How the app leaves once the wait is over (App::shutdown acts on it; pure so the decision is host-tested).
-//   Normal   (the install worker was joined): the whole teardown, then main() returns (the C library's exit runs, the loader starts) or, for
-//            PowerOff, main() calls platform::powerOff() last.
+//   Normal   (the install worker was joined): the whole teardown, then main() destroys the App (a logged step) and hands over
+//            (App::handOver(plan.end)): PowerOff -> platform::powerOff() and a wait (it returns on the Wii); otherwise handOver() returns and main()
+//            returns, so the standard exit() runs (Increment 18: an explicit _exit(0) was NOT equivalent in Dolphin; see the notes).
 //   Detached (the install worker was given up on and may still be running and writing): nothing it could touch is torn down (screens, icons,
 //            IMG, TTF, the renderer, SDL_Quit, audio), because a use-after-free there is a crash while a commit is half done. The video IS
 //            quiesced (a frame left on the XFB while the loader takes over is the red-screen suspect), the audio DMA is stopped, then:
 //            PowerOff -> powerOff(); Quit / Reset -> _exit(0) (Wii: libogc's __syscall_exit: SYS_ResetSystem + the loader's stub, without
 //            atexit handlers or static destructors, which would race with the worker's own objects).
-enum class End : uint8_t { ReturnFromMain, PowerOff, FastExit };
+enum class End : uint8_t { Handover, PowerOff, FastExit };
 struct ExitPlan {
 	bool teardown = true;     // screens, icons, IMG_Quit, audio, TTF, Gfx, SDL_Quit
+	bool destroyApp = true;   // main() destroys the App (its member destructors) in a logged step before the handover; never while a worker may still use it
 	bool quiesceVideo = true; // always: blank the video and wait for it before anything frees or abandons the XFBs
-	End end = End::ReturnFromMain;
+	End end = End::Handover;
 	bool callsPowerOff = false; // platform::powerOff() runs (inside shutdown() when detached, from main() otherwise)
 	bool fastExitAfter = false; // _exit(0) follows (detached only; also after a powerOff() that returns, as on the PC)
 };
 inline ExitPlan planExit(Kind k, bool detached) {
 	ExitPlan p;
 	p.teardown = !detached;
+	p.destroyApp = !detached;
 	p.callsPowerOff = k == Kind::PowerOff;
 	p.fastExitAfter = detached;
-	p.end = detached ? (k == Kind::PowerOff ? End::PowerOff : End::FastExit) : (k == Kind::PowerOff ? End::PowerOff : End::ReturnFromMain);
+	p.end = detached ? (k == Kind::PowerOff ? End::PowerOff : End::FastExit) : (k == Kind::PowerOff ? End::PowerOff : End::Handover);
 	return p;
+}
+
+// The loader stub libogc's __syscall_exit looks for (Increment 18 audit, disassembled): the words at 0x80001804 / 0x80001808 / 0x8000180C. The stub is
+// present when (+4 == "STUB" and +8 == "HAXX") or (+8 == "STUB" and +12 == "HAXX"). Present: SYS_ResetSystem(SYS_SHUTDOWN) then a jump to 0x80001800.
+// Absent: SYS_ResetSystem(SYS_HOTRESET), or SYS_POWEROFF when the power state is "shutting down". Only used to log which one will happen.
+inline bool loaderStubPresent(uint32_t w4, uint32_t w8, uint32_t w12) {
+	constexpr uint32_t kStub = 0x53545542, kHaxx = 0x48415858; // "STUB", "HAXX"
+	return (w4 == kStub && w8 == kHaxx) || (w8 == kStub && w12 == kHaxx);
 }
 
 // PC only (the Wii has no window): a second window-close / SIGINT / SIGTERM while the stop question is open means "yes, stop and exit"

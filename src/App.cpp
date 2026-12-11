@@ -1,5 +1,6 @@
 #include "App.h"
 #include "core/DebugLog.h"
+#include "core/ExitTest.h"
 
 #include <algorithm>
 #include <cmath>
@@ -7,7 +8,8 @@
 #include <ctime>
 #include <set>
 
-#include <unistd.h> // _exit (the detached-worker exit)
+#include <sys/stat.h> // mkdir (the exit-test folder)
+#include <unistd.h> // _exit (the detached-worker exit), fsync
 
 #include <SDL_image.h>
 
@@ -34,6 +36,83 @@
 
 #include <zip.h>
 
+#ifdef OPENSHOP_DEBUGTOOLS
+static int gExitWatch = 0;           // exitwatch= from devstart (0 off, 1 write only when slow or stuck, 2 write every tick); set by init(), read by handOver(). Always 0 in exit-test mode.
+static std::string gExitWatchPath;   // where the watchdog writes: <dataDir>/exitwatch.txt
+static bool gExitProbe = false;      // exit-test mode: the screen-colour exit probe runs in handOver()
+static int gExitProbeHold = 0;       // exitprobehold= (ms): sleep in the probe's BLUE stage
+
+namespace {
+std::string readTail(const std::string& path, size_t maxBytes, bool& exists) {
+	std::string out;
+	std::FILE* f = std::fopen(path.c_str(), "rb");
+	exists = f != nullptr;
+	if (!f) return out;
+	if (std::fseek(f, 0, SEEK_END) == 0) {
+		const long sz = std::ftell(f);
+		if (sz > (long)maxBytes) std::fseek(f, sz - (long)maxBytes, SEEK_SET);
+		else std::fseek(f, 0, SEEK_SET);
+	}
+	char buf[512];
+	size_t n;
+	while ((n = std::fread(buf, 1, sizeof buf, f)) > 0 && out.size() < maxBytes + sizeof buf) out.append(buf, n);
+	std::fclose(f);
+	return out;
+}
+
+struct ExitTestRun {
+	bool active = false;     // a numbered run with its own files
+	std::string logPath, label;
+};
+
+// Exit-test mode, step 1 of init (after debuglog::init, before the log file is opened): number this launch, persist the number (written and fsynced
+// before anything else happens), and say what happened to the previous run. The number is the one after the counter
+// but skips every number whose debug log already exists, so a missing, emptied or damaged counter.txt cannot make a run overwrite an earlier log (the
+// counter and run-NNN files are only ever created, never truncated: the log and watch files are opened by name only after this check, and the
+// counter only moves forward). Past run kMaxRuns, or when the counter cannot be written, it says so and the caller keeps the plain debuglog.txt.
+ExitTestRun beginExitTest(const std::string& dataDir) {
+	ExitTestRun r;
+	const std::string dir = dataDir + "/exittest";
+	::mkdir(dir.c_str(), 0777); // EEXIST is fine
+	bool exists = false;
+	const int prev = exittest::parseCounter(readTail(dir + "/counter.txt", 64, exists));
+	const int run = exittest::firstFreeRun(prev, [&](int n) {
+		std::FILE* t = std::fopen((dir + "/" + exittest::runFile(n, "debuglog")).c_str(), "rb");
+		if (t) std::fclose(t);
+		return t != nullptr;
+	});
+	if (run != prev + 1) LOG("exittest: counter.txt says %d (%s) but run-%03d-debuglog.txt and later files exist: this is run %d, nothing is overwritten", prev, exists ? "unreadable or damaged counts as 0" : "missing", prev + 1, run);
+	if (!exittest::runAllowed(run)) {
+		LOG("exittest: run %d is past the limit of %d runs: no new files, the log goes to the plain debuglog.txt", run, exittest::kMaxRuns);
+		return r;
+	}
+	std::FILE* f = std::fopen((dir + "/counter.txt").c_str(), "wb");
+	bool wrote = false;
+	if (f) {
+		wrote = std::fprintf(f, "%d\n", run) > 0;
+		wrote = std::fflush(f) == 0 && wrote;
+		const int fd = ::fileno(f);
+		if (fd >= 0) (void)::fsync(fd);
+		std::fclose(f);
+	}
+	if (!wrote) {
+		LOG("exittest: the run counter in %s could not be written: no numbered files, the log goes to the plain debuglog.txt", dir.c_str());
+		return r;
+	}
+	r.active = true;
+	r.logPath = dir + "/" + exittest::runFile(run, "debuglog");
+	r.label = exittest::label(run);
+	LOG("exittest: %s (the screen-colour exit probe runs every run)", r.label.c_str());
+	bool le = false;
+	std::string lt;
+	if (run > 1) lt = readTail(dir + "/" + exittest::runFile(run - 1, "debuglog"), 6000, le);
+	LOG("%s", exittest::describePrevious(run - 1, le, lt).c_str());
+	return r;
+}
+} // namespace
+static std::string gExitTestLabel; // the on-screen label (empty = none); set by init(), drawn by run()
+#endif
+
 bool App::init(int argc, char** argv) {
 	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER) != 0) {
 		LOG("SDL_Init: %s", SDL_GetError());
@@ -42,15 +121,32 @@ bool App::init(int argc, char** argv) {
 	platform::init(argc, argv);
 #ifdef OPENSHOP_DEBUGTOOLS
 	debuglog::init(); // before the worker thread exists
-	debuglog::openFile(platform::dataDir() + "/debuglog.txt");
-	LOG("[debug] DEBUG BUILD (DEBUGTOOLS=1): every log line goes to the screen and to debuglog.txt");
+	// The dev options are read this early so that exit-test mode can pick the log file (devstart only needs the data folder).
+	opts = DevOptions::load(platform::dataDir());
+	std::string logPath = platform::dataDir() + "/debuglog.txt";
+	gExitWatch = opts.exitWatch;
+	gExitWatchPath = platform::dataDir() + "/exitwatch.txt";
+	if (opts.exitTest) {
+		const ExitTestRun t = beginExitTest(platform::dataDir());
+		if (t.active) {
+			logPath = t.logPath;
+			gExitWatch = 0; // the SD watchdog is blind when IOS stops answering; exit-test mode uses the screen-colour probe instead
+			gExitProbe = true;
+			gExitProbeHold = opts.exitProbeHold;
+			gExitTestLabel = t.label;
+		}
+	}
+	debuglog::openFile(logPath);
+	LOG("[debug] DEBUG BUILD (DEBUGTOOLS=1): every log line goes to the screen and to %s", logPath.c_str());
 #endif
 	if (!gfx.init(platform::widescreen(), 2)) return false;
 	// Corner masks for every radius the UI reaches, hover growth, focus glow and shadow spread included (the largest
 	// is the 54 px Download capsule's shadow, 27 + 2 + 6). Built here once so hovering never creates textures mid-frame.
 	gfx.prewarmCircles(40);
 	if (!text.init(gfx.renderer(), gfx.scaleX())) return false;
+#ifndef OPENSHOP_DEBUGTOOLS
 	opts = DevOptions::load(platform::dataDir());
+#endif
 	audio::init(platform::dataDir(), opts.audioBuf); // after the dev options: audiobuf= (Increment 17)
 #ifndef OPENSHOP_DEBUGTOOLS
 	if (opts.quitAfterMs >= 0 || opts.closeAfterMs >= 0 || opts.resetAfterMs >= 0 || opts.powerOffAfterMs >= 0)
@@ -281,6 +377,7 @@ void App::shutdown() {
 	const bool detached = jobs_.detachedWorker();
 	const quitflow::Kind leaveKind = quit_.pending() ? quit_.kind() : quitflow::Kind::Quit;
 	const quitflow::ExitPlan plan = quitflow::planExit(leaveKind, detached);
+	exitPlan_ = plan;
 	EXIT_STEP("workers done (install worker %s, net worker stopped); exit kind: %s", detached ? "DETACHED: it may still write, so nothing is torn down under it that it uses" : "joined",
 	          leaveKind == quitflow::Kind::PowerOff ? "power off" : leaveKind == quitflow::Kind::Reset ? "reset" : "quit");
 	if (plan.teardown) {
@@ -291,6 +388,12 @@ void App::shutdown() {
 		icons_.reset();
 		EXIT_STEP("IMG_Quit");
 		IMG_Quit();
+#ifdef OPENSHOP_DEBUGTOOLS
+		{
+			const audio::ExitState st = audio::exitState();
+			EXIT_STEP("audio state before the teardown: %d SFX channel(s) playing; music %s", st.sfxPlaying, st.musicPlaying ? (st.musicPaused ? "playing but paused (menu open)" : "playing") : "not playing");
+		}
+#endif
 		EXIT_STEP("audio: Mix_HaltMusic / Mix_CloseAudio / Mix_Quit (SDL's AESND device closes with it)");
 		audio::shutdown();
 		EXIT_STEP("text: TTF_Quit");
@@ -312,18 +415,88 @@ void App::shutdown() {
 	platform::stopAudioHardware();
 	EXIT_STEP("storage: no explicit unmount (never done; files are flushed on close, the journal is fsynced)%s", detached ? "; a detached worker may still write, so the card stays as it is" : "");
 	if (plan.fastExitAfter) {
-		EXIT_STEP("done (detached worker): %s", plan.callsPowerOff ? "SYS_ResetSystem(SYS_POWEROFF), then _exit(0) if that returns" : "_exit(0): no atexit handlers, no static destructors; libogc's __syscall_exit shuts the system down and starts the loader");
-#ifdef OPENSHOP_DEBUGTOOLS
-		debuglog::closeFile();
-#endif
-		if (plan.callsPowerOff) platform::powerOff(); // the Wii does not return from it; the PC build only logs
+		// Detached: the App is NOT destroyed (the worker may still use its members); hand over right here.
+		EXIT_STEP("detached worker: the App stays as it is (its members are not destroyed under the worker)");
+		handOver(plan.end);
 		std::fflush(nullptr);
-		_exit(0);
+		_exit(0); // the detached path's deliberate _exit (handOver returned; on the Wii a power-off never gets here)
 	}
-	EXIT_STEP("done: shutdown() returns, main() returns%s, then the C library's exit runs (IOS shutdown) and the loader starts", plan.callsPowerOff ? " and powers off" : "");
-#ifdef OPENSHOP_DEBUGTOOLS
-	debuglog::closeFile();
+	// The log stays OPEN: main() destroys the App next (App::destroy, logged) and then calls handOver(), which closes it as its very last act.
+	EXIT_STEP("teardown done: main() destroys the App next (%s), then hands over to the loader%s", plan.destroyApp ? "plan: destroy" : "plan: keep", plan.end == quitflow::End::PowerOff ? " by powering off" : "");
+}
+
+// Step 2 of leaving (normal path): the member destructors, with the log still open. Everything with a thread, a socket or an SDL object was stopped or
+// freed in shutdown(), so what runs here is plain C++ destruction, in reverse declaration order: dialog, screens (already cleared), the Jobs / Worker
+// state and the InstalledIndex, the catalog, then Gfx / Text / Ui (nothing left in them: SDL_Quit already ran, and their destructors call no SDL).
+// Nothing is left for main()'s return or for a static destructor.
+void App::destroy(std::unique_ptr<App>& app) {
+	EXIT_STEP("App: destroying the member objects (workers, jobs, index, catalog, Gfx, Text, Ui)");
+	app.reset();
+	EXIT_STEP("App: destroyed");
+}
+
+// The one handover to the loader (Increment 18; the audit is in the notes of the increment and in the comment above platform::powerOff).
+//   * Normal exit (End::Handover): handOver() closes the log and RETURNS, main() returns, and the C library's standard exit() runs (atexit handlers,
+//     static destructors, stdio flush) and ends in libogc's __syscall_exit: HBC stub at 0x80001800 present -> SYS_ResetSystem(SYS_SHUTDOWN) and a jump to
+//     the stub; absent -> SYS_HOTRESET (SYS_POWEROFF when the power state says so). The stub is looked up and logged so the trail says which of the two
+//     will happen. An explicit fflush(nullptr) + _exit(0) was tried in Increment 18 round 2 and is NOT equivalent in Dolphin (see the notes): Dolphin then
+//     never stopped by itself after the exit, while the standard exit did every time. The cause is unknown, so the standard exit is used.
+//   * Detached worker (End::FastExit): handOver() returns too; shutdown() then does fflush + _exit(0) on purpose (static destructors would race the
+//     worker). That path is unverified in Dolphin since the _exit finding.
+//   * Power: SYS_ResetSystem(SYS_POWEROFF) RETURNS on the Wii (disassembled: it ends with STM_ShutdownToStandby / STM_ShutdownToIdle,
+//     __IOS_ShutdownSubsystems and a tail call to __PADDisableRecalibration, with the interrupts off; the console is powered off by IOS /
+//     the hardware after that, not by a jump). So after it the Wii must never fall through to an exit: that would run __syscall_exit, a second
+//     SYS_ResetSystem and a jump to the Homebrew Channel. It parks in a sleep loop instead and waits for the power-off to take effect.
+void App::handOver(quitflow::End end) {
+	const bool power = end == quitflow::End::PowerOff;
+	[[maybe_unused]] const bool stub = platform::loaderStubPresent(); // only for the log line (a release build logs nothing)
+#ifdef __wii__
+	EXIT_STEP(EXITTEST_HANDOVER_TEXT " %s; loader stub at 0x80001800: %s; next: the Wiimote step, the exit watchdog / colour probe if on, then the log is closed",
+	          power ? "SYS_ResetSystem(SYS_POWEROFF), which returns, then wait for the power-off"
+	                : end == quitflow::End::FastExit ? "fflush + _exit(0) -> libogc __syscall_exit (SYS_ResetSystem, then the stub)" : "main() returns -> exit() -> libogc __syscall_exit (SYS_ResetSystem, then the stub)",
+	          stub ? "present" : "absent");
+#else
+	EXIT_STEP(EXITTEST_HANDOVER_TEXT " %s; next: the Wiimote step (nothing on the PC), the exit watchdog if on, then the log is closed (PC: handOver() returns, main() returns, the C library's exit runs)", power ? "power off requested (logged only)" : "no loader on the PC");
 #endif
+	// The Wiimote step (every build, exit-test mode included). libogc's WPAD_Shutdown frees the Wiimotes' data but leaves a pointer to it
+	// in the Bluetooth receive path, so a packet from a Wiimote that is still connected can crash the exit (hardware run 36). So every connected Wiimote is disconnected
+	// first (a Wiimote still in its handshake is waited for, up to 500 ms), we poll up to 1000 ms until each one has reported, and WPAD_Shutdown is called here; libogc's
+	// own call from its reset function is then a repeat that finds nothing to do. Each WPAD_Disconnect can block for about 150 ms by itself, so the whole step can take
+	// longer than the poll cap; the log gives the parts and the total. Nothing of ours touches WPAD after this (see platform::probeWiimotes). The screen is already
+	// black by now (quiesceVideo), so the Wiimote lights go out here, before the loader appears.
+	{
+		const platform::WiimoteProbe wp = platform::probeWiimotes();
+		EXIT_STEP("Wiimotes: WPAD status %d (2 = enabled); %s%s; disconnecting each, then WPAD_Shutdown (handshake wait cap 500 ms, poll cap 1000 ms)", wp.status, exittest::listChannels(wp.connected).c_str(),
+		          wp.handshaking ? (", still handshaking: " + exittest::channelNumbers(wp.handshaking)).c_str() : "");
+		[[maybe_unused]] const platform::WiimoteExit we = platform::disconnectAndShutdownWiimotes(wp, 500, 1000);
+		for (int ch = 0; ch < 8; ++ch)
+			if (we.stillHandshaking & (1u << ch)) EXIT_STEP("Wiimotes: channel %d was still handshaking after %d ms: left connected", ch, we.handshakeWaitMs);
+		EXIT_STEP("Wiimotes: %s; handshake wait %d ms, WPAD_Disconnect calls %d ms, poll %d ms%s, WPAD_Shutdown %d ms; step total %d ms", exittest::describeChannels(we.requested, we.done).c_str(), we.handshakeWaitMs, we.callsMs, we.pollMs,
+		          we.capHit ? " (HIT THE 1000 ms CAP: a channel never reported)" : "", we.shutdownMs, we.totalMs);
+	}
+#ifdef OPENSHOP_DEBUGTOOLS
+	if (gExitWatch > 0) {
+		const bool ok = platform::startExitWatch(gExitWatchPath, gExitWatch == 2);
+		EXIT_STEP("exitwatch=%d (%s): %s", gExitWatch, gExitWatchPath.c_str(), ok ? "reset functions registered, watchdog thread running" : "not started (PC build, or the file / thread could not be created or written)");
+	}
+	if (gExitProbe) {
+		const platform::ExitProbeInfo pi = platform::startExitProbe();
+		EXIT_STEP("exit probe: %s (BLUE = handover done, GREEN = reset pass running, YELLOW = pass finished, WHITE = final call, MAGENTA = power-off returned; blocks = passes; moving block = heartbeat)",
+		          pi.started ? "screen is BLUE now, reset functions registered" : "not started (PC build, or no framebuffer)");
+		if (pi.started) EXIT_STEP("probe paint took %u us (full screen, once); band paint took %u us (each stage change); heartbeat: %s", (unsigned)pi.fullPaintUs, (unsigned)pi.bandPaintUs, pi.heartbeat ? "yes" : "no (thread not created)");
+	}
+	debuglog::closeFile();
+	if (gExitProbe) platform::exitProbeHold(gExitProbeHold); // devstart exitprobehold= (Dolphin screenshots); 0 on hardware
+#endif
+	if (power) {
+		platform::powerOff(); // the PC build only logs and returns; the Wii returns too (see above)
+#ifdef OPENSHOP_DEBUGTOOLS
+		platform::exitProbeParked(); // MAGENTA, plus whether the interrupts are on
+#endif
+#ifdef __wii__
+		for (;;) usleep(100000); // never fall through to an exit: that would reset a second time and jump to the loader
+#endif
+	}
 }
 
 void App::push(std::unique_ptr<Screen> s) {
@@ -1420,6 +1593,14 @@ void App::run() {
 		}
 		if (toasts_.showing()) drawToast(ui, toasts_.current(), toasts_.presence()); // no item, no layer: never takes focus or input
 		if (dialog) drawDialog();
+#ifdef OPENSHOP_DEBUGTOOLS
+		if (!gExitTestLabel.empty()) {
+			// Exit-test mode: which run this is. Top-left, 28 px from the left edge (inside the overscan margin), in the 14 px strip between the top bar's
+			// title (24 px, centred in the 56 px bar) and the bar's bottom line; the top-right holds the bar's buttons and the bottom-left Exit buttons.
+			// Small muted text with no background, so it never hides anything.
+			text.draw(Font::Medium, 11, gExitTestLabel, 28, (float)theme::topBarH - 15, theme::textMuted, Align::Left);
+		}
+#endif
 		if (fade > 0) gfx.fillRect({0, 0, (float)gfx.width(), (float)gfx.height()}, theme::white.withAlpha(fade));
 		if (in.pointerValid) gfx.cursor(in.px, in.py);
 		Uint64 beforePresent = SDL_GetPerformanceCounter();

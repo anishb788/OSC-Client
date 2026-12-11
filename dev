@@ -55,6 +55,9 @@
 #     --poweroffafter <ms>                        dev-only (Increment 16): the console's Power button: no question; after the graceful exit the app calls SYS_ResetSystem(SYS_POWEROFF) (Dolphin: emulation stops, and Dolphin may close; on the PC it just exits)
 #     --triggerat <when>                          with the four above: start their timers when <when> first holds instead of at the start of the main loop: job (a user job is running), download, extract, commit (its commit phase), question (a job question is open), delete (a Delete job is running)
 #     --commitdelayms <ms>                        dev-only (Increment 16, DEBUGTOOLS): a real Install / Update pauses this long inside its commit (after the commit journal is written, before the first rename), to quit during a real commit, e.g. --install TinyLoad --commitdelayms 6000 --triggerat commit --quitafter 1000
+#     --exitwatch 1|2                             dev-only (M3 Increment 18, builds the DEBUGTOOLS variant by itself, Wii only): exit watchdog. Brackets the reset functions with counters and runs a high-priority thread that writes sd:/apps/OpenShop/exitwatch.txt (fixed 32-byte records "t_ms stage passes", stage 0 none / 1 first reset function entered / 2 a pass finished / 3 final call) for 10 s after the handover starts. 1 = after the baseline it writes only when the stage is still 0 after 1 s or the reset is still running 1 s after the baseline, then every 500 ms tick (so a normal exit writes nothing more); 2 = writes every tick (can overlap the IOS shutdown)
+#     --exittest                                  dev-only (M3 Increment 18, builds the DEBUGTOOLS variant by itself): exit-test mode. Every launch is a numbered run: exittest/counter.txt, exittest/run-NNN-debuglog.txt, a small "Exit test - run N" label on every screen, and the screen-colour exit probe (Wii: blue / green / yellow / white / magenta, see Platform.h)
+#     --exitprobehold <ms>                        dev-only (Increment 18 round 6, DEBUGTOOLS, with --exittest): the exit probe sleeps this long in its BLUE stage (before exit()), so a screenshot of the colour screen can be taken in Dolphin
 #     --stepms <ms>                               (M3 Increment 17, every build) how long the install worker extracts before it yields to the main thread and reports progress (default 12): a smaller number keeps frame time and music steadier during a big archive, at a small cost in speed
 #     --audiobuf <frames>                         (Increment 17, every build) SDL_mixer's buffer in sample frames: 256, 512, 1024 (default, 21 ms), 2048, 4096 or 8192: a bigger buffer rides out longer stalls of the audio thread (stutter while extracting) and delays sound effects by as much
 #     --commitwaitms <ms>                         dev-only (Increment 16 review, DEBUGTOOLS): an exit waits only this long (default 30000) for a job that is committing, then gives up on the install worker; with --devjobs 1 --devjobms 20000 --devjobcommit (or --commitdelayms) it makes the "worker detached" exit reachable, e.g. --commitwaitms 500 --triggerat commit --quitafter 1000
@@ -141,7 +144,7 @@ dkp() {
 # when DEBUGTOOLS changes, so the next plain ./dev run builds the normal variant again.
 probe_make_args() {
 	PROBE_ARGS=()
-	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )) || [[ -n "$OPT_QUITAFTER$OPT_CLOSEAFTER$OPT_RESETAFTER$OPT_POWEROFFAFTER$OPT_TRIGGERAT$OPT_COMMITDELAYMS$OPT_COMMITWAITMS" ]]; then
+	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )) || [[ -n "$OPT_QUITAFTER$OPT_CLOSEAFTER$OPT_RESETAFTER$OPT_POWEROFFAFTER$OPT_TRIGGERAT$OPT_COMMITDELAYMS$OPT_COMMITWAITMS$OPT_EXITWATCH$OPT_EXITTEST$OPT_EXITPROBEHOLD" ]]; then
 		case " $* " in *" DEBUGTOOLS="*) ;; *) PROBE_ARGS=(DEBUGTOOLS=1) ;; esac
 	fi
 }
@@ -326,6 +329,9 @@ devstart_text() {
 	[[ -n "$OPT_COMMITWAITMS" ]] && echo "commitwaitms=$OPT_COMMITWAITMS"
 	[[ -n "$OPT_STEPMS" ]] && echo "stepms=$OPT_STEPMS"
 	[[ -n "$OPT_AUDIOBUF" ]] && echo "audiobuf=$OPT_AUDIOBUF"
+	[[ -n "$OPT_EXITWATCH" ]] && echo "exitwatch=$OPT_EXITWATCH"
+	[[ -n "$OPT_EXITTEST" ]] && echo "exittest=1"
+	[[ -n "$OPT_EXITPROBEHOLD" ]] && echo "exitprobehold=$OPT_EXITPROBEHOLD"
 	return 0
 }
 
@@ -415,7 +421,7 @@ launch_pc() {
 		OPENSHOP_MOCKDELAY="$OPT_MOCKDELAY" OPENSHOP_MOCKDROP="$OPT_MOCKDROP" OPENSHOP_MOCKBUMP="$OPT_MOCKBUMP" OPENSHOP_RATELIMIT="$OPT_RATELIMIT" OPENSHOP_CACHETTL="$OPT_CACHETTL" OPENSHOP_API="$OPT_API" OPENSHOP_ICONS="$OPT_ICONS" OPENSHOP_AUTOREFRESH="$OPT_AUTOREFRESH" OPENSHOP_AUTOREFRESHANY="$OPT_AUTOREFRESHANY" OPENSHOP_PERF="$OPT_PERF" OPENSHOP_HEAPPROBE="$OPT_HEAPPROBE" OPENSHOP_STACKPROBE="$OPT_STACKPROBE" \
 		OPENSHOP_COMMITPROBE="$OPT_COMMITPROBE" OPENSHOP_COMMITPROBE_FILES="$OPT_COMMITPROBE_FILES" OPENSHOP_COMMITPROBE_STACK="$OPT_COMMITPROBE_STACK" OPENSHOP_CLAIMPROBE="$OPT_CLAIMPROBE" \
 		OPENSHOP_NETTEST="$OPT_NETTEST" OPENSHOP_NETTESTBG="$OPT_NETTESTBG" OPENSHOP_NETTESTQUIT="$OPT_NETTESTQUIT" \
-		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_CONSOLE="$OPT_CONSOLE" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBFAILFIRST="$OPT_DEVJOBFAILFIRST" OPENSHOP_DEVJOBASK="$OPT_DEVJOBASK" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" OPENSHOP_STALEMD5="$OPT_STALEMD5" OPENSHOP_DEV_DELETE="$OPT_DELETE" OPENSHOP_DEV_UPDATEALL="$OPT_UPDATEALL" OPENSHOP_DELETE_STEP_MS="$OPT_DELETESTEPMS" OPENSHOP_DELETE_ABORT="$OPT_DELETEABORT" OPENSHOP_QUIT_AFTER="$OPT_QUITAFTER" OPENSHOP_CLOSE_AFTER="$OPT_CLOSEAFTER" OPENSHOP_RESET_AFTER="$OPT_RESETAFTER" OPENSHOP_POWEROFF_AFTER="$OPT_POWEROFFAFTER" OPENSHOP_TRIGGER_AT="$OPT_TRIGGERAT" OPENSHOP_COMMIT_DELAY_MS="$OPT_COMMITDELAYMS" OPENSHOP_COMMIT_WAIT_MS="$OPT_COMMITWAITMS" OPENSHOP_STEP_MS="$OPT_STEPMS" OPENSHOP_AUDIO_BUF="$OPT_AUDIOBUF" "$PC_BIN" &
+		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_CONSOLE="$OPT_CONSOLE" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBFAILFIRST="$OPT_DEVJOBFAILFIRST" OPENSHOP_DEVJOBASK="$OPT_DEVJOBASK" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" OPENSHOP_STALEMD5="$OPT_STALEMD5" OPENSHOP_DEV_DELETE="$OPT_DELETE" OPENSHOP_DEV_UPDATEALL="$OPT_UPDATEALL" OPENSHOP_DELETE_STEP_MS="$OPT_DELETESTEPMS" OPENSHOP_DELETE_ABORT="$OPT_DELETEABORT" OPENSHOP_QUIT_AFTER="$OPT_QUITAFTER" OPENSHOP_CLOSE_AFTER="$OPT_CLOSEAFTER" OPENSHOP_RESET_AFTER="$OPT_RESETAFTER" OPENSHOP_POWEROFF_AFTER="$OPT_POWEROFFAFTER" OPENSHOP_TRIGGER_AT="$OPT_TRIGGERAT" OPENSHOP_COMMIT_DELAY_MS="$OPT_COMMITDELAYMS" OPENSHOP_COMMIT_WAIT_MS="$OPT_COMMITWAITMS" OPENSHOP_STEP_MS="$OPT_STEPMS" OPENSHOP_EXIT_WATCH="$OPT_EXITWATCH" OPENSHOP_EXIT_TEST="$OPT_EXITTEST" OPENSHOP_EXIT_PROBE_HOLD="$OPT_EXITPROBEHOLD" OPENSHOP_AUDIO_BUF="$OPT_AUDIOBUF" "$PC_BIN" &
 	echo $! > build-pc/.pid
 }
 
@@ -569,7 +575,7 @@ headers() {
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 
 cmd="${1:-}"; shift || true
-START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_CONSOLE=""; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0; OPT_QUITAFTER=""; OPT_CLOSEAFTER=""; OPT_RESETAFTER=""; OPT_POWEROFFAFTER=""; OPT_TRIGGERAT=""; OPT_COMMITDELAYMS=""; OPT_COMMITWAITMS=""; OPT_STEPMS=""; OPT_AUDIOBUF=""
+START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_CONSOLE=""; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0; OPT_QUITAFTER=""; OPT_CLOSEAFTER=""; OPT_RESETAFTER=""; OPT_POWEROFFAFTER=""; OPT_TRIGGERAT=""; OPT_COMMITDELAYMS=""; OPT_COMMITWAITMS=""; OPT_STEPMS=""; OPT_AUDIOBUF=""; OPT_EXITWATCH=""; OPT_EXITPROBEHOLD=""; OPT_EXITTEST=""
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--screen)
@@ -632,6 +638,14 @@ while [[ $# -gt 0 ]]; do
 		--delete)
 			OPT_DELETE="${2:-}"
 			[[ "$OPT_DELETE" =~ ^[A-Za-z0-9._-]{1,64}(:(installed|everything|whole))?$ && "$OPT_DELETE" != .* ]] || { err "--delete: needs <slug> or <slug>:installed|everything|whole, e.g. --delete TinyLoad:everything"; exit 1; }
+			shift 2 ;;
+		--exittest) OPT_EXITTEST=1; shift ;;
+		--exitprobehold)
+			[[ "${2:-}" =~ ^[0-9]{1,5}$ ]] || { err "--exitprobehold: needs a number of milliseconds"; exit 1; }
+			OPT_EXITPROBEHOLD="$2"; shift 2 ;;
+		--exitwatch)
+			OPT_EXITWATCH="${2:-}"
+			[[ "$OPT_EXITWATCH" =~ ^[12]$ ]] || { err "--exitwatch: needs 1 (write only while stuck) or 2 (write every tick)"; exit 1; }
 			shift 2 ;;
 		--stepms|--audiobuf)
 			[[ "${2:-}" =~ ^[0-9]{1,5}$ ]] || { err "$1: needs a number"; exit 1; }

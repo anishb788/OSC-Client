@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // M3 Increment 16: the pending-quit state machine (core/QuitFlow.h, pure) and the dev exit options (core/DevOptions).
 #include <cstdlib>
+#include <initializer_list>
 #include <string>
 
 #include "Check.h"
 #include "core/DevOptions.h"
 #include "core/QuitFlow.h"
+#include "core/ExitTest.h"
 
 using namespace quitflow;
 
@@ -196,7 +198,11 @@ static void testDevOptions() {
 		for (const char* bad : {"100", "3000", "128", "16384", "x", "-1", "0"}) CHECK(parse(std::string("audiobuf=") + bad + "\n").audioBuf == 0);
 		for (const char* good : {"256", "512", "1024", "4096", "8192"}) CHECK(parse(std::string("audiobuf=") + good + "\n").audioBuf == std::atoi(good));
 		const DevOptions d;
-		CHECK(d.stepMs == 0 && d.audioBuf == 0);
+		CHECK(d.stepMs == 0 && d.audioBuf == 0 && d.exitWatch == 0);
+		// Increment 18: exitwatch (0 off by default, 1 = write only while stuck, 2 = every tick)
+		CHECK(parse("exitwatch=1\n").exitWatch == 1 && parse("exitwatch=2\n").exitWatch == 2 && parse("exitwatch=yes\n").exitWatch == 1);
+		CHECK(parse("exitwatch=0\n").exitWatch == 0 && parse("exitwatch=off\n").exitWatch == 0 && parse("exitwatch=\n").exitWatch == 0);
+		CHECK(parse("exitwatch=2\n").active().find("exitwatch=2") != std::string::npos && parse("exitwatch=1\n").describe().find("exitwatch=1") != std::string::npos);
 	}
 }
 
@@ -204,12 +210,24 @@ static void testDevOptions() {
 static void testExitPlan() {
 	for (Kind k : {Kind::Quit, Kind::Reset, Kind::PowerOff}) {
 		const ExitPlan n = planExit(k, false);
-		CHECK(n.teardown && n.quiesceVideo && !n.fastExitAfter && n.callsPowerOff == (k == Kind::PowerOff));
-		CHECK(n.end == (k == Kind::PowerOff ? End::PowerOff : End::ReturnFromMain));
+		CHECK(n.teardown && n.quiesceVideo && !n.fastExitAfter && n.destroyApp && n.callsPowerOff == (k == Kind::PowerOff));
+		CHECK(n.end == (k == Kind::PowerOff ? End::PowerOff : End::Handover));
 		const ExitPlan d = planExit(k, true);
-		CHECK(!d.teardown && d.quiesceVideo && d.fastExitAfter && d.callsPowerOff == (k == Kind::PowerOff)); // never torn down under the worker; the video is always blanked
+		CHECK(!d.teardown && !d.destroyApp && d.quiesceVideo && d.fastExitAfter && d.callsPowerOff == (k == Kind::PowerOff)); // never torn down under the worker; the video is always blanked
 		CHECK(d.end == (k == Kind::PowerOff ? End::PowerOff : End::FastExit));
 	}
+}
+
+// Increment 18: the loader stub test libogc's __syscall_exit makes (words at 0x80001804 / 08 / 0C).
+static void testLoaderStub() {
+	constexpr uint32_t S = 0x53545542, H = 0x48415858; // "STUB", "HAXX"
+	CHECK(loaderStubPresent(S, H, 0));      // the layout at +4 / +8
+	CHECK(loaderStubPresent(0, S, H));      // the layout at +8 / +12
+	CHECK(loaderStubPresent(S, H, 0x1234)); // a third word does not matter
+	CHECK(!loaderStubPresent(0, 0, 0));     // no stub: the area is zero or random
+	CHECK(!loaderStubPresent(S, 0, 0));     // half a marker
+	CHECK(!loaderStubPresent(H, S, 0));     // swapped
+	CHECK(loaderStubPresent(S, S, H));      // +4 is "STUB" but +8 is not "HAXX"; the second layout (+8 "STUB", +12 "HAXX") still matches
 }
 
 // L2: only the PC, only a window close, only while the question is open.
@@ -220,8 +238,50 @@ static void testSecondClose() {
 	for (Source s : {Source::Home, Source::Reset, Source::Power}) CHECK(!secondCloseForcesExit(s, true, true));
 }
 
+// Increment 18: exit-test mode (core/ExitTest.h) and its devstart key.
+static void testExitTest() {
+	using namespace exittest;
+	CHECK(parseCounter("") == 0 && parseCounter("junk") == 0 && parseCounter("-3") == 0 && parseCounter("99999999999") == 0);
+	CHECK(parseCounter("7") == 7 && parseCounter("7\n") == 7 && parseCounter("  12\r\n") == 12 && parseCounter("0") == 0 && parseCounter("42abc") == 42);
+	CHECK(runAllowed(1) && runAllowed(200) && !runAllowed(0) && !runAllowed(201) && !runAllowed(-1));
+	{ // skip to the first free run number (a damaged or emptied counter must not reuse old runs)
+		auto has = [](std::initializer_list<int> l) { return [l](int n) { for (int x : l) if (x == n) return true; return false; }; };
+		CHECK(firstFreeRun(0, has({})) == 1 && firstFreeRun(5, has({})) == 6);
+		CHECK(firstFreeRun(0, has({1, 2, 3})) == 4);        // counter emptied: skips the existing runs
+		CHECK(firstFreeRun(1, has({2, 3, 5})) == 4);        // stops at the first gap
+		CHECK(firstFreeRun(-4, has({1})) == 2);             // nonsense counter
+		CHECK(firstFreeRun(199, has({200})) == 201 && !runAllowed(firstFreeRun(200, has({}))));
+		CHECK(firstFreeRun(0, [](int) { return true; }) == 201); // everything exists: past the cap, no endless loop
+	}
+	CHECK(runFile(7, "debuglog") == "run-007-debuglog.txt" && runFile(200, "debuglog") == "run-200-debuglog.txt");
+	CHECK(label(7) == "Exit test - run 7" && label(12) == "Exit test - run 12");
+	// the previous-run summary (run number, log missing / reached / did not reach the handover line)
+	CHECK(describePrevious(0, false, "").find("no previous") != std::string::npos);
+	CHECK(describePrevious(3, false, "").find("log missing") != std::string::npos && describePrevious(3, false, "").find("previous run 3") != std::string::npos);
+	const std::string full = "x\n[App.cpp:2] [exit] handover: foo\n";
+	CHECK(describePrevious(3, true, full).find("reached the handover line") != std::string::npos && describePrevious(3, true, full).find("did NOT") == std::string::npos && describePrevious(3, true, full).find("previous run 3: ") != std::string::npos);
+	CHECK(describePrevious(2, true, full).find("previous run 2: ") != std::string::npos && describePrevious(2, true, full).find("reached the handover line") != std::string::npos);
+	// the Wiimote step's result line
+	CHECK(describeChannels(0, 0) == "none connected" && describeChannels(0, 3) == "none connected");
+	CHECK(channelNumbers(0) == "" && channelNumbers(0x15) == "0, 2, 4");
+	CHECK(listChannels(0) == "none connected" && listChannels(1) == "connected: 0" && listChannels(0x15) == "connected: 0, 2, 4");
+	CHECK(describeChannels(1, 1) == "channel 0: disconnected" && describeChannels(0x13, 0x03) == "channel 0: disconnected, channel 1: disconnected, channel 4: no disconnect report (still connected, or it went away by itself before the step started watching)");
+	CHECK(describePrevious(2, true, "x\n[exit] audio: y\n").find("did NOT reach the handover") != std::string::npos);
+	CHECK(describePrevious(4, true, "").find("did NOT reach the handover") != std::string::npos);
+	{ // the line App::handOver really logs ("[exit] " + EXITTEST_HANDOVER_TEXT + " ...") is the one describePrevious looks for
+		const std::string real = std::string("[App.cpp:472] [exit] " EXITTEST_HANDOVER_TEXT " main() returns -> exit()\n");
+		CHECK(real.find(kHandoverMarker) != std::string::npos && describePrevious(5, true, real).find("reached the handover line") != std::string::npos);
+	}
+	CHECK(parse("exitprobehold=1500\n").exitProbeHold == 1500 && parse("exitprobehold=9999999\n").exitProbeHold == 60000 && parse("exitprobehold=x\n").exitProbeHold == 0 && !DevOptions().exitProbeHold);
+	CHECK(parse("exitprobehold=500\n").active().find("exitprobehold=500") != std::string::npos);
+	CHECK(parse("exittest=1\nscreen=home\n").exitTest && parse("exittest=1\n").active().find("exittest=1") != std::string::npos && !parse("exittest=0\n").exitTest && !DevOptions().exitTest);
+	CHECK(parse("exittest=1\nscreen=home\n").screen == "home"); // the other keys still apply
+}
+
 int main() {
+	testExitTest();
 	testExitPlan();
+	testLoaderStub();
 	testSecondClose();
 	testRoute();
 	testStates();

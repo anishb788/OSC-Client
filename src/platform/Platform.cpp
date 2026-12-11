@@ -1,8 +1,10 @@
 #include "platform/Platform.h"
+#include "core/QuitFlow.h"
 
 #include <SDL.h>
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <malloc.h>
 #include <unistd.h>
 
@@ -32,6 +34,9 @@
 #include <ogc/conf.h>
 #include <ogc/es.h>
 #include <ogc/ipc.h>
+#include <ogc/cache.h>
+#include <ogc/lwp.h>
+#include <ogc/lwp_watchdog.h>
 #include <ogc/system.h>
 #include <strings.h>
 #include <ogc/usbstorage.h>
@@ -725,15 +730,451 @@ void stopAudioHardware() {
 #endif
 }
 
+#ifdef __wii__
+namespace {
+volatile uint32_t gWpadGone = 0; // bit n set = WPAD channel n reported its disconnect (set from the Bluetooth callback)
+void onWpadDisconnect(s32 chan, u8) {
+	if (chan >= 0 && chan < 32) gWpadGone = gWpadGone | (1u << chan);
+}
+} // namespace
+#endif
+
+// The Wiimote step of the exit (Increment 18 round 10). Facts from libogc 3.2.1 (wiiuse/wpad.c, io.c, io_wii.c, lwbt/bte.c, l2cap.c):
+//   * WPAD_Probe(chan) answers WPAD_ERR_NONE (connected, handshake done), WPAD_ERR_NOT_READY (connected, handshake still running) or WPAD_ERR_NO_CONTROLLER; it also
+//     says NOT_READY when WPAD is not enabled, so WPAD_GetStatus() is checked first. The handshake-complete flag and the WIIUSE_CONNECT event (the only place that sets
+//     __wpdcb[chan].wm, which WPAD_Disconnect uses) are set together (io.c), so WPAD_Disconnect on a channel that still says NOT_READY would do nothing: such a channel
+//     is polled (about 500 ms in all) until Probe says NONE first. Probe goes to NO_CONTROLLER at once when a disconnect is only REQUESTED (wiiuse_disconnect clears the
+//     CONNECTED flag), so it cannot tell when a disconnect has finished.
+//   * WPAD_Disconnect(chan) asks the Bluetooth stack to close the pad's two L2CAP channels and then waits (usleep(50) up to 3000 times, about 150 ms) until the chip's
+//     baseband disconnect arrives (that clears the channel's bit in __wpads_used). So each call can block for about 150 ms on its own, and the calls run one after the
+//     other: with several Wiimotes the step can take longer than the 1000 ms poll cap, which only applies to the poll after the calls. On that path l2cap's callbacks call
+//     __wiiuse_disconnected FIRST, which is the only code that sets __wpads_listen[i].wm = NULL, and then __wpad_disconnectCB fires. It calls the callback hooked by
+//     WPAD_SetDisconnectCallback (ours) INSTEAD OF the old power / battery callbacks, so for the rest of the exit a Wiimote Power press no longer raises our power
+//     flag; harmless, because the exit is already under way and nothing reads the flag after this step. When our callback has run for a channel, nothing can reach
+//     that channel's wiimote_t any more.
+//   * WPAD_Shutdown frees every wiimote_t (wiiuse_cleanup) but never clears __wpads_listen[i].wm, then runs BTE_Shutdown with the interrupts on: a packet from a still
+//     connected pad goes through __wiiuse_receive into freed memory (the run-36 crash). With every pad disconnected first, wml->wm is NULL and __wiiuse_receive returns.
+//   * The later WPAD_Shutdown of libogc's reset function (__wpad_onreset, every non-final pass) is a repeat: BTE_Close / BTE_Shutdown return at once (hci_inited is
+//     0 after the first), the config-save thread and semaphore are gone, CONF_SaveChanges is skipped (state DISABLED), SYS_RemoveAlarm(0) fails harmlessly,
+//     bte_free(NULL) returns, wiiuse_cleanup is skipped (__wpads is NULL). Only __wiiuse_sensorbar_enable(0) (one IOS call, made by every pass) repeats.
+//   * Side effect: __wiiuse_disconnected calls __SYS_DisablePowerButton(200) (the Bluetooth chip pulses the power-button GPIO when a Wiimote powers off), so a
+//     console Power press during the 200 ms after the disconnects is ignored, and a GPIO pulse that gets through only raises our own flag, which nothing reads any more.
+//   * Nothing of ours touches WPAD after this step: the main loop and SDL_Quit are over (the joystick code only reads WPAD while events are pumped), the colour
+//     probe, the heartbeat thread and the reset functions use no WPAD.
+WiimoteProbe probeWiimotes() {
+	WiimoteProbe p;
+#ifdef __wii__
+	p.status = (int)WPAD_GetStatus();
+	if (p.status == WPAD_STATE_ENABLED) {
+		for (int ch = 0; ch < WPAD_MAX_DEVICES; ++ch) {
+			const s32 r = WPAD_Probe(ch, nullptr);
+			if (r == WPAD_ERR_NONE) p.connected |= 1u << ch;
+			else if (r == WPAD_ERR_NOT_READY) p.handshaking |= 1u << ch;
+		}
+	}
+#endif
+	return p;
+}
+
+WiimoteExit disconnectAndShutdownWiimotes(const WiimoteProbe& before, int handshakeCapMs, int pollCapMs) {
+	WiimoteExit r;
+#ifdef __wii__
+	const u64 tStart = gettime();
+	auto msSince = [](u64 t) { return (int)ticks_to_millisecs(gettime() - t); };
+	unsigned ready = before.connected;
+	// 1. Channels still handshaking: wait (shared cap) until Probe says NONE (then they count as connected), or NO_CONTROLLER (gone by itself).
+	if (before.handshaking) {
+		unsigned pending = before.handshaking;
+		const u64 t = gettime();
+		while (pending) {
+			for (int ch = 0; ch < WPAD_MAX_DEVICES; ++ch) {
+				if (!(pending & (1u << ch))) continue;
+				const s32 pr = WPAD_Probe(ch, nullptr);
+				if (pr == WPAD_ERR_NONE) { ready |= 1u << ch; pending &= ~(1u << ch); }
+				else if (pr != WPAD_ERR_NOT_READY) pending &= ~(1u << ch);
+			}
+			if (!pending || msSince(t) >= handshakeCapMs) break;
+			usleep(10000);
+		}
+		r.handshakeWaitMs = msSince(t);
+		r.stillHandshaking = pending;
+	}
+	r.requested = ready;
+	// 2. Disconnect the ready channels one after the other (each call blocks for its own channel, up to about 150 ms), then poll for the callbacks.
+	gWpadGone = 0;
+	if (ready) {
+		WPAD_SetDisconnectCallback(onWpadDisconnect);
+		const u64 t = gettime();
+		for (int ch = 0; ch < WPAD_MAX_DEVICES; ++ch)
+			if (ready & (1u << ch)) WPAD_Disconnect(ch);
+		r.callsMs = msSince(t);
+		const u64 tp = gettime();
+		while ((gWpadGone & ready) != ready && msSince(tp) < pollCapMs) usleep(10000);
+		r.pollMs = msSince(tp);
+		r.done = gWpadGone & ready;
+		r.capHit = r.done != ready;
+	}
+	// 3. libogc's own shutdown, now with nothing left that can deliver a packet into freed memory.
+	const u64 t1 = gettime();
+	WPAD_Shutdown();
+	r.shutdownMs = msSince(t1);
+	r.totalMs = msSince(tStart);
+#else
+	(void)before;
+	(void)handshakeCapMs;
+	(void)pollCapMs;
+#endif
+	return r;
+}
+
 void powerOff() {
 #ifdef __wii__
 	// SYS_POWEROFF is 4 in this libogc; SYS_ResetSystem picks Standby or Idle from the system configuration (the "Standby Mode" / "Idle Mode" setting)
 	// by itself, so there is nothing to choose here.
+	// It RETURNS (Increment 18, disassembled from libogc's system.o): the POWEROFF case calls STM_ShutdownToStandby / STM_ShutdownToIdle (a request to
+	// IOS), then __IOS_ShutdownSubsystems, the final pass of the reset functions, LCDisable, clears some low memory and tail-calls
+	// __PADDisableRecalibration, with the interrupts off. The console powers off because IOS acts on that request, not because this call never returns.
+	// The caller (App::handOver) therefore parks here and must never fall through to _exit(0), which would run __syscall_exit: a second SYS_ResetSystem
+	// and a jump to the Homebrew Channel's stub.
 	SYS_ResetSystem(SYS_POWEROFF, 0, 0);
 #else
 	LOG("system: power off requested; the PC build just exits");
 #endif
 }
+
+#if defined(__wii__) && defined(OPENSHOP_DEBUGTOOLS)
+// ---- Exit watchdog (Increment 18). Evidence for the black-screen hang on exit; DEBUGTOOLS builds with exitwatch= only.
+// libogc (disassembled from system.o, wpad.o, pad.o, gx.o, card.o):
+//   * SYS_RegisterResetFunc inserts into a list sorted by ascending `prio`, equal priorities after the existing ones. Every libogc user (WPAD, PAD, GX,
+//     CARD, __mem_onreset) registers with prio 127, so prio 0 is called first and 0xFFFFFFFF last, whenever we register.
+//   * SYS_ResetSystem: first it loops `while (!__call_resetfuncs(0))` with interrupts ON; __call_resetfuncs calls EVERY function once per pass (no early
+//     exit; a function that returns 0 only makes the pass "not ready"; __mem_onreset is skipped unless final) and returns ready only when all returned
+//     non-zero and the SRAM sync flag is clear. PAD's function returns 0 on its first call (it starts the recalibration), so a normal exit makes at least
+//     two passes, and WPAD's function (WPAD_Shutdown: BTE_Close, thread join, CONF_SaveChanges, BTE_Shutdown) runs in EVERY non-final pass. Then it calls
+//     STM_Shutdown*, __IOS_ShutdownSubsystems, turns the interrupts OFF and makes one more call with final=1 (only __mem_onreset does anything then),
+//     LCDisable, a memset of low memory, and either returns (POWEROFF) or hands over to the stub via __syscall_exit / __reload.
+// So "first" is entered at the start of every pass and "last" at its end; stage 1 means the pass is running (or hung) between them, stage 2 that a pass
+// finished and what follows is either another pass or the IOS shutdown. Stage 3 is written with the interrupts off, so the watchdog thread can never
+// record it unless the interrupts are switched on again (the power-off path may do that). Both functions only write volatile words and return 1.
+// ---- Screen-colour exit probe (Increment 18 round 6). The SD-file watchdog above was blind in every hung run of round 5 (its write goes through IOS, which
+// may have stopped answering). This probe needs no IOS, no interrupts and no threads to change what it shows: after a one-time setup it only WRITES WORDS
+// into an uncached framebuffer that the video interface keeps scanning (VI is hardware: it does not need the CPU). So the picture on the TV at the moment of
+// a hang says how far the exit got:
+//   BLUE     handover done (log closed), waiting for exit() / SYS_ResetSystem
+//   GREEN    a reset pass is running (set by the reset function with priority 0, the first one called in a pass)
+//   YELLOW   a pass finished (the reset function with priority 0xFFFFFFFF, the last one); another pass or the IOS shutdown follows
+//   WHITE    the final=1 call: after __IOS_ShutdownSubsystems, interrupts off
+//   MAGENTA  power-off path only: SYS_ResetSystem(SYS_POWEROFF) returned, the app is parked
+// The whole screen is painted BLUE once (setup); each later stage only repaints a 160-row band across the middle (and skips the paint when nothing changed), so a
+// stage change costs a few ms at most (the setup logs the measured times). A row of up to 8 small white blocks (upper third) counts the reset passes (1 block with GREEN / YELLOW = the first pass; a growing row = a pass loop).
+// A heartbeat thread (no IOS, no file I/O, no printf, never the card) moves one lit white block along a row in the lower third every ~250 ms: if it moves, threads
+// and timer interrupts are alive; if it stands still, interrupts are off or the CPU is stuck. Power path: a block in the middle is WHITE when the
+// interrupts (MSR EE) were on right after SYS_ResetSystem returned, BLACK when they were off.
+namespace {
+constexpr uint32_t ycc(int r, int g, int b) { // BT.601 RGB -> one YCbCr 4:2:2 word (two equal pixels): Y1 Cb Y2 Cr
+	const int y = 16 + (65738 * r + 129057 * g + 25064 * b) / 256000;
+	const int cb = 128 + (-37945 * r - 74494 * g + 112439 * b) / 256000;
+	const int cr = 128 + (112439 * r - 94154 * g - 18285 * b) / 256000;
+	return ((uint32_t)y << 24) | ((uint32_t)cb << 16) | ((uint32_t)y << 8) | (uint32_t)cr;
+}
+constexpr uint32_t kBlue = ycc(0, 0, 255), kGreen = ycc(0, 200, 0), kYellow = ycc(255, 230, 0), kWhite = ycc(255, 255, 255), kMagenta = ycc(255, 0, 255), kBlack = ycc(0, 0, 0);
+
+volatile uint32_t* gProbeFb = nullptr; // uncached (K1) view of the framebuffer
+int gProbeStride = 0;                   // words per row
+int gProbeW = 0, gProbeH = 0;           // pixels
+volatile uint32_t gProbeBeat = 0;
+volatile bool gProbeOn = false;
+alignas(32) uint8_t gProbeStack[8192];
+lwp_t gProbeThread = LWP_THREAD_NULL;
+uint32_t gProbeLastColour = 0, gProbeLastPasses = ~0u; // what the last stage paint showed: an unchanged (colour, passes) is not painted again
+
+constexpr int kSlot = 48, kSlots = 8, kBlockW = 32, kBlockH = 32; // slot pitch, number of slots, block size (pixels)
+
+void probeRect(int x, int y, int w, int h, uint32_t word) {
+	if (!gProbeFb) return;
+	x &= ~1;
+	if (x < 0 || y < 0 || x + w > gProbeW || y + h > gProbeH) return;
+	for (int row = y; row < y + h; ++row) {
+		volatile uint32_t* p = gProbeFb + (size_t)row * gProbeStride + x / 2;
+		for (int i = 0; i < w / 2; ++i) p[i] = word;
+	}
+}
+int probeRowX() { return (gProbeW - kSlots * kSlot) / 2; }
+int probeBandY(int third) { return gProbeH / 3 * third + (gProbeH / 3 - kBlockH) / 2; } // 0: passes, 1: interrupt marker, 2: heartbeat
+// The stage band: a full-width strip of 160 rows around the middle of the screen, between the pass-block row (upper third) and the heartbeat row (lower third).
+int probeStageY() { return gProbeH / 2 - 80; }
+constexpr int kStageH = 160;
+
+void probeBeatPaint() { // white block on the blue background
+	const uint32_t lit = gProbeBeat % kSlots;
+	for (int i = 0; i < kSlots; ++i) probeRect(probeRowX() + i * kSlot, probeBandY(2), kBlockW, kBlockH, i == (int)lit ? kWhite : kBlue);
+}
+void probeBlocks(uint32_t passes) { // the pass row: `passes` (at most 8) white blocks on blue
+	const uint32_t n = passes > (uint32_t)kSlots ? (uint32_t)kSlots : passes;
+	for (uint32_t i = 0; i < (uint32_t)kSlots; ++i) probeRect(probeRowX() + (int)i * kSlot, probeBandY(0), kBlockW, kBlockH, i < n ? kWhite : kBlue);
+}
+// The one full-screen paint (startExitProbe, before the picture is switched on): all BLUE, no blocks, the heartbeat row.
+void probeFull() {
+	probeRect(0, 0, gProbeW, gProbeH, kBlue);
+	probeBlocks(0);
+	probeBeatPaint();
+	gProbeLastColour = kBlue;
+	gProbeLastPasses = 0;
+}
+// A stage change (the reset functions, the park): only the band and the small pass row, and nothing at all when neither changed since the last paint.
+// Plain stores only: safe with interrupts off, from any context.
+void probeStage(uint32_t colour, uint32_t passes) {
+	if (colour == gProbeLastColour && passes == gProbeLastPasses) return;
+	if (colour != gProbeLastColour) probeRect(0, probeStageY(), gProbeW, kStageH, colour);
+	if (passes != gProbeLastPasses) probeBlocks(passes);
+	gProbeLastColour = colour;
+	gProbeLastPasses = passes;
+}
+void* probeBeatMain(void*) {
+	for (;;) {
+		usleep(250000);
+		gProbeBeat = gProbeBeat + 1;
+		probeBeatPaint();
+	}
+	return nullptr;
+}
+} // namespace
+
+namespace {
+volatile uint32_t gExitStage = 0;
+volatile uint32_t gExitPasses = 0;
+s32 exitWatchFirst(s32 final) {
+	if (final) {
+		gExitStage = 3;
+		if (gProbeOn) probeStage(kWhite, gExitPasses);
+	} else {
+		gExitPasses = gExitPasses + 1;
+		gExitStage = 1;
+		if (gProbeOn) probeStage(kGreen, gExitPasses);
+	}
+	return 1;
+}
+s32 exitWatchLast(s32 final) {
+	gExitStage = final ? 3 : 2;
+	if (gProbeOn && !final) probeStage(kYellow, gExitPasses);
+	return 1;
+}
+sys_resetinfo gResetFirst, gResetLast;
+// Registers the two functions once; the SD watchdog (exitwatch=) and the colour probe share them.
+void registerExitResetFuncs() {
+	static bool done = false;
+	if (done) return;
+	done = true;
+	gExitStage = 0;
+	gExitPasses = 0;
+	gResetFirst.func = exitWatchFirst;
+	gResetFirst.prio = 0;
+	gResetLast.func = exitWatchLast;
+	gResetLast.prio = 0xFFFFFFFFu;
+	SYS_RegisterResetFunc(&gResetFirst);
+	SYS_RegisterResetFunc(&gResetLast);
+}
+
+constexpr int kWatchRecords = 32;   // fixed-size records: the file never grows, so no FAT chain or size change is written during the exit
+constexpr int kWatchRecordLen = 32; // "t_ms stage passes" padded with spaces, then '\n'
+constexpr int kWatchTicks = 21;     // one baseline + 20 ticks = 10 s
+alignas(32) uint8_t gWatchStack[16384];
+lwp_t gWatchThread = LWP_THREAD_NULL;
+int gWatchFd = -1;
+bool gWatchEveryTick = false;
+volatile bool gWatchStarted = false; // the baseline record is on the card
+volatile bool gWatchCancel = false;  // startExitWatch gave up waiting for the baseline: the thread must not write anything any more
+volatile bool gWatchFailed = false;  // the baseline write failed: the thread ended without a record
+
+bool watchWrite(int index, uint32_t ms, uint32_t stage, uint32_t passes) {
+	char rec[kWatchRecordLen];
+	char text[kWatchRecordLen];
+	std::memset(rec, ' ', sizeof rec);
+	const int n = std::snprintf(text, sizeof text, "%u %u %u", (unsigned)ms, (unsigned)stage, (unsigned)passes);
+	std::memcpy(rec, text, (size_t)std::min(n, kWatchRecordLen - 1));
+	rec[kWatchRecordLen - 1] = '\n';
+	if (lseek(gWatchFd, (off_t)index * kWatchRecordLen, SEEK_SET) < 0) return false;
+	if (write(gWatchFd, rec, sizeof rec) != (ssize_t)sizeof rec) return false;
+	return fsync(gWatchFd) == 0;
+}
+
+void* exitWatchMain(void*) {
+	const u64 t0 = gettime();
+	uint32_t lastStage = ~0u, lastPasses = ~0u;
+	int sameTicks = 0; // consecutive ticks at which (stage, passes) equalled the previous tick's
+	int rec = 1;       // record 0 is the header written by startExitWatch
+	for (int tick = 0; tick < kWatchTicks; ++tick) {
+		if (gWatchCancel) break; // top of the tick: startExitWatch gave up on us
+		const uint32_t st = gExitStage, ps = gExitPasses;
+		sameTicks = (st == lastStage && ps == lastPasses) ? sameTicks + 1 : 0;
+		// Mode 1 writes only when the reset is slow or stuck, so a normal exit (every stage within milliseconds, EE off within a few hundred ms) never
+		// touches the card during the reset. The rule, in ticks of 500 ms:
+		//   * stuck: (stage, passes) did not change over two ticks, i.e. 1 s with no change; with the reset not started that is "stage 0 for 1 s";
+		//   * inProgress: the reset (stage != 0) was already running at the previous tick, i.e. it is still running 1 s after the baseline at the
+		//     earliest. Without this a spinning reset loop, whose `passes` keeps changing, would never count as stuck. Tick 0 is excluded (the
+		//     previous state is still the sentinel).
+		// Once either holds, every following tick writes (inProgress stays true). The baseline (tick 0) is always written, before the main thread continues.
+		const bool stuck = sameTicks >= 2;
+		const bool inProgress = tick > 0 && lastStage != ~0u && lastStage != 0;
+		if ((tick == 0 || gWatchEveryTick || stuck || inProgress) && rec < kWatchRecords) {
+			if (gWatchCancel) break; // and again right before the write
+			if (!watchWrite(rec, ticks_to_millisecs(gettime() - t0), st, ps)) { // a failing card: stop, never retry
+				if (tick == 0) gWatchFailed = true;
+				break;
+			}
+			++rec;
+		}
+		if (tick == 0) gWatchStarted = true;
+		lastStage = st;
+		lastPasses = ps;
+		usleep(500000);
+	}
+	// Normally the loader has taken over long before this. If not, leave the file closed and consistent.
+	const int fd = gWatchFd;
+	gWatchFd = -1;
+	if (fd >= 0) close(fd);
+	return nullptr;
+}
+} // namespace
+#endif
+
+bool loaderStubPresent() {
+#ifdef __wii__
+	const volatile uint32_t* w = reinterpret_cast<const volatile uint32_t*>(0x80001800);
+	return quitflow::loaderStubPresent(w[1], w[2], w[3]);
+#else
+	return false;
+#endif
+}
+
+#ifdef OPENSHOP_DEBUGTOOLS
+// Residual risk (documented in the notes of Increment 18): the watchdog's file write is the only SD access during the reset. It is made as small as it
+// can be (an in-place overwrite of one record in a file allocated beforehand: one data sector plus the directory entry's date, no cluster allocation, no
+// size change, plain write() + fsync(), no stdio so no FILE lock that the main thread's fflush(nullptr) could wait on), is never started in mode 1 unless
+// the state has been stuck for 500 ms, and the main thread does not touch the card after the baseline. What cannot be excluded: a write in flight at the
+// moment __IOS_ShutdownSubsystems closes the card's handle (only possible when the reset is already slow, or in mode 2) can tear that one sector
+// or leave the watchdog blocked in IOS; the main thread is not affected unless it needs libfat's partition lock, which it does not after the log closed.
+bool startExitWatch(const std::string& path, bool everyTick) {
+#ifdef __wii__
+	if (gWatchThread != LWP_THREAD_NULL) return false;
+	gWatchEveryTick = everyTick;
+	gWatchFd = open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0666);
+	if (gWatchFd < 0) return false;
+	char blank[kWatchRecordLen];
+	std::memset(blank, ' ', sizeof blank);
+	blank[kWatchRecordLen - 1] = '\n';
+	bool ok = true;
+	for (int i = 0; i < kWatchRecords && ok; ++i) {
+		if (i == 0) {
+			char head[kWatchRecordLen];
+			std::memcpy(head, blank, sizeof head);
+			std::memcpy(head, "t_ms stage passes", 17);
+			ok = write(gWatchFd, head, sizeof head) == (ssize_t)sizeof head;
+		} else {
+			ok = write(gWatchFd, blank, sizeof blank) == (ssize_t)sizeof blank;
+		}
+	}
+	if (!ok || fsync(gWatchFd) != 0) {
+		close(gWatchFd);
+		gWatchFd = -1;
+		return false;
+	}
+	// Above the main thread (libogc: higher number = higher priority; the main thread runs at 64, LWP_PRIO_HIGHEST is 127).
+	if (LWP_CreateThread(&gWatchThread, exitWatchMain, nullptr, gWatchStack, sizeof gWatchStack, 100) < 0) {
+		gWatchThread = LWP_THREAD_NULL;
+		close(gWatchFd);
+		gWatchFd = -1;
+		return false;
+	}
+	// The baseline record must be on the card before the reset starts (the watchdog outranks this thread, so this normally takes no time).
+	for (int i = 0; i < 3000 && !gWatchStarted && !gWatchFailed; ++i) usleep(1000); // up to about 3 s (a slow card)
+	if (!gWatchStarted) { // the baseline write failed or is taking too long: no reset functions, and the thread must not write later
+		gWatchCancel = true;
+		return false;
+	}
+	registerExitResetFuncs();
+	return true;
+#else
+	(void)path;
+	(void)everyTick;
+	return false;
+#endif
+}
+
+ExitProbeInfo startExitProbe() {
+	ExitProbeInfo info;
+#ifdef __wii__
+	if (gProbeOn) {
+		info.started = true;
+		return info;
+	}
+	GXRModeObj* rm = VIDEO_GetPreferredMode(nullptr);
+	if (!rm) return info;
+	void* fb = SYS_AllocateFramebuffer(rm); // ordinary memalign heap memory (MEM1 or MEM2) as a cached address; the probe only ever paints through the uncached alias
+	if (!fb) return info;
+	// The recycled heap block may hold dirty cache lines: write them back (and drop them) now, or they could overwrite the uncached paints later.
+	DCFlushRange(fb, VIDEO_GetFrameBufferSize(rm));
+	gProbeFb = (volatile uint32_t*)MEM_K0_TO_K1(fb);
+	gProbeStride = rm->fbWidth / 2;
+	gProbeW = rm->fbWidth;
+	gProbeH = rm->xfbHeight;
+	u64 t = gettime();
+	probeFull();
+	info.fullPaintUs = (uint32_t)ticks_to_microsecs(gettime() - t);
+	// SDL_Quit freed SDL's framebuffers and quiesceVideo() blanked the output, so make the picture visible again: our own mode, our own XFB, un-blank.
+	VIDEO_Configure(rm);
+	VIDEO_SetNextFramebuffer(fb);
+	VIDEO_SetBlack(false);
+	VIDEO_Flush();
+	VIDEO_WaitVSync();
+	VIDEO_WaitVSync();
+	if ((rm->viTVMode & 3) != 0) VIDEO_WaitVSync(); // progressive / non-interlaced modes need one more
+	// Time one band paint (green and back to blue, a screenshot would not see it) so the log says what a stage change costs.
+	t = gettime();
+	probeStage(kGreen, 0);
+	info.bandPaintUs = (uint32_t)ticks_to_microsecs(gettime() - t);
+	probeStage(kBlue, 0);
+	gProbeOn = true;
+	info.heartbeat = LWP_CreateThread(&gProbeThread, probeBeatMain, nullptr, gProbeStack, sizeof gProbeStack, 100) >= 0;
+	if (!info.heartbeat) gProbeThread = LWP_THREAD_NULL; // the colours still work
+	registerExitResetFuncs();
+	info.started = true;
+#endif
+	return info;
+}
+
+void exitProbeHold(int ms) {
+#ifdef __wii__
+	if (!gProbeOn || ms <= 0) return;
+	usleep((useconds_t)ms * 1000);
+	// Dev only (the hold key): then show every later stage once, 2 s each, with the real painter, so a screenshot can be taken of each.
+	probeStage(kGreen, 1);
+	usleep(2000000);
+	probeStage(kYellow, 1);
+	usleep(2000000);
+	probeStage(kGreen, 3);
+	usleep(2000000);
+	probeStage(kWhite, 3);
+	usleep(2000000);
+	probeStage(kMagenta, 3);
+	usleep(2000000);
+	probeStage(kBlue, 0);
+#else
+	(void)ms;
+#endif
+}
+
+void exitProbeParked() {
+#ifdef __wii__
+	if (!gProbeOn) return;
+	uint32_t msr;
+	asm volatile("mfmsr %0" : "=r"(msr));
+	const bool eeOn = (msr & 0x8000) != 0;
+	probeStage(kMagenta, gExitPasses);
+	probeRect((gProbeW - kBlockW) / 2, probeBandY(1), kBlockW, kBlockH, eeOn ? kWhite : kBlack);
+#endif
+}
+#endif
 
 #ifdef __wii__
 

@@ -18,4 +18,10 @@ void toggleMusic();
 // Temporarily silences the music (e.g. while the HOME exit menu is open) without changing the user's
 // on/off choice. Cheap to call every frame; only acts when the value changes.
 void setMusicSuspended(bool suspended);
+
+#ifdef OPENSHOP_DEBUGTOOLS
+// What the mixer is doing right now (logged once before the teardown by App::shutdown; DEBUGTOOLS builds only).
+struct ExitState { int sfxPlaying = 0; bool musicPlaying = false; bool musicPaused = false; };
+ExitState exitState(); // SFX channels playing, music playing / paused (a paused music still counts as playing)
+#endif
 } // namespace audio

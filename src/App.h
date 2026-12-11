@@ -133,6 +133,13 @@ public:
 	bool init(int argc, char** argv);
 	void run();
 	void shutdown();
+	// After shutdown() returned (it does not when a worker was given up on): destroys the App with the debug log still open, as a logged step. See App.cpp.
+	static void destroy(std::unique_ptr<App>& app);
+	// The one handover to the loader: the colour probe (exit-test mode) or the exit watchdog (exitwatch=), closes the debug log, then powers off (End::PowerOff: the Wii parks, it never returns) or
+	// RETURNS: main() returns and the standard exit() runs (the detached path's shutdown() does its own _exit). See App.cpp.
+	static void handOver(quitflow::End end);
+	// What shutdown() decided (quitflow::planExit); main() reads it before the App is destroyed.
+	const quitflow::ExitPlan& exitPlan() const { return exitPlan_; }
 
 	void push(std::unique_ptr<Screen> s);
 	void pop();
@@ -276,6 +283,7 @@ private:
 	void devExitTick();
 	quitflow::QuitFlow quit_;
 	bool devExitStarted_ = false, devExitQuit_ = false, devExitClose_ = false, devExitReset_ = false, devExitPower_ = false, devExitHomeLogged_ = false;
+	quitflow::ExitPlan exitPlan_; // set by shutdown(); main() acts on it (destroy the App or not, then handOver(plan.end))
 	bool devExitAnswer_ = false; // quitafter: answer the question / menu with its Exit button one frame after it opened
 	uint32_t devExitBaseMs_ = 0; // 0 = the trigger condition has not held yet
 	// Closes the dialog without a button choice: a Progress dialog's onCancel is called; a Message dialog is dropped without

@@ -9,7 +9,7 @@
 //      (mock, offline, refresh) are on unless the value is "0", "false", "no" or "off"; fail, topbar, mockdelay
 //      and ratelimit take the values described next to their fields.
 //   2. <dataDir>/devstart (Wii, written by `./dev`; env vars don't reach Dolphin): one key=value
-//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, mockdrop, mockbump, ratelimit, cachettl, api, icons, autorefresh, autorefreshany, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, console, devjobs, devjobms, devjobfail, devjobask, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort, quitafter, closeafter, resetafter, poweroffafter, triggerat, commitdelayms, commitwaitms, stepms, audiobuf. A line without '=' is a bare screen name
+//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, mockdrop, mockbump, ratelimit, cachettl, api, icons, autorefresh, autorefreshany, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, console, devjobs, devjobms, devjobfail, devjobask, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort, quitafter, closeafter, resetafter, poweroffafter, triggerat, commitdelayms, commitwaitms, stepms, audiobuf, exitwatch, exittest, exitprobehold. A line without '=' is a bare screen name
 //      (the old one-line format).
 struct DevOptions {
 	std::string screen; // "" = normal start; "detail:<slug>" opens that app's Detail screen (plain "detail" opens the featured app)
@@ -208,6 +208,18 @@ struct DevOptions {
 	// buffer (2048, 4096) survives a longer stall of the audio thread, e.g. while the install worker extracts, at the price of later sound effects. 0 = the default.
 	// Only 256, 512, 1024, 2048, 4096 and 8192 are taken.
 	int audioBuf = 0;
+	// exitwatch=1|2 (env OPENSHOP_EXIT_WATCH; DEBUGTOOLS Wii builds only, Increment 18): exit watchdog. The handover brackets libogc's reset functions with
+	// counters and starts a high-priority thread that records "t_ms stage passes" in sd:/apps/OpenShop/exitwatch.txt for 10 s. 1 = after the baseline record
+	// it writes only when the stage is still 0 after 1 s or the reset is still running 1 s after the baseline (then at every tick, 500 ms), so a normal
+	// exit, which is over long before, writes nothing more; 2 = it writes at every tick. 0 = off (the default). Not started in exit-test mode (the screen-colour probe is used there).
+	int exitWatch = 0;
+	// exittest=1 (env OPENSHOP_EXIT_TEST; DEBUGTOOLS builds only, Increment 18): exit-test mode, see core/ExitTest.h. Every launch is a numbered run: it increments
+	// sd:/apps/OpenShop/exittest/counter.txt, logs to exittest/run-NNN-debuglog.txt (a run number whose log already exists is skipped, so no file is overwritten; no new files past run 200),
+	// draws a small "Exit test - run N" label (top-left) on every screen, and shows the screen-colour exit probe (Platform.h) at the handover. The SD watchdog is NOT started in this mode.
+	bool exitTest = false;
+	// exitprobehold=<ms> (env OPENSHOP_EXIT_PROBE_HOLD; DEBUGTOOLS, with exittest=1; Increment 18 round 6): the exit probe sleeps this long in its BLUE stage, before
+	// exit() / SYS_ResetSystem, so a screenshot of the colour screen can be taken (Dolphin). 0 = off (the default; never in the hardware kit). Clamped to 60000.
+	int exitProbeHold = 0;
 
 	static DevOptions load(const std::string& dataDir);
 	// Parses the devstart file text into `o`. Exposed separately so it can be tested without files.

@@ -136,7 +136,27 @@ bool App::init(int argc, char** argv) {
 			gExitTestLabel = t.label;
 		}
 	}
+	std::string logPathGaveUp; // logpath= with every numbered name taken: the log stays at the default path
+	if (!opts.exitTest && !opts.logPath.empty()) {
+		// logpath=: the kit's one results folder. A name that is already there is never overwritten: "<name>-2.txt", "-3", ... (the first free one);
+		// when -2 to -99 are all taken the option gives up and the log goes to the default file (and says so once it is open).
+		const std::string wanted = opts.logPath;
+		const size_t dot = wanted.find_last_of('.');
+		const size_t slash = wanted.find_last_of("/:");
+		const bool hasExt = dot != std::string::npos && (slash == std::string::npos || dot > slash);
+		const std::string stem = hasExt ? wanted.substr(0, dot) : wanted, ext = hasExt ? wanted.substr(dot) : std::string();
+		auto exists = [](const std::string& path) {
+			std::FILE* probe = std::fopen(path.c_str(), "rb");
+			if (probe) std::fclose(probe);
+			return probe != nullptr;
+		};
+		std::string candidate = wanted;
+		for (int n = 2; exists(candidate) && n < 100; n++) candidate = stem + "-" + std::to_string(n) + ext;
+		if (!exists(candidate)) logPath = candidate;
+		else logPathGaveUp = wanted;
+	}
 	debuglog::openFile(logPath);
+	if (!logPathGaveUp.empty()) LOG("[debug] logpath=%s and its -2 to -99 names all exist; not overwriting any of them, logging to %s", logPathGaveUp.c_str(), logPath.c_str());
 	LOG("[debug] DEBUG BUILD (DEBUGTOOLS=1): every log line goes to the screen and to %s", logPath.c_str());
 #endif
 	if (!gfx.init(platform::widescreen(), 2)) return false;
@@ -147,10 +167,11 @@ bool App::init(int argc, char** argv) {
 #ifndef OPENSHOP_DEBUGTOOLS
 	opts = DevOptions::load(platform::dataDir());
 #endif
-	audio::init(platform::dataDir(), opts.audioBuf); // after the dev options: audiobuf= (Increment 17)
+	audio::init(opts.bgmPath.empty() ? platform::dataDir() : opts.bgmPath, opts.audioBuf, opts.musicRam); // after the dev options: audiobuf= (Increment 17)
 #ifndef OPENSHOP_DEBUGTOOLS
 	if (opts.quitAfterMs >= 0 || opts.closeAfterMs >= 0 || opts.resetAfterMs >= 0 || opts.powerOffAfterMs >= 0)
 		LOG("Dev options: quitafter=, closeafter=, resetafter= and poweroffafter= only work in the DEBUGTOOLS build (./dev builds it by itself); ignored");
+	if (!opts.logPath.empty()) LOG("Dev options: logpath= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 #endif
 	platform::initConsole(opts.console); // after the dev options: the console= override; logs what was detected
 	// The app stays usable without it, but submit() then returns 0 and nothing network-related can run.
@@ -390,6 +411,7 @@ void App::shutdown() {
 		IMG_Quit();
 #ifdef OPENSHOP_DEBUGTOOLS
 		{
+			audio::logDiag("exit");
 			const audio::ExitState st = audio::exitState();
 			EXIT_STEP("audio state before the teardown: %d SFX channel(s) playing; music %s", st.sfxPlaying, st.musicPlaying ? (st.musicPaused ? "playing but paused (menu open)" : "playing") : "not playing");
 		}
@@ -1497,6 +1519,9 @@ void App::run() {
 	// perf=1 bookkeeping: sums over the last 120 frames, in ms (draw = beginFrame to just before present).
 	double perfCpu = 0, perfPresent = 0, perfFrame = 0, perfMax = 0;
 	int perfFrames = 0;
+#ifdef OPENSHOP_DEBUGTOOLS
+	int audioDiagTick = 0;
+#endif
 	// perf=1, M3 Increment 17: the same numbers over a JOB WINDOW (from the first frame with a user job in line to the first frame with none):
 	// the worst UNCLAMPED frame time (top of the loop to after present; the loop's dt is capped at 100 ms, so perfMax cannot show a longer hitch), how many frames took over
 	// 50 / 100 ms, the heap in use at the start, the highest sample (every 8th frame, so a peak between two samples is missed) and at the end,
@@ -1620,6 +1645,9 @@ void App::run() {
 				jw.startMs = SDL_GetTicks();
 				jw.heapStart = jw.heapPeak = platform::heapInUseBytes();
 				LOG("perf: job window opens: heap in use %zu KB, text %zu textures", jw.heapStart / 1024, text.cacheCount());
+#ifdef OPENSHOP_DEBUGTOOLS
+				audio::logDiag("before job window");
+#endif
 			}
 			if (jw.open) {
 				jw.frames++;
@@ -1644,6 +1672,9 @@ void App::run() {
 					    SDL_GetTicks() - jw.startMs, jw.frames, jw.sumMs / (double)jw.frames, jw.worstMs, jw.over50, jw.over100, jw.heapStart / 1024,
 					    jw.heapPeak / 1024, (long)(jw.heapPeak / 1024) - (long)(jw.heapStart / 1024), heapEnd / 1024, jw.textMax, jw.textKbMax, jw.iconMax);
 					jw.open = false;
+#ifdef OPENSHOP_DEBUGTOOLS
+					audio::logDiag("job window");
+#endif
 				}
 			}
 			if (++perfFrames == 120) {
@@ -1654,6 +1685,9 @@ void App::run() {
 				LOG("perf: %s", platform::heapSummary().c_str());
 				perfCpu = perfPresent = perfFrame = perfMax = 0;
 				perfFrames = 0;
+#ifdef OPENSHOP_DEBUGTOOLS
+				if (++audioDiagTick % 5 == 0) audio::logDiag("periodic"); // about every 10 s at 60 fps; the counters are plain atomics, the line is one log write
+#endif
 			}
 		}
 	}

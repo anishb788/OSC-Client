@@ -8,6 +8,8 @@
 #include "core/DevOptions.h"
 #include "core/QuitFlow.h"
 #include "core/ExitTest.h"
+#include "core/AudioInfo.h"
+#include "core/ThreadPriority.h"
 
 using namespace quitflow;
 
@@ -278,7 +280,63 @@ static void testExitTest() {
 	CHECK(parse("exittest=1\nscreen=home\n").screen == "home"); // the other keys still apply
 }
 
+// Increment 18 Part 3: the music file's sample rate and channels from its first bytes, and the musicram option.
+static void testAudioInfo() {
+	using audioinfo::Info;
+	// MP3 frame headers: FF FB 90 00 = MPEG 1 layer III, 128 kbit, 44100 Hz, stereo; FF FB 94 C0 = 48000 Hz, mono; FF F3 .. = MPEG 2 (24000 / 22050).
+	const uint8_t mp44[] = {0xff, 0xfb, 0x90, 0x00, 0, 0, 0, 0};
+	Info a = audioinfo::parseMp3(mp44, sizeof mp44);
+	CHECK(a.kind == Info::Kind::Mp3 && a.rate == 44100 && a.channels == 2);
+	const uint8_t mp48m[] = {0xff, 0xfb, 0x94, 0xc0};
+	a = audioinfo::parseMp3(mp48m, sizeof mp48m);
+	CHECK(a.rate == 48000 && a.channels == 1);
+	const uint8_t mp22[] = {0xff, 0xf3, 0x90, 0x00};
+	CHECK(audioinfo::parseMp3(mp22, sizeof mp22).rate == 22050);
+	// An ID3v2 tag (size 0x0a as a sync-safe integer) is skipped; garbage before the frame is skipped too.
+	uint8_t tagged[10 + 10 + 4] = {'I', 'D', '3', 3, 0, 0, 0, 0, 0, 10};
+	tagged[20] = 0xff; tagged[21] = 0xfb; tagged[22] = 0x90; tagged[23] = 0x00;
+	CHECK(audioinfo::parse(tagged, sizeof tagged).rate == 44100);
+	CHECK(audioinfo::id3Size(tagged, sizeof tagged) == 20 && audioinfo::id3Size(mp44, sizeof mp44) == 0 && audioinfo::id3Size(tagged, 5) == 0);
+	// A tag that claims more bytes than the buffer holds (cover art, a short peek): no frame found, nothing read out of range.
+	CHECK(audioinfo::parse(tagged, 15).kind == Info::Kind::Unknown && audioinfo::parseMp3(tagged, 20).kind == Info::Kind::Unknown);
+	// MPEG 2.5 (FF E3 .. : version bits 00, layer III): 11025 Hz.
+	const uint8_t mp25[] = {0xff, 0xe3, 0x90, 0x00};
+	CHECK(audioinfo::parseMp3(mp25, sizeof mp25).rate == 11025);
+	const uint8_t bad[] = {0xff, 0xfb, 0xf0, 0x00, 0xff, 0xfd, 0x90, 0x00, 1, 2, 3}; // bitrate 15, layer II: no frame
+	CHECK(audioinfo::parseMp3(bad, sizeof bad).kind == Info::Kind::Unknown);
+	CHECK(audioinfo::parse(nullptr, 0).kind == Info::Kind::Unknown);
+	// Ogg Vorbis: page header (27 bytes + 1 segment) then 01 "vorbis", version, channels, rate.
+	uint8_t ogg[64] = {'O', 'g', 'g', 'S'};
+	ogg[26] = 1; ogg[27] = 30;
+	const uint8_t id[] = {0x01, 'v', 'o', 'r', 'b', 'i', 's', 0, 0, 0, 0, 2, 0x80, 0xbb, 0, 0}; // 48000 = 0xbb80
+	for (size_t i = 0; i < sizeof id; i++) ogg[28 + i] = id[i];
+	a = audioinfo::parse(ogg, sizeof ogg);
+	CHECK(a.kind == Info::Kind::Ogg && a.rate == 48000 && a.channels == 2);
+	CHECK(audioinfo::parseOggVorbis(ogg, 40).kind == Info::Kind::Unknown); // too short
+	// A page with a full 255-entry segment table: the identification header starts at 27 + 255.
+	{
+		uint8_t big[320] = {'O', 'g', 'g', 'S'};
+		big[26] = 255;
+		for (size_t i = 0; i < sizeof id; i++) big[282 + i] = id[i];
+		big[282 + 12] = 0x44; big[282 + 13] = 0xac; // 44100 = 0xac44
+		a = audioinfo::parse(big, sizeof big);
+		CHECK(a.kind == Info::Kind::Ogg && a.rate == 44100 && a.channels == 2);
+		CHECK(audioinfo::parseOggVorbis(big, 290).kind == Info::Kind::Unknown); // the table is there but the packet is cut
+	}
+	// The thread priority reader gives -1 / -1 off the console.
+	CHECK(threadprio::current().base == -1 && threadprio::current().effective == -1);
+	CHECK(parse("").musicRam && parse("musicram=1\n").musicRam && !parse("musicram=0\n").musicRam); // in memory by default; musicram=0 forces the card
+	CHECK(parse("musicram=0\n").active().find("musicram=0") != std::string::npos && parse("").active().find("musicram") == std::string::npos);
+	{
+		const DevOptions o = parse("bgmpath=sd:/apps/OpenShop\nlogpath=sd:/osaudio-results/2-install.txt\n");
+		CHECK(o.bgmPath == "sd:/apps/OpenShop" && o.logPath == "sd:/osaudio-results/2-install.txt");
+		CHECK(o.active().find("bgmpath=sd:/apps/OpenShop") != std::string::npos && o.active().find("logpath=sd:/osaudio-results/2-install.txt") != std::string::npos);
+		CHECK(parse("").bgmPath.empty() && parse("").logPath.empty());
+	}
+}
+
 int main() {
+	testAudioInfo();
 	testExitTest();
 	testExitPlan();
 	testLoaderStub();

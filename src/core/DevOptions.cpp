@@ -138,6 +138,9 @@ void DevOptions::parseFile(const std::string& text, DevOptions& o) {
 		else if (key == "commitwaitms") o.commitWaitMs = std::clamp(parseNonNegative(val), 0, 120000);
 		else if (key == "stepms") o.stepMs = std::clamp(parseNonNegative(val), 0, 1000);
 		else if (key == "audiobuf") o.audioBuf = parseAudioBuf(val);
+		else if (key == "musicram") o.musicRam = truthy(val);
+		else if (key == "bgmpath") o.bgmPath = val;
+		else if (key == "logpath") o.logPath = val;
 		else if (key == "exitwatch") o.exitWatch = parseExitWatch(val);
 		else if (key == "exittest") o.exitTest = truthy(val);
 		else if (key == "exitprobehold") o.exitProbeHold = std::clamp(parseNonNegative(val), 0, 60000);
@@ -202,6 +205,9 @@ DevOptions DevOptions::load(const std::string& dataDir) {
 	if (const char* v = std::getenv("OPENSHOP_COMMIT_WAIT_MS"); v && *v) o.commitWaitMs = std::clamp(parseNonNegative(v), 0, 120000);
 	if (const char* v = std::getenv("OPENSHOP_STEP_MS"); v && *v) o.stepMs = std::clamp(parseNonNegative(v), 0, 1000);
 	if (const char* v = std::getenv("OPENSHOP_AUDIO_BUF"); v && *v) o.audioBuf = parseAudioBuf(v);
+	if (const char* v = std::getenv("OPENSHOP_MUSIC_RAM"); v && *v) o.musicRam = truthy(v);
+	if (const char* v = std::getenv("OPENSHOP_BGM_PATH"); v && *v) o.bgmPath = trim(v);
+	if (const char* v = std::getenv("OPENSHOP_LOG_PATH"); v && *v) o.logPath = trim(v);
 	if (const char* v = std::getenv("OPENSHOP_EXIT_WATCH"); v && *v) o.exitWatch = parseExitWatch(v);
 	if (const char* v = std::getenv("OPENSHOP_EXIT_TEST"); v && *v) o.exitTest = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_EXIT_PROBE_HOLD"); v && *v) o.exitProbeHold = std::clamp(parseNonNegative(v), 0, 60000);
@@ -237,7 +243,7 @@ std::string DevOptions::describe() const {
 	       (deleteAbortAfter > 0 ? " deleteabort=" + std::to_string(deleteAbortAfter) : std::string()) +
 	       (quitAfterMs >= 0 ? " quitafter=" + std::to_string(quitAfterMs) : std::string()) + (closeAfterMs >= 0 ? " closeafter=" + std::to_string(closeAfterMs) : std::string()) +
 	       (resetAfterMs >= 0 ? " resetafter=" + std::to_string(resetAfterMs) : std::string()) + (powerOffAfterMs >= 0 ? " poweroffafter=" + std::to_string(powerOffAfterMs) : std::string()) +
-	       (triggerAt.empty() ? std::string() : " triggerat=" + triggerAt) + (commitDelayMs > 0 ? " commitdelayms=" + std::to_string(commitDelayMs) : std::string()) + (commitWaitMs > 0 ? " commitwaitms=" + std::to_string(commitWaitMs) : std::string()) + (stepMs > 0 ? " stepms=" + std::to_string(stepMs) : std::string()) + (audioBuf > 0 ? " audiobuf=" + std::to_string(audioBuf) : std::string()) + (exitWatch > 0 ? " exitwatch=" + std::to_string(exitWatch) : std::string()) + (exitTest ? " exittest=1" : "") + (exitProbeHold > 0 ? " exitprobehold=" + std::to_string(exitProbeHold) : std::string()) +
+	       (triggerAt.empty() ? std::string() : " triggerat=" + triggerAt) + (commitDelayMs > 0 ? " commitdelayms=" + std::to_string(commitDelayMs) : std::string()) + (commitWaitMs > 0 ? " commitwaitms=" + std::to_string(commitWaitMs) : std::string()) + (stepMs > 0 ? " stepms=" + std::to_string(stepMs) : std::string()) + (audioBuf > 0 ? " audiobuf=" + std::to_string(audioBuf) : std::string()) + (!musicRam ? " musicram=0" : "") + (exitWatch > 0 ? " exitwatch=" + std::to_string(exitWatch) : std::string()) + (exitTest ? " exittest=1" : "") + (exitProbeHold > 0 ? " exitprobehold=" + std::to_string(exitProbeHold) : std::string()) +
 	       (nettest.empty() && nettestBg.empty() ? std::string() : " nettest=" + nettest + " nettestbg=" + nettestBg + " nettestquit=" + (nettestQuit ? "1" : "0"));
 }
 
@@ -295,6 +301,9 @@ std::string DevOptions::active() const {
 	if (commitWaitMs > 0) add("commitwaitms=" + std::to_string(commitWaitMs));
 	if (stepMs > 0) add("stepms=" + std::to_string(stepMs));
 	if (audioBuf > 0) add("audiobuf=" + std::to_string(audioBuf));
+	if (!musicRam) add("musicram=0");
+	if (!bgmPath.empty()) add("bgmpath=" + bgmPath);
+	if (!logPath.empty()) add("logpath=" + logPath);
 	if (exitWatch > 0) add("exitwatch=" + std::to_string(exitWatch));
 	if (exitTest) add("exittest=1");
 	if (exitProbeHold > 0) add("exitprobehold=" + std::to_string(exitProbeHold));

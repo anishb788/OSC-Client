@@ -33,6 +33,9 @@ MD5 the catalog gives; the MD5 detects a damaged or truncated download, it does 
 - **Search** across name, author, slug and description, using an on-screen keyboard or a USB keyboard.
 - **Custom background music**: put `bgm.mp3` (or `bgm.ogg`) in the app folder
   (`sd:/apps/OpenShop/bgm.mp3`). Toggle it with the 1 button (F2 on PC).
+  The file is loaded into memory when OpenShop starts, so it must be 16 MB or
+  smaller. A larger file still plays, but straight from the SD card, which can
+  crackle while an app downloads or unpacks.
 - 4:3 and 16:9 layouts, following the console's widescreen setting.
 - **Download and install** (M3): the **Download** button on an app's page queues it. The archive is downloaded, its size and
   MD5 are checked, it is unpacked into a staging folder and then moved into `apps/<folder>` on the chosen device, with a record
@@ -211,7 +214,7 @@ Everything lives in `sd:/apps/OpenShop/` (`sdcard/apps/OpenShop/` in Dolphin and
 boot.dol, meta.xml             the Homebrew Channel package (./dev package); an icon.png is optional and not yet provided
 LICENSE, THIRD_PARTY_NOTICES.txt, OFL.txt, SOURCE.txt   OpenShop's licence, the notices for the linked libraries and the font, and where the source is
 appsdevice.ini                 the saved "Show apps on" choice (sd or usb)
-bgm.mp3 or bgm.ogg             optional background music (you provide it)
+bgm.mp3 or bgm.ogg             optional background music (you provide it; 16 MB or smaller is loaded into memory, a larger file plays from the SD card and can crackle during downloads)
 cache/
   cache.json                   manifest: format, base URL, fetch time (the commit point of a cache write)
   contents.<n>.json, information.<n>.json, featured.<n>.json   the catalog as the API sent it

@@ -9,6 +9,7 @@
 #include <SDL_version.h>
 
 #include "core/Log.h"
+#include "core/ThreadPriority.h"
 #include "net/HttpPosix.h"
 #include "net/HttpWii.h"
 
@@ -252,6 +253,9 @@ int Worker::threadMain(void* self) {
 		// default would be 64 KB). The marker below shows the real stack address range in the log.
 		int marker = 0;
 		LOG("net worker: Wii thread started, requested stack %u bytes, a local lives at %p", static_cast<unsigned>(kStackBytes), static_cast<void*>(&marker));
+#ifdef OPENSHOP_DEBUGTOOLS
+		LOG("net worker: LWP priority %d (effective %d)", threadprio::current().base, threadprio::current().effective);
+#endif
 #endif
 	}
 	w->loop();

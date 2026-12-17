@@ -204,10 +204,22 @@ struct DevOptions {
 	// progress (Installer::Config::stepBudgetMs; 0 = the built-in default). A shorter budget keeps the frame time and the music steadier during a big extraction,
 	// at a small cost in speed. Clamped to 1..1000.
 	int stepMs = 0;
-	// audiobuf=<samples> (env OPENSHOP_AUDIO_BUF; every build, Increment 17): SDL_mixer's buffer size in sample frames (default 1024 = 21 ms at 48 kHz). A bigger
-	// buffer (2048, 4096) survives a longer stall of the audio thread, e.g. while the install worker extracts, at the price of later sound effects. 0 = the default.
+	// audiobuf=<samples> (env OPENSHOP_AUDIO_BUF; every build, Increment 17): SDL_mixer's buffer size in sample frames (default 1024 = 21 ms at 48 kHz). The
+	// callback chunk equals this (confirmed on the console). A dev knob only: on hardware (Increment 18 Part 3) larger values gave no benefit (2048 about the same or slightly
+	// worse by ear, 4096 clearly worse; a likely mechanism is that each refill reads more from the card, not measured). 0 = the default.
 	// Only 256, 512, 1024, 2048, 4096 and 8192 are taken.
 	int audioBuf = 0;
+	// musicram=0 (env OPENSHOP_MUSIC_RAM; every build, Increment 18 Part 3): by default the music file (bgm.mp3 / bgm.ogg, at most 16 MB) is read into memory once
+	// and SDL_mixer decodes from there, so the audio thread never waits on the SD card behind the install worker's card I/O (the cause of the crackle on hardware).
+	// musicram=0 is a dev-only override that forces reading the music from the card, to test the crackle. A file over 16 MB, or one that cannot be loaded into
+	// memory, plays from the card anyway.
+	bool musicRam = true;
+	// bgmpath=<folder> (env OPENSHOP_BGM_PATH; every build, Increment 18 Part 3): look for bgm.mp3 / bgm.ogg in this folder instead of the app's own, so several test
+	// copies of the app can share the user's one music file. "" = the app's folder.
+	std::string bgmPath;
+	// logpath=<file> (env OPENSHOP_LOG_PATH; DEBUGTOOLS builds only, Increment 18 Part 3): write the debug log to this file instead of <app folder>/debuglog.txt (the
+	// folder must exist), so the logs of several test copies of the app end up in one folder. Ignored in exit-test mode. "" = the default.
+	std::string logPath;
 	// exitwatch=1|2 (env OPENSHOP_EXIT_WATCH; DEBUGTOOLS Wii builds only, Increment 18): exit watchdog. The handover brackets libogc's reset functions with
 	// counters and starts a high-priority thread that records "t_ms stage passes" in sd:/apps/OpenShop/exitwatch.txt for 10 s. 1 = after the baseline record
 	// it writes only when the stage is still 0 after 1 s or the reset is still running 1 s after the baseline (then at every tick, 500 ms), so a normal

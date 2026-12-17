@@ -11,6 +11,7 @@
 #include <SDL_version.h>
 
 #include "core/Log.h"
+#include "core/ThreadPriority.h"
 #include "core/StackProbe.h"
 
 namespace install {
@@ -47,6 +48,9 @@ int InstallWorker::threadMain(void* arg) {
 	std::shared_ptr<State> st = *static_cast<std::shared_ptr<State>*>(arg);
 	delete static_cast<std::shared_ptr<State>*>(arg);
 	if (st->lowPriority) SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW); // a no-op on the Wii; see the header
+#if defined(OPENSHOP_DEBUGTOOLS) && defined(__wii__)
+	LOG("install worker: LWP priority %d (effective %d)", threadprio::current().base, threadprio::current().effective);
+#endif
 	unsigned char marker = 0;
 	unsigned char* paintBase = nullptr;
 	size_t paintSize = 0;

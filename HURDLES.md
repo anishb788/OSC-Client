@@ -22,6 +22,9 @@ Wii terms used below:
 - **Reset functions**: callbacks that libogc modules register with `SYS_RegisterResetFunc`. `SYS_ResetSystem` calls them during exit and reset, in several passes.
 - **XFB**: external framebuffer, the memory the video hardware scans out to the TV.
 - **DSI**: data storage interrupt, the PowerPC exception for an invalid memory access.
+- **LWP priority**: the scheduling priority of a libogc thread, 0 (lowest) to 127 (highest). A higher-priority thread that is ready always runs before a lower one, but priority does not help a thread that is waiting on I/O or a lock.
+- **Mixer callback**: the function SDL calls from its audio thread whenever the audio device needs more samples. In OpenShop it is SDL_mixer's, and it decodes the music, resamples it from the file's rate (for example 44.1 kHz) to the device's 48 kHz, and mixes in sound effects. It must return before the device runs out of data.
+- **Underrun**: the audio hardware needs the next block of samples and the mixer callback has not delivered it yet. The hardware replays stale data, heard as crackle or stutter. In the logs this is counted as a stall: a gap of more than 72 ms between two callbacks.
 
 ---
 
@@ -119,3 +122,92 @@ Hardware A/B on an RVL-001, 52 exits, alternating the fixed exit (odd runs) with
 - **Emulators and Bluetooth.** Dolphin cannot reproduce real Bluetooth timing, so a bug that depends on packets arriving at the wrong moment needs real hardware. With a failure rate near 1 in 17, a before/after A/B has to alternate variants on the same console across tens of runs, and a single clean streak means little.
 - **Blanked video hides panics.** If an app blanks the video output before exit, a libogc panic screen is invisible. Keep this in mind when reading "black screen" reports.
 - **SD logging at exit.** Logging through the SD card goes through IOS and may not work late in the shutdown. A direct framebuffer colour probe gets around that.
+
+---
+
+## 2. Music crackle and stutter
+
+### Symptom
+
+On a real RVL-001, the background music (a user-provided `bgm.mp3`, MP3, 44.1 kHz stereo, about 3.4 MB) crackled while OpenShop sat idle, and crackled and stuttered heavily during app downloads and installs.
+
+- Not reproducible in Dolphin, the same as the exit crash, so Dolphin results do not count as evidence. Dolphin was used only to check that the build runs and the logging works.
+
+### How it was investigated
+
+1. **Code and disassembly.** SDL_mixer's mixer callback (music decode, 44.1 to 48 kHz resample, sound-effect mix) runs in SDL's audio thread. That thread also reads the music file from the SD card as the music plays. Two suspects followed: the callback is starved of CPU, or a card read inside it blocks.
+2. **Debug-only instrumentation** (DEBUGTOOLS builds; the audio thread only touches atomics, and a logger reads them):
+   - the LWP priorities of the audio, main, network and install threads (`src/core/ThreadPriority.h`);
+   - the music's sample rate against the 48 kHz device;
+   - a histogram of the gaps between mixer callbacks, and a stall count (gap above 72 ms);
+   - the callback body time, through a `Mix_HookMusic` hook that stamps the start and then calls SDL_mixer's own music mixer;
+   - the time of each music read from the card;
+   - totals over the whole install or update window.
+3. **One-sitting hardware kit** (`output/hwtest-m3-audio/`). Seven Homebrew Channel entries, one SD copy each way, all logs in one folder, and a by-ear checklist:
+   - 0: prepare (installs CavEX, the test app; no log, not judged)
+   - 1: idle
+   - 2: CavEX update, normal settings
+   - 3: release build, no log
+   - 4: audio buffer 2048
+   - 5: audio buffer 4096
+   - 6: music held in memory
+
+   Tests 2 to 6 are all updates of the same app, so they are comparable.
+
+Results from the hardware run of 2026-12-17:
+
+| Test | Stalls | Worst callback gap | Longest card read | By ear |
+| --- | --- | --- | --- | --- |
+| 1 idle | 2, both at start-up | 757 ms | 730 ms at start-up, about 13 ms afterwards | constant crackle |
+| 2 update | 23 | 684 ms | 660 ms | crackle and stutter |
+| 3 update, release build | not logged | not logged | not logged | slightly better than 2 |
+| 4 update, buffer 2048 | 25 | 410 ms | 385 ms | about the same as 2, or slightly worse |
+| 5 update, buffer 4096 | 30 | about 1.7 s | about 1.6 s | heavy crackle, delayed sound effects |
+| 6 update, music in memory | 0 | 26 ms | none (by design: the in-memory path is not timed) | no crackle |
+
+- In test 1, after the two start-up stalls, there were about 5 slightly late callbacks per 10 s (worst gap about 37 ms), with card reads of about 13 ms.
+- In test 6 the callback body averaged 1.37 ms and was 2.0 ms at worst.
+- Thread priorities, confirmed on the console: audio thread 80, main 64, network and install workers 0.
+
+### Root cause
+
+The audio thread reads the music file from the SD card during playback, and those reads wait for the card.
+
+- The card is shared. A read waits behind the install worker's card I/O, and possibly a little behind the debug log's writes (one run, by ear). Reads of 660 ms to about 1.6 s were measured during installs.
+- While the read blocks, the mixer callback cannot return. When a refill is late the audio hardware replays stale data, which is heard as crackle or stutter (an underrun).
+- It was not CPU starvation: the audio thread has priority 80 against 0 for the workers, and the callback body is cheap. Decode and resample take about 1.4 ms per 21 ms chunk.
+- Even the idle reads of about 13 ms were audible, so the real slack is smaller than the roughly 72 ms estimated from the disassembly. The 72 ms stall count therefore understates what the ear hears.
+- A bigger mixer buffer gave no benefit: 2048 was about the same or slightly worse by ear, and 4096 was clearly worse. A likely mechanism is that each refill then reads more from the card at once; that was not measured.
+
+### Fix
+
+Load the whole music file into memory at start-up in all builds, and decode from that copy, so the audio thread does not touch the card during playback. The code is in `src/audio/Audio.cpp` (`loadMusic`).
+
+- The cap is 16 MB (`kMaxMusicRam`).
+- It falls back to playing from the card, and logs why, if the file is over the cap, memory runs out, the read is short, or SDL_mixer refuses the in-memory copy.
+- The default mixer buffer stays at 1024 frames.
+
+### Evidence
+
+- Test 6 against test 2 on the same hardware, same app, same update: stalls 23 to 0, no crackle by ear. The card-read counter is 0 by construction (the in-memory path is not timed), so the evidence is the 0 stalls, the callback body of about 1.4 ms and the user's ear.
+- Test 4 (2048) is within noise of test 2 for one run each (25 stalls against 23; its worst gap and read were lower), and about the same or slightly worse by ear. Only test 5 (4096) is clearly worse (30 stalls, 1674 ms gap, 1577 ms read, heavy crackle and delayed sound effects). A larger buffer gave no benefit; that each refill reads more is a likely mechanism, not measured.
+- Test 3 against test 2 suggests the debug log's writes are possibly a minor contributor (one run, by ear), not the cause.
+- The thread priorities rule out CPU starvation, and the callback body time rules out decode cost.
+- The by-ear result for test 6 comes from the instrumented test build, not yet from the normal default build.
+
+### Remaining risks / open items
+
+- Confirmed by ear with a normal release build on hardware: no crackle at idle, while downloading or installing, or afterwards.
+- Music files over 16 MB still stream from the card and can crackle.
+- The fix costs RAM equal to the file size.
+- The UI freezes during unpack and commit (frames of 500-730 ms, present even with perfect audio) are a separate issue and still open.
+- Moving the debug logger off the main thread was deferred, because the release-versus-debug test showed only a small difference.
+
+### Lessons and tips
+
+- **Real-time audio and the SD card.** Anything real-time on the Wii must not touch the SD card during playback. Card I/O is shared and can block for over a second.
+- **Counters and ears.** Measure on hardware with counters, not by ear alone, and pair the counters with a by-ear checklist. The counters showed the cause, and the ear showed that 13 ms reads already mattered.
+- **Hardware kits.** Design them for one SD copy each way: all test entries and settings on the card at once, all logs in one folder.
+- **Priority is not protection.** A high thread priority does not help against shared-lock and I/O waits.
+- **Buffer size.** Larger buffers are not automatically safer. If a refill reads from a slow shared device, a bigger buffer means a bigger read.
+- **Emulators.** Dolphin does not model SD card contention, so this class of bug needs real hardware.

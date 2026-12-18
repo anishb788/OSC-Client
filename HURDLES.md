@@ -200,7 +200,7 @@ Load the whole music file into memory at start-up in all builds, and decode from
 - Confirmed by ear with a normal release build on hardware: no crackle at idle, while downloading or installing, or afterwards.
 - Music files over 16 MB still stream from the card and can crackle.
 - The fix costs RAM equal to the file size.
-- The UI freezes during unpack and commit (frames of 500-730 ms, present even with perfect audio) are a separate issue and still open.
+- Resolved: release builds were smooth on hardware; see entry 3.
 - Moving the debug logger off the main thread was deferred, because the release-versus-debug test showed only a small difference.
 
 ### Lessons and tips
@@ -211,3 +211,23 @@ Load the whole music file into memory at start-up in all builds, and decode from
 - **Priority is not protection.** A high thread priority does not help against shared-lock and I/O waits.
 - **Buffer size.** Larger buffers are not automatically safer. If a refill reads from a slow shared device, a bigger buffer means a bigger read.
 - **Emulators.** Dolphin does not model SD card contention, so this class of bug needs real hardware.
+
+---
+
+## 3. UI stutter
+
+### Symptom
+
+On a real RVL-001, the UI froze and stuttered during installs and updates.
+
+### Root cause
+
+Most of the stutter came from the audio problem in entry 2 (music reads from the SD card blocking the audio thread). It was not a separate UI fault.
+
+### Fix
+
+None specific to the UI. The music fix in entry 2 (loading the music file into memory) removed most of the stutter.
+
+### Evidence
+
+After the music fix, hardware runs with frame timing showed steady 16.7 ms frames while browsing and during updates. The project owner judged the release build smooth and acceptable.

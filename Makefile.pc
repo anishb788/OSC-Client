@@ -109,7 +109,7 @@ SRCS_quit_test           := src/core/DevOptions.cpp
 # M3 Increment 18 Part 4: perf=1's per-phase frame timing (header only).
 SRCS_perfphase_test      :=
 # Increment 18 Part 4: the real Text cache and the widgets' hover widths on a software renderer (the fonts come from assets.o, built by the app's own rule).
-SRCS_widget_test         := src/ui/Widgets.cpp src/ui/Ui.cpp src/ui/Toasts.cpp src/install/JobQueue.cpp src/gfx/Text.cpp src/gfx/Gfx.cpp $(ICONSRCS)
+SRCS_widget_test         := src/ui/Widgets.cpp src/ui/Ui.cpp src/ui/Toasts.cpp src/install/JobQueue.cpp src/gfx/Text.cpp src/gfx/Gfx.cpp src/install/Messages.cpp src/install/Rules.cpp src/install/AppsDevice.cpp src/core/NameRules.cpp src/catalog/Catalog.cpp $(ICONSRCS)
 LIBS_widget_test         := $(SDLLIBS) $(shell pkg-config --libs SDL2_image) -lSDL2_ttf -lz -lm
 # The debug log's hold mode (DebugLog.cpp is compiled with -DOPENSHOP_DEBUGTOOLS for this one test only).
 SRCS_debuglog_test       := src/core/DebugLog.cpp
@@ -168,7 +168,7 @@ SRCS_delete_test         := src/install/Uninstall.cpp src/install/UninstallPlan.
 LIBS_delete_test         := $(shell pkg-config --libs libzip) $(JANSSONLIBS)
 
 # M3 Increment 8: the Install runner end to end on a real net worker against loopback servers (no network needed), plus the Jobs it runs in.
-SRCS_installer_test      := src/install/Installer.cpp src/install/Preflight.cpp src/install/Messages.cpp src/install/Md5Sink.cpp src/third_party/md5/md5.c src/install/Jobs.cpp src/install/InstallWorker.cpp src/install/JobQueue.cpp src/install/AppsDevice.cpp src/install/Commit.cpp src/install/Recovery.cpp src/install/ZipExtract.cpp src/install/Manifest.cpp src/install/Journal.cpp src/install/RecordIo.cpp src/install/Rules.cpp src/core/NameRules.cpp src/core/FileUtil.cpp src/catalog/Catalog.cpp src/catalog/ArchiveUrl.cpp src/net/Worker.cpp src/catalog/OscApi.cpp src/catalog/NetLoader.cpp src/catalog/CatalogCache.cpp $(NETSRCS)
+SRCS_installer_test      := src/install/Installer.cpp src/install/Uninstall.cpp src/install/UninstallPlan.cpp src/install/Preflight.cpp src/install/Messages.cpp src/install/Md5Sink.cpp src/third_party/md5/md5.c src/install/Jobs.cpp src/install/InstallWorker.cpp src/install/JobQueue.cpp src/install/AppsDevice.cpp src/install/Commit.cpp src/install/Recovery.cpp src/install/ZipExtract.cpp src/install/Manifest.cpp src/install/Journal.cpp src/install/RecordIo.cpp src/install/Rules.cpp src/core/NameRules.cpp src/core/FileUtil.cpp src/catalog/Catalog.cpp src/catalog/ArchiveUrl.cpp src/net/Worker.cpp src/catalog/OscApi.cpp src/catalog/NetLoader.cpp src/catalog/CatalogCache.cpp $(NETSRCS)
 LIBS_installer_test      := $(SDLLIBS) $(shell pkg-config --libs libzip) $(JANSSONLIBS)
 
 # M3 Increment 8a: dev tool, built by `make test` but not run (it needs the network), like httpget. See the header comment in the file.

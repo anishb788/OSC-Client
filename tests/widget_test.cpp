@@ -12,6 +12,7 @@
 #include "audio/Audio.h"
 #include "gfx/Gfx.h"
 #include "gfx/Text.h"
+#include "install/Messages.h"
 #include "ui/Ui.h"
 #include "ui/Widgets.h"
 
@@ -105,6 +106,91 @@ void testAgeSweep() {
 	}
 	CHECK(peak <= (1800 + 60) / 40 + 2 && peak >= 40);
 }
+
+// Increment 19 (user decision 2026-12-18): the Replace question is NEVER trimmed. install::replaceTextFits uses a width that must never be below the real one; here it
+// is checked against the REAL Text::wrap (maxLines = 0 never cuts): whatever it calls "fits" wraps into at most kReplaceBodyLines lines (the footnote into one) at the
+// dialog's body width, so the dialog's " ..." marker can never appear. Names are made of the widest and narrowest letters, digits, spaces and non-ASCII characters.
+std::string wrappedTrim(Text& t, const install::ConfirmText& c, size_t* bodyLines, size_t* footLines) {
+	size_t total = 0, at = 0;
+	std::string all;
+	for (;;) {
+		const size_t br = c.message.find("\n\n", at);
+		const std::string part = c.message.substr(at, br == std::string::npos ? br : br - at);
+		if (!part.empty()) {
+			const std::vector<std::string> v = t.wrap(Font::Medium, install::kReplaceBodyPt, part, install::kReplaceBodyW, 0);
+			total += v.size();
+			for (const std::string& l : v) all += l;
+		}
+		if (br == std::string::npos) break;
+		at = br + 2;
+	}
+	*bodyLines = total;
+	*footLines = t.wrap(Font::Medium, 15, c.footnote, install::kReplaceBodyW, 0).size();
+	return all;
+}
+
+void testReplaceNeverTrimmed() {
+	Env env;
+	unsigned seed = 12345;
+	auto rnd = [&](unsigned n) { seed = seed * 1103515245u + 12345u; return (seed >> 16) % n; };
+	const char* alphabets[] = {"WMwm@%", "iIl1.,:;' ", "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "aA _-.WiMl", "a\xc3\xa9\xe6\x97\xa5 b"};
+	auto word = [&](size_t len) {
+		const char* a = alphabets[rnd(6)];
+		std::string al = a, out;
+		// the non-ASCII alphabet is handled as whole characters
+		std::vector<std::string> chars;
+		for (size_t i = 0; i < al.size();) {
+			size_t n = (unsigned char)al[i] < 0x80 ? 1 : (unsigned char)al[i] < 0xE0 ? 2 : 3;
+			chars.push_back(al.substr(i, n));
+			i += n;
+		}
+		for (size_t i = 0; i < len; i++) out += chars[rnd((unsigned)chars.size())];
+		return out;
+	};
+	// the measure itself: never below the real width, for words of any shape, at the body size and at the notice's 17 pt
+	for (int pt : {15, 17})
+		for (int i = 0; i < 3000; i++) {
+			const std::string w = word(1 + rnd(60));
+			const int real = env.t.width(Font::Medium, pt, w), est = install::replaceWidthUpperBound(w, pt);
+			CHECK(est >= real);
+			if (est < real) std::printf("DBG width est=%d real=%d pt=%d [%s]\n", est, real, pt, w.c_str());
+		}
+	size_t fitted = 0, refused = 0;
+	for (int i = 0; i < 4000; i++) {
+		install::ReplaceOwner o;
+		o.slug = "x";
+		o.name = word(1 + rnd(90));
+		const size_t nShared = 1 + rnd(5);
+		for (size_t k = 0; k < nShared; k++) o.shared.push_back(word(1 + rnd(24)));
+		const std::string newName = word(1 + rnd(90));
+		const bool dl = rnd(2) == 0;
+		const install::ConfirmText c = install::replaceConfirmText(newName, o, install::Device::Sd, "sd", dl, rnd(3), 3);
+		if (!install::replaceTextFits(c)) { refused++; continue; }
+		fitted++;
+		size_t body = 0, foot = 0;
+		wrappedTrim(env.t, c, &body, &foot);
+		CHECK(body <= (size_t)install::kReplaceBodyLines && foot == 1);
+		if (!(body <= (size_t)install::kReplaceBodyLines && foot == 1)) std::printf("DBG body=%zu foot=%zu\n%s\n%s\n", body, foot, c.message.c_str(), c.footnote.c_str());
+	}
+	CHECK(fitted > 200 && refused > 200); // both outcomes happen: the check is neither always-yes nor always-no
+	// the longest name that is still allowed through, for several letter shapes, wraps within the limit; one more is refused or also fits
+	for (const char* ch : {"x", "W", "i", "m", "a"}) {
+		size_t last = 0;
+		for (size_t n = 1; n < 500; n++) {
+			install::ReplaceOwner o;
+			o.slug = "x";
+			o.name = std::string(n, ch[0]);
+			o.shared = {"wiimc"};
+			const install::ConfirmText c = install::replaceConfirmText("WiiMC-SS", o, install::Device::Sd, "sd");
+			if (!install::replaceTextFits(c)) break;
+			last = n;
+			size_t body = 0, foot = 0;
+			wrappedTrim(env.t, c, &body, &foot);
+			CHECK(body <= (size_t)install::kReplaceBodyLines && foot == 1);
+		}
+		CHECK(last >= 40);
+	}
+}
 } // namespace
 
 int main() {
@@ -112,5 +198,6 @@ int main() {
 	testHoverMakesNoText();
 	testGrowingWidthMakesText();
 	testAgeSweep();
+	testReplaceNeverTrimmed();
 	return checkReport("widget_test");
 }

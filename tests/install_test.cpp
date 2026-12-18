@@ -3214,6 +3214,478 @@ static ScanApp sa(const std::string& dir, const std::string& version, const std:
 	return a;
 }
 
+// ---- REPLACE (Increment 19): journal ops, who owns a folder, the dialog and result texts, the index after a replace ------------------------------
+static Journal replaceJournal() {
+	Journal j;
+	j.phase = JournalPhase::Commit;
+	j.jobId = 7;
+	j.kind = JournalKind::Update;
+	j.slug = "wiimcss";
+	j.device = "sd";
+	j.stagingDir = stagingRelPath(7);
+	const std::string S = j.stagingDir;
+	j.ops = {
+	    {OpType::ParkOldDir, "apps/WiiMC2", S + "/old/apps/WiiMC2", false, false},
+	    {OpType::ParkFile, "config/wiimc/w.ini", S + "/old/config/wiimc/w.ini", false, false},
+	    {OpType::ParkRecord, "apps/OpenShop/installed/wiimc.json", S + "/old/apps/OpenShop/installed/wiimc.json", false, false},
+	    {OpType::ParkDir, "apps/WiiMC", S + "/old/apps/WiiMC", false, false},
+	    {OpType::RenameDir, "apps/WiiMC", S + "/root/apps/WiiMC", false, false},
+	    {OpType::WriteManifest, "apps/OpenShop/installed/wiimcss.json", S + "/manifest.json", false, false},
+	};
+	return j;
+}
+
+static void testReplaceJournal() {
+	const Journal good = replaceJournal();
+	CHECK(validateJournal(good).empty() && journalSaveProblem(good).empty());
+	const JournalParse back = parseJournal(journalToJson(good));
+	CHECK(back.ok && back.journal.ops.size() == 6 && back.journal.ops[0].type == OpType::ParkOldDir && back.journal.ops[2].type == OpType::ParkRecord);
+	CHECK(std::string(opName(OpType::ParkOldDir)) == "parkOldDir" && std::string(opName(OpType::ParkRecord)) == "parkRecord");
+	Journal j = good;
+	j.kind = JournalKind::Install; // an install journal has neither op
+	CHECK(!validateJournal(j).empty());
+	j = good;
+	j.ops.erase(j.ops.begin() + 2); // parkOldDir with no parkRecord: the old app's record would still claim a folder that is gone
+	CHECK(!validateJournal(j).empty());
+	j = good;
+	j.ops.insert(j.ops.begin() + 3, j.ops[2]); // two moves of one record
+	CHECK(!validateJournal(j).empty());
+	j = good;
+	j.ops[2].path = "apps/OpenShop/installed/wiimcss.json"; // the job's own record
+	j.ops[2].other = stagedOldPath(j.stagingDir, j.ops[2].path);
+	CHECK(!validateJournal(j).empty());
+	for (const char* bad : {"apps/OpenShop/installed/.journal", "apps/OpenShop/installed/a/b.json", "apps/OpenShop/installed/.json", "apps/OpenShop/installed/Bad Slug.json",
+	                        "apps/OpenShop/installed/wiimc.json.bak", "apps/OpenShop/staging/7/x.json", "apps/wiimc.json", "apps/OpenShop/installed/../x.json"}) {
+		j = good;
+		j.ops[2].path = bad;
+		j.ops[2].other = stagedOldPath(j.stagingDir, bad);
+		CHECK(!validateJournal(j).empty());
+	}
+	j = good;
+	j.ops[2].other = stagedOldPath(j.stagingDir, "apps/OpenShop/installed/other.json"); // not bound to its path
+	CHECK(!validateJournal(j).empty());
+	j = good;
+	j.ops[0].path = "apps/OpenShop"; // never OpenShop's own folder
+	j.ops[0].other = stagedOldPath(j.stagingDir, "apps/OpenShop");
+	CHECK(!validateJournal(j).empty());
+	j = good;
+	j.ops[0].path = "apps/WiiMC/sub"; // an app folder, not something in it
+	j.ops[0].other = stagedOldPath(j.stagingDir, "apps/WiiMC/sub");
+	CHECK(!validateJournal(j).empty());
+	j = good;
+	j.ops[0].path = "apps/WiiMC"; // a folder that a renameDir also fills is a parkDir
+	j.ops[0].other = stagedOldPath(j.stagingDir, "apps/WiiMC");
+	CHECK(!validateJournal(j).empty());
+	j = good;
+	j.ops[0].other = ""; // 'other' is required and exact
+	CHECK(!validateJournal(j).empty());
+}
+
+static void testReplaceOwners() {
+	// the folders the shop's hint names: "/apps/<dir>" entries (any slash, any case, a deeper path counts as its folder), plus the app's own name
+	CHECK(replaceWantedDirs({"/apps/wiimc", "/config", "/apps/WiiMC/sub", "/apps/OpenShop", "/apps/", "\\Apps\\Other", "/apps/__MACOSX"}, "wiimc-ss") ==
+	      (std::vector<std::string>{"wiimc", "Other", "wiimc-ss"}));
+	CHECK(replaceWantedDirs({}, "foo") == std::vector<std::string>{"foo"});
+	CHECK(replaceWantedDirs({"/apps/FOO"}, "foo") == std::vector<std::string>{"FOO"}); // one name once, whatever the case
+	CHECK(replaceWantedDirs({"/x"}, "").empty());
+
+	const CatalogRefs refs = refsOf({{"wiimc", "1.0"}, {"wii64", "1.0"}, {"wiimc-ss", "1.0"}});
+	InstalledIndex ix;
+	const auto nameOf = [](const InstalledApp& a) { return a.slug == "wiimc" ? std::string("WiiMC") : a.slug == "wii64" ? std::string("Wii64") : a.name; };
+	CHECK(replaceOwnersOf(ix, "wiimc-ss", {"wiimc"}, nameOf).empty()); // Idle: nothing known
+	ix.beginScan(1);
+	ScanResult r;
+	r.epoch = 1;
+	r.device = "sd";
+	r.listed = true;
+	ScanApp mc = sa("WiiMC", "1.0", "wiimc");
+	mc.facts.known = true;
+	mc.facts.dirs = {"WiiMC", "WiiMC-data"};
+	ScanApp w64 = sa("Wii64", "1.0", "wii64");
+	w64.facts.known = true;
+	w64.facts.dirs = {"Wii64", "wii64-extra", "wii64-more", "wii64-plugins"};
+	ScanApp hand = sa("wiimc2", "1.0"); // a hand install has no record: the job-time question (existing folder) handles it
+	ScanApp blind = sa("Blind", "1.0", "blind"); // a record the scan did not describe (unknown ownership)
+	blind.facts.dirs = {"wiimc"};
+	r.apps = {w64, mc, hand, blind};
+	CHECK(ix.applyScan(std::move(r), 1, refs));
+	{
+		const std::vector<ReplaceOwner> o = replaceOwnersOf(ix, "wiimc-ss", replaceWantedDirs({"/apps/wiimc"}, "wiimc-ss"), nameOf);
+		CHECK(o.size() == 1 && o[0].slug == "wiimc" && o[0].name == "WiiMC" && o[0].shared == std::vector<std::string>{"WiiMC"} && o[0].others == std::vector<std::string>{"WiiMC-data"});
+	}
+	{ // two owners at once, sorted by name; wii64 ships four folders and the new app needs two of them
+		const std::vector<ReplaceOwner> o = replaceOwnersOf(ix, "other", {"wiimc", "WII64", "wii64-extra"}, nameOf);
+		CHECK(o.size() == 2 && o[0].name == "Wii64" && o[1].name == "WiiMC");
+		CHECK(o[0].shared == (std::vector<std::string>{"Wii64", "wii64-extra"}) && o[0].others == (std::vector<std::string>{"wii64-more", "wii64-plugins"}));
+	}
+	CHECK(replaceOwnersOf(ix, "wiimc", {"wiimc"}, nameOf).empty());      // an app is never its own owner
+	CHECK(replaceOwnersOf(ix, "WIIMC", {"wiimc"}, nameOf).empty());
+	CHECK(replaceOwnersOf(ix, "x", {"nothing"}, nameOf).empty() && replaceOwnersOf(ix, "x", {}, nameOf).empty());
+	CHECK(replaceOwnersOf(ix, "x", {"Blind"}, nameOf).empty());          // not described: the job decides
+	CHECK(replaceOwnersOf(ix, "x", {"wiimc2"}, nameOf).empty());          // hand install
+	CHECK(replaceOwnersOf(ix, "wiimc-ss", {"wiimc"}).front().name == "WiiMC"); // no nameOf: the scan's own name or folder
+	// After a replace the index shows the old app gone and the new one installed (the history -> index step)
+	{
+		JobSnapshot snap;
+		JobView done = jv(5, "wiimc-ss", JobState::Done);
+		done.device = "sd";
+		done.dir = "WiiMC";
+		done.version = "2.0";
+		done.replaced = {{"wiimc", "WiiMC"}};
+		snap.history = {done};
+		int applied = 0;
+		CHECK(ix.find("wiimc") != nullptr);
+		CHECK(applyFinishedJobs(ix, snap, 0, "sd", refs, &applied) == 5 && applied == 2); // the delete and the install
+		CHECK(ix.find("wiimc") == nullptr);
+		const InstalledApp* n = ix.find("wiimc-ss");
+		CHECK(n && n->hasManifest() && n->manifestSlug == "wiimc-ss" && n->dir == "WiiMC" && n->version == "2.0");
+		CHECK(ix.findByDir("WiiMC") == n);
+		CHECK(ix.find("wii64") != nullptr); // another app is not touched
+	}
+}
+
+// After a replace (user requirement 2026-12-18): WiiMC is NOT installed, anywhere, after a full re-scan either; only WiiMC-SS is, and only WiiMC-SS can show an update.
+// The folder apps/wiimc is now WiiMC-SS's by its record; it must never be matched to the catalog app "wiimc" by its name.
+static void testAfterReplaceIndex() {
+	const CatalogRefs refs = refsOf({{"wiimc", "1.0"}, {"WiiMC-SS", "3.0"}, {"other", "1.0"}});
+	for (int layout = 0; layout < 3; layout++) {
+		RecTemp t;
+		// the record of the replacing app: it lists apps/wiimc and (layout 0 and 2) apps/WiiMC-SS; installed version 2.0, the catalog has 3.0
+		Manifest m = sampleManifest("WiiMC-SS");
+		m.version = "2.0";
+		m.dirs.clear();
+		m.files.clear();
+		m.createdDirs.clear();
+		m.dirs.push_back({"apps/wiimc", true, false, {{"apps/wiimc/onlinemedia.xml"}}, {}, true});
+		if (layout != 1) m.dirs.push_back({"apps/WiiMC-SS", true, false, {{"apps/WiiMC-SS/boot.dol"}}, {}, true});
+		validateManifest(m);
+		CHECK(saveManifest(t.path, m));
+		put(t.path + "/apps/wiimc/onlinemedia.xml", "x");
+		put(t.path + "/apps/wiimc/boot.dol", "this is what a hand install of WiiMC would look like");
+		put(t.path + "/apps/wiimc/meta.xml", metaXml("WiiMC", "0.5")); // an old WiiMC meta.xml left in the shared folder
+		if (layout != 1) put(t.path + "/apps/WiiMC-SS/boot.dol", "ss");
+		if (layout == 2) putManifest(t.path, "other", "1.0", "Other"), put(t.path + "/apps/Other/boot.dol", "o");
+		InstalledIndex ix;
+		ix.beginScan(1);
+		ScanResult r = scanDevice(t.path, "sd");
+		r.epoch = 1;
+		CHECK(ix.applyScan(std::move(r), 1, refs));
+		CHECK(ix.find("wiimc") == nullptr);                                  // WiiMC is not installed: no badge, not in My apps
+		const InstalledApp* ss = ix.find("WiiMC-SS");
+		CHECK(ss && ss->hasManifest() && ss->manifestSlug == "WiiMC-SS" && ss->version == "2.0");
+		CHECK(ss && ss->status == AppStatus::UpdateAvailable && ss->updatable);  // the update shows for WiiMC-SS only
+		CHECK(ix.updateCount() == 1);                                        // Update all and My apps count WiiMC-SS alone
+		size_t wiimcEntries = 0;
+		for (const InstalledApp& a : ix.apps()) wiimcEntries += a.slug == "wiimc";
+		CHECK(wiimcEntries == 0);
+		// a catalog that has WiiMC only: the folder is the replacing app's, not a hand install of WiiMC
+		InstalledIndex ix2;
+		ix2.beginScan(2);
+		ScanResult r2 = scanDevice(t.path, "sd");
+		r2.epoch = 2;
+		CHECK(ix2.applyScan(std::move(r2), 2, refsOf({{"wiimc", "1.0"}})));
+		CHECK(ix2.find("wiimc") == nullptr && ix2.updateCount() == 0);
+	}
+	// Adam's edge case (pinning today's behaviour): after a replace, restart with WiiMC-SS's record UNREADABLE. Nothing covers apps/wiimc any more, so WiiMC may show as
+	// installed (a hand install), but it gets no "Update available" (ownership of the folders is unknown) and Update all does not count it.
+	{
+		RecTemp t;
+		put(t.path + "/apps/OpenShop/installed/WiiMC-SS.json", "{ nope");
+		put(t.path + "/apps/wiimc/onlinemedia.xml", "x");
+		InstalledIndex ix; // (what the replace leaves in the shared folder is only what WiiMC-SS ships there: no boot.dol, no meta.xml)
+		ix.beginScan(1);
+		ScanResult r = scanDevice(t.path, "sd");
+		r.epoch = 1;
+		CHECK(ix.applyScan(std::move(r), 1, refs));
+		CHECK(!ix.recordsReadable() && !ix.unreadableRecords().empty());
+		const InstalledApp* mc = ix.find("wiimc");
+		CHECK(mc == nullptr || (!mc->updatable && !mc->hasManifest())); // may show as installed; never offered an update
+		CHECK(ix.updateCount() == 0);
+	}
+	// the hand install is still found when NO record lists the folder (the unchanged rule)
+	{
+		RecTemp t;
+		put(t.path + "/apps/wiimc/meta.xml", metaXml("WiiMC", "0.5"));
+		put(t.path + "/apps/wiimc/boot.dol", "x");
+		InstalledIndex ix;
+		ix.beginScan(1);
+		ScanResult r = scanDevice(t.path, "sd");
+		r.epoch = 1;
+		CHECK(ix.applyScan(std::move(r), 1, refs));
+		CHECK(ix.find("wiimc") != nullptr && !ix.find("wiimc")->hasManifest() && ix.find("wiimc")->updatable);
+	}
+	// right after the job (no re-scan yet): the old app is gone, the new one is the only one with an update
+	{
+		InstalledIndex ix;
+		ix.beginScan(1);
+		ScanResult r;
+		r.epoch = 1;
+		r.device = "sd";
+		r.listed = true;
+		ScanApp old = sa("wiimc", "0.5", "wiimc");
+		old.facts.known = true;
+		r.apps = {old};
+		CHECK(ix.applyScan(std::move(r), 1, refs));
+		CHECK(ix.find("wiimc") && ix.updateCount() == 1);
+		JobSnapshot snap;
+		JobView done = jv(9, "WiiMC-SS", JobState::Done);
+		done.device = "sd";
+		done.dir = "wiimc"; // the folder is named like the OLD app: it must not bring it back
+		done.version = "2.0";
+		done.replaced = {{"wiimc", "WiiMC"}};
+		snap.history = {done};
+		CHECK(applyFinishedJobs(ix, snap, 0, "sd", refs) == 9);
+		CHECK(ix.find("wiimc") == nullptr && ix.find("WiiMC-SS") && ix.find("WiiMC-SS")->manifestSlug == "WiiMC-SS" && ix.updateCount() == 1);
+		CHECK(ix.apps().size() == 1);
+	}
+}
+
+// The Replace question never covers an app that only keeps a file in the folder (queue time): it is refused, named with the folder.
+static void testReplaceFileOnlyIndex() {
+	const CatalogRefs refs = refsOf({{"wiimc", "1.0"}, {"keeper", "1.0"}, {"alias", "1.0"}});
+	InstalledIndex ix;
+	ix.beginScan(1);
+	ScanResult r;
+	r.epoch = 1;
+	r.device = "sd";
+	r.listed = true;
+	ScanApp k = sa("Keeper", "1.0", "keeper");
+	k.facts.known = true;
+	k.facts.dirs = {"Keeper"};
+	k.facts.claimedFolders = {"WiiMC"}; // lists a file inside apps/WiiMC, not the folder
+	ScanApp al = sa("Alias", "1.0", "alias");
+	al.facts.known = true;
+	al.facts.dirs = {"WIIMC~1"}; // names the folder by its short alias
+	ScanApp mc = sa("WiiMC", "1.0", "wiimc");
+	mc.facts.known = true;
+	mc.facts.dirs = {"WiiMC"};
+	r.apps = {k, al, mc};
+	CHECK(ix.applyScan(std::move(r), 1, refs));
+	const std::vector<ReplaceOwner> fo = replaceFileOnlyOf(ix, "wiimc-ss", {"wiimc"});
+	CHECK(fo.size() == 2 && fo[0].slug == "alias" && fo[1].slug == "keeper" && fo[1].shared == std::vector<std::string>{"wiimc"});
+	const std::vector<ReplaceOwner> ow = replaceOwnersOf(ix, "wiimc-ss", {"wiimc"});
+	CHECK(ow.size() == 1 && ow[0].slug == "wiimc"); // the real owner is still the only one that can be replaced
+	CHECK(replaceFileOnlyOf(ix, "keeper", {"wiimc"}).size() == 1);   // (the app itself is not its own claimant)
+	CHECK(replaceFileOnlyOf(ix, "wiimc-ss", {"nothing"}).empty());
+	// the scan fills claimedFolders from a record's files inside folders it does not list
+	RecTemp t;
+	Manifest m = sampleManifest("keeper");
+	m.dirs.clear();
+	m.dirs.push_back({"apps/Keeper", true, false, {{"apps/Keeper/boot.dol"}, {"apps/WiiMC/plugin.dol"}, {"apps/wiimc/x"}}, {}, true});
+	m.files = {{"apps/Plug/p.dol", false}, {"config/k.ini", false}};
+	m.createdDirs.clear();
+	validateManifest(m);
+	CHECK(saveManifest(t.path, m));
+	put(t.path + "/apps/Keeper/boot.dol", "k");
+	const ScanResult sr = scanDevice(t.path, "sd");
+	const ScanApp* ka = scanFind(sr, "Keeper");
+	CHECK(ka && ka->facts.known && ka->facts.dirs == std::vector<std::string>{"Keeper"});
+	CHECK(ka && ka->facts.claimedFolders.size() == 2 && ka->facts.claimedFolders[0] == "WiiMC" && ka->facts.claimedFolders[1] == "Plug");
+}
+
+static void testReplaceTexts() {
+	// the dialog of the user's example
+	ReplaceOwner mc;
+	mc.slug = "wiimc";
+	mc.name = "WiiMC";
+	mc.shared = {"wiimc"};
+	ConfirmText t = replaceConfirmText("WiiMC-SS", mc, Device::Sd, "sd");
+	CHECK(t.title == "Replace WiiMC?" && t.confirmLabel == "Replace" && t.footnote == "Installs to: SD card" && t.warning.empty());
+	CHECK(t.message == "WiiMC-SS uses the same folder as WiiMC (sd:/apps/wiimc).\n\nAfter WiiMC-SS has been downloaded and checked, WiiMC will be removed completely, "
+	                   "including any saves or settings in its folders, and WiiMC-SS will be installed. If the download fails, nothing is removed.");
+	t = replaceConfirmText("WiiMC-SS", mc, Device::Usb, "usb");
+	CHECK(t.message.find("(usb:/apps/wiimc)") != std::string::npos && t.footnote == "Installs to: USB drive");
+	// the job's own variant (already downloaded)
+	t = replaceConfirmText("WiiMC-SS", mc, Device::Sd, "sd", true);
+	CHECK(t.message == "WiiMC-SS uses the same folder as WiiMC (sd:/apps/wiimc).\n\nWiiMC-SS has been downloaded and checked. If you replace WiiMC, it will be removed completely, "
+	                   "including any saves or settings in its folders, and WiiMC-SS will be installed. If you cancel, nothing is removed.");
+	// SHARED folders only (user decision 2026-12-18): the other folders of the old app are removed too, but never listed
+	ReplaceOwner w;
+	w.slug = "wii64";
+	w.name = "Wii64";
+	w.shared = {"Wii64", "wii64-extra"};
+	w.others = {"wii64-a", "wii64-b", "wii64-c", "wii64-d", "wii64-e"};
+	t = replaceConfirmText("Other", w, Device::Sd, "sd");
+	CHECK(t.title == "Replace Wii64?" && t.message.find("the same folders as Wii64 (sd:/apps/Wii64, sd:/apps/wii64-extra).") != std::string::npos);
+	CHECK(t.message.find("wii64-a") == std::string::npos && t.message.find("also has") == std::string::npos && t.message.find("and also") == std::string::npos && t.message.find("more") == std::string::npos);
+	CHECK(t.message.find("removed completely") != std::string::npos && t.message.find("including any saves or settings in its folders") != std::string::npos);
+	// one question per app: the place is in the footnote, never in the title or the body
+	t = replaceConfirmText("Combo", mc, Device::Sd, "sd", false, 0, 2);
+	CHECK(t.title == "Replace WiiMC?" && t.footnote == "Installs to: SD card (1 of 2)" && t.message.find("1 of 2") == std::string::npos);
+	t = replaceConfirmText("Combo", w, Device::Usb, "usb", true, 2, 3);
+	CHECK(t.title == "Replace Wii64?" && t.footnote == "Installs to: USB drive (3 of 3)" && t.message.find("Wii64") != std::string::npos);
+	CHECK(replaceConfirmText("Combo", w, Device::Sd, "sd", false, 0, 1).footnote == "Installs to: SD card");
+	std::vector<ReplaceOwner> many(6, mc);
+	// every promise the user asked for is in every variant, and the words the integrity rules forbid are in none
+	for (const ReplaceOwner& o : {mc, w})
+		for (bool dl : {false, true}) {
+			const ConfirmText c = replaceConfirmText("New app", o, Device::Sd, "sd", dl, 1, 2);
+			CHECK(cleanWording(c.title + " " + c.message + " " + c.footnote + " " + c.confirmLabel));
+			CHECK(c.message.find("removed completely") != std::string::npos && c.message.find("saves or settings") != std::string::npos);
+			CHECK(c.message.find("downloaded and checked") != std::string::npos && c.message.find("nothing is removed") != std::string::npos);
+			CHECK(c.message.find("sd:/apps/") != std::string::npos && utf8Valid(c.message) && c.message.find("...") == std::string::npos && replaceTextFits(c));
+		}
+	// the title may cut an app name (one line); the body names both apps in FULL, however long (control characters still made safe)
+	ReplaceOwner odd = mc;
+	odd.name = std::string("A\nB\x01") + std::string(80, 'x');
+	t = replaceConfirmText(std::string(100, 'n'), odd, Device::Sd, "sd");
+	CHECK(t.title.size() <= 40 && t.title.find('\n') == std::string::npos && t.title.find('\x01') == std::string::npos);
+	CHECK(t.message.find('\x01') == std::string::npos && t.message.find(std::string(100, 'n')) != std::string::npos && t.message.find("A?B?" + std::string(80, 'x')) != std::string::npos);
+	CHECK(t.message.find("...") == std::string::npos);
+	{ // two apps whose first 24 bytes are the same: the titles look alike, the bodies tell them apart
+		ReplaceOwner a1 = mc, a2 = mc;
+		a1.name = "A very long app name number one";
+		a2.name = "A very long app name number two";
+		const ConfirmText c1 = replaceConfirmText("N", a1, Device::Sd, "sd"), c2 = replaceConfirmText("N", a2, Device::Sd, "sd");
+		CHECK(c1.title == c2.title && c1.message.find("number one") != std::string::npos && c2.message.find("number two") != std::string::npos);
+	}
+	// a folder name is shown in full too (shown() would have cut it at 60 bytes)
+	{
+		ReplaceOwner f = mc;
+		f.shared = {std::string(70, 'f')};
+		t = replaceConfirmText("N", f, Device::Sd, "sd");
+		CHECK(t.message.find("sd:/apps/" + std::string(70, 'f') + ")") != std::string::npos);
+	}
+	// NEVER trimmed: what fits is asked in full, what does not fit is not asked (the caller refuses)
+	{
+		CHECK(replaceTextFits(replaceConfirmText("WiiMC-SS", mc, Device::Sd, "sd")));
+		ReplaceOwner longName = mc;
+		longName.name = std::string(300, 'x');
+		CHECK(!replaceTextFits(replaceConfirmText("WiiMC-SS", longName, Device::Sd, "sd")));
+		ReplaceOwner manyDirs = mc;
+		manyDirs.shared.clear();
+		for (int i = 0; i < 40; i++) manyDirs.shared.push_back("shared-folder-" + std::to_string(i));
+		CHECK(!replaceTextFits(replaceConfirmText("WiiMC-SS", manyDirs, Device::Sd, "sd")));
+		CHECK(!replaceTextFits(replaceConfirmText(std::string(300, 'n'), mc, Device::Sd, "sd")));
+		// the largest input that still fits: grow the name until it does not; the text before that point has no "..." and no cut
+		size_t last = 0;
+		for (size_t n = 1; n < 400; n++) {
+			ReplaceOwner g = mc;
+			g.name = std::string(n, 'x');
+			const ConfirmText c = replaceConfirmText("WiiMC-SS", g, Device::Sd, "sd");
+			if (!replaceTextFits(c)) break;
+			last = n;
+			CHECK(c.message.find(g.name) != std::string::npos && c.message.find("...") == std::string::npos);
+		}
+		CHECK(last > 60 && last < 400); // more than the old 60-byte cut, but not unbounded
+		CHECK(installErrorText(InstallError::ReplaceTooLong) == replaceTooLongText() && cleanWording(replaceTooLongText()) && replaceTooLongText().find("Nothing was changed.") != std::string::npos);
+		CHECK(installErrorSummary(InstallError::ReplaceTooLong) == "the replace question is too long to show");
+	}
+	// QUEUE time, the chain of questions (what App::queueInstallImpl does): one popup per old app, in order; Replace on each proceeds, Cancel on any stops
+	{
+		auto owner = [](const std::string& slug, const std::string& name, const std::string& dir) {
+			ReplaceOwner o;
+			o.slug = slug;
+			o.name = name;
+			o.shared = {dir};
+			o.others = {std::string(dir) + "-other"};
+			return o;
+		};
+		for (size_t n : {size_t(1), size_t(2), size_t(3)}) {
+			const std::vector<ReplaceOwner> owners = {owner("a", "Alpha", "alpha"), owner("b", "Beta", "beta"), owner("c", "Gamma", "gamma")};
+			const std::vector<ReplaceOwner> mine(owners.begin(), owners.begin() + (long)n);
+			// Replace on every popup: exactly n questions, in order, then Proceed
+			std::vector<std::string> yes;
+			size_t asked = 0;
+			for (;;) {
+				const ReplaceStep st = nextReplaceStep("New", mine, yes, Device::Sd, "sd");
+				if (st.action == ReplaceStep::Action::Proceed) break;
+				CHECK(st.action == ReplaceStep::Action::Ask && st.next == asked && st.text.title == "Replace " + mine[asked].name + "?");
+				CHECK(st.text.footnote == (n > 1 ? "Installs to: SD card (" + std::to_string(asked + 1) + " of " + std::to_string(n) + ")" : std::string("Installs to: SD card")));
+				CHECK(st.text.message.find(mine[asked].shared[0]) != std::string::npos && st.text.message.find("-other") == std::string::npos);
+				for (size_t k = 0; k < mine.size(); k++) // no other app is named
+					if (k != asked) CHECK(st.text.message.find(mine[k].name) == std::string::npos && st.text.title.find(mine[k].name) == std::string::npos);
+				CHECK(replaceTextFits(st.text) && !st.text.message.empty());
+				yes.push_back(mine[st.next].slug);
+				asked++;
+				CHECK(asked <= n);
+			}
+			CHECK(asked == n && yes.size() == n);
+			// Cancel on the 2nd: the 3rd is never asked, nothing proceeds
+			if (n >= 2) {
+				std::vector<std::string> one = {"a"};
+				const ReplaceStep st2 = nextReplaceStep("New", mine, one, Device::Sd, "sd");
+				CHECK(st2.action == ReplaceStep::Action::Ask && st2.next == 1); // the 2nd; the user cancels here: the caller stops asking, nothing is queued
+			}
+		}
+		CHECK(nextReplaceStep("New", {}, {}, Device::Sd, "sd").action == ReplaceStep::Action::Proceed);
+		// slugs are compared folded
+		CHECK(nextReplaceStep("New", {owner("Wii", "W", "w")}, {"WII"}, Device::Sd, "sd").action == ReplaceStep::Action::Proceed);
+		// a popup that cannot fit: nothing is asked (not even the ones before it that would fit)
+		std::vector<ReplaceOwner> mixed = {owner("a", "Alpha", "alpha"), owner("b", std::string(400, 'B'), "beta")};
+		CHECK(nextReplaceStep("New", mixed, {}, Device::Sd, "sd").action == ReplaceStep::Action::TooLong);
+		CHECK(nextReplaceStep("New", mixed, {"a"}, Device::Sd, "sd").action == ReplaceStep::Action::TooLong);
+		CHECK(nextReplaceStep("New", mixed, {"a", "b"}, Device::Sd, "sd").action == ReplaceStep::Action::Proceed); // all agreed already
+		// a name that fits only the "not yet downloaded" wording is refused at queue time (the job would later show the longer one)
+		{
+			size_t found = 0;
+			for (size_t len = 1; len < 400 && !found; len++) {
+				const ReplaceOwner o = owner("a", std::string(len, 'B'), "alpha");
+				if (replaceTextFits(replaceConfirmText("New", o, Device::Sd, "sd", false, 0, 1)) && !replaceTextFits(replaceConfirmText("New", o, Device::Sd, "sd", true, 0, 1))) found = len;
+			}
+			CHECK(found > 0);
+			CHECK(nextReplaceStep("New", {owner("a", std::string(found, 'B'), "alpha")}, {}, Device::Sd, "sd").action == ReplaceStep::Action::TooLong);
+		}
+		// no text of any step ever carries a trim marker, even for long input that still fits
+		ReplaceOwner big = owner("big", std::string(25, 'x'), std::string(20, 'd'));
+		const ReplaceStep sb = nextReplaceStep(std::string(25, 'n'), {big}, {}, Device::Sd, "sd");
+		CHECK(sb.action == ReplaceStep::Action::Ask && sb.text.message.find(" \xe2\x80\xa6") == std::string::npos && sb.text.message.find("...") == std::string::npos);
+	}
+	// the skip text of Update all, and the job-time failures
+	CHECK(replaceSkipText({mc}) == "It would replace WiiMC. Open the app and press Update to be asked first.");
+	CHECK(replaceSkipText({mc, w}).find("WiiMC, Wii64.") != std::string::npos && replaceSkipText(many).find("and 3 more") != std::string::npos);
+	CHECK(cleanWording(replaceSkipText({mc, w})));
+	CHECK(installErrorText(InstallError::ReplaceShared, Device::Sd, 0, 0, "WiiMC") ==
+	      "WiiMC can't be removed completely, because another app you installed also uses a folder or file of it. Nothing was changed.");
+	CHECK(installErrorText(InstallError::ReplaceBlocked, Device::Sd, 0, 0, "WiiMC").find("WiiMC can't be removed completely") == 0);
+	CHECK(installErrorText(InstallError::ReplaceBlocked, Device::Sd, 0, 0, "WiiMC").find("a folder or file of it isn't one OpenShop created and may remove") != std::string::npos);
+	{ // the app that only keeps a file in the folder: named with the folder, "delete it first"
+		ReplaceOwner c = mc;
+		c.name = "Hand";
+		CHECK(replaceFileOnlyText({c}, "sd") == "Hand also keeps files in sd:/apps/wiimc. Delete Hand first, then try again. Nothing was changed.");
+		ReplaceOwner c2 = w;
+		c2.name = "Other";
+		const std::string two = replaceFileOnlyText({c, c2}, "usb");
+		CHECK(two == "Hand also keeps files in usb:/apps/wiimc. Other also keeps files in usb:/apps/Wii64, usb:/apps/wii64-extra. Delete them first, then try again. Nothing was changed.");
+		CHECK(cleanWording(two) && utf8Valid(two));
+		// full names, never cut at 60 bytes
+		ReplaceOwner longc = mc;
+		longc.name = std::string(30, 'L');
+		CHECK(replaceFileOnlyText({longc}, "sd") == std::string(30, 'L') + " also keeps files in sd:/apps/wiimc. Delete " + std::string(30, 'L') + " first, then try again. Nothing was changed.");
+		// too long for the notice: ONE message without the names
+		ReplaceOwner huge = mc;
+		huge.name = std::string(300, 'H');
+		CHECK(replaceFileOnlyText({huge}, "sd") == "Another app also keeps files in a folder this app needs. Delete it first, then try again. Nothing was changed.");
+		CHECK(replaceFileOnlyText({huge, huge, huge}, "sd") == "3 apps also keep files in folders this app needs. Delete them first, then try again. Nothing was changed.");
+		CHECK(cleanWording(replaceFileOnlyText({huge, huge}, "sd")));
+	}
+	CHECK(installErrorText(InstallError::ReplaceBlocked).find("The app that uses this folder") == 0);
+	CHECK(installErrorText(InstallError::FolderOwned) == "Another app you installed uses a folder this app needs, and that changed while OpenShop was checking. Nothing was changed. Press Download again to be asked.");
+	CHECK(installErrorSummary(InstallError::ReplaceShared) == "old app is shared with another app" && installErrorSummary(InstallError::ReplaceBlocked) == "old app can't be removed completely");
+	// the result line (toasts, Downloads)
+	CHECK(replacedLine({}).empty() && replacedLine({{"wiimc", "WiiMC"}}) == "Replaced WiiMC" && replacedLine({{"wiimc", ""}}) == "Replaced wiimc");
+	CHECK(replacedLine({{"a", "A"}, {"b", "B"}}) == "Replaced A and B" && replacedLine({{"a", "A"}, {"b", "B"}, {"c", "C"}}) == "Replaced 3 apps");
+	CHECK(replacedLine({{"a", std::string(50, 'z')}}).size() <= 9 + 24 && replacedLine({{"a", "x\ny"}}) == "Replaced x?y");
+	// Downloads' row names the replacement
+	{
+		JobSnapshot s;
+		JobView done = jv(5, "wiimc-ss", JobState::Done);
+		done.device = "sd";
+		done.dir = "WiiMC";
+		done.replaced = {{"wiimc", "WiiMC"}};
+		JobView upd = jv(6, "wiimc-ss", JobState::Done, JobKind::Update);
+		upd.version = "2.0";
+		upd.replaced = {{"wiimc", "WiiMC"}};
+		JobView plain = jv(7, "plain", JobState::Done);
+		plain.device = "sd";
+		plain.dir = "plain";
+		s.history = {plain, upd, done};
+		const std::vector<DlRow> rows = buildDownloadRows(s, DlContext{});
+		CHECK(rows.size() == 3 && rows[0].tail == "sd:/apps/plain" && rows[1].status == "Updated" && rows[1].tail == "to v2.0, replaced WiiMC");
+		CHECK(rows[2].status == "Installed" && rows[2].tail == "sd:/apps/WiiMC, replaced WiiMC");
+	}
+}
+
 // Increment 12: per-app Delete facts from the scan, the quiet refresh scan, recordsReadable, the folder a Delete leaves behind.
 static void testDeleteFactsAndRefresh() {
 	{
@@ -5093,6 +5565,11 @@ int main() {
 	testScanDevice();
 	testScanEdges();
 	testDeleteFactsAndRefresh();
+	testReplaceJournal();
+	testReplaceOwners();
+	testAfterReplaceIndex();
+	testReplaceFileOnlyIndex();
+	testReplaceTexts();
 	testReview2();
 	testInstalledIndex();
 	testIndexPrimaryViews();

@@ -66,16 +66,38 @@ enum class Stage : uint8_t {
 const char* stageLabel(Stage s); // UI-ready ("Downloading", "Installing", ...)
 JobState stateForStage(Stage s);
 
+// What the replace question (Increment 19) names for one installed app: the one that owns a folder the new app needs.
+struct ReplaceOwner {
+	std::string slug;                 // the record's slug
+	std::string name;                 // what the dialog calls it (the catalog name, else meta.xml's, else the folder)
+	std::vector<std::string> shared;  // folder names under apps/ that the new app needs and this app's record lists
+	std::vector<std::string> others;  // the rest of its record's folders (they are removed too; the question does not list them: user decision 2026-12-18)
+};
+
 // What the install worker asks the user after it has validated the archive and before it extracts a byte (Increment 10). Plain values (real
 // names from the archive, already validated by ZipExtract), copied into JobView for the UI.
 struct ConfirmRequest {
 	std::vector<std::string> undeclared;  // top-level folders outside apps/ that the shop's hint did not list
 	std::vector<std::string> replaceDirs; // app folders under apps/ that exist on the device and are not this app's (no manifest names them)
 	std::vector<std::string> unsureDirs;  // app folders named like the app (name == slug) with no record of it, while another app's record could not be read: the owner cannot be ruled out
-	bool empty() const { return undeclared.empty() && replaceDirs.empty() && unsureDirs.empty(); }
+	// (Increment 19) installed apps whose record owns a folder this archive ships, found at job time. ONE question per app (user decision 2026-12-18): replaceApps holds that ONE
+	// app, `replacePos` (from 0) of `replaceCount` is the question's place ("1 of 2"). The job asks about every claimant, in order, and stops at the first No.
+	std::vector<ReplaceOwner> replaceApps;
+	size_t replacePos = 0, replaceCount = 1;
+	bool empty() const { return undeclared.empty() && replaceDirs.empty() && unsureDirs.empty() && replaceApps.empty(); }
 };
 
 enum class DeleteScope : uint8_t { OnlyInstalled, Everything };
+
+// An installed app that an Install / Update job removes completely because the new app needs its folder (Increment 19). Plain values.
+struct ReplaceTarget {
+	std::string slug; // the record's slug
+	std::string name; // what the dialog and the result call it
+};
+
+// "Replaced WiiMC" / "Replaced WiiMC and Foo" / "Replaced 3 apps": the toast's and Downloads' line for a job that removed apps to make room ("" when none).
+// Names are cut to 24 bytes and control characters shown as '?'. Pure; lives here (not in Messages) so the toast code needs nothing else.
+std::string replacedLine(const std::vector<ReplaceTarget>& replaced);
 
 // Everything a job needs, copied at queue time. Later increments fill the install fields; Cleanup and Sleep use only what is noted.
 struct JobSpec {
@@ -89,6 +111,14 @@ struct JobSpec {
 	uint32_t scanEpoch = 0;         // Scan only: AppsDeviceSetting::epoch() the scan started under (its result is dropped when that has moved on)
 	std::string device;             // "sd" | "usb": which device targetRoot is (the journal is bound to it)
 	bool noRefresh = false;         // dev badmd5=1: the expected MD5 was spoiled on purpose, so a mismatch must NOT be "healed" by asking the shop again (Installer.h, STALE CATALOG)
+	// Install / Update (Increment 19): the installed apps whose folder this app needs and the user agreed to REPLACE (removed completely, after the download
+	// is checked). The job never trusts it: it recomputes the owners from the card at job time and refuses (nothing changed) when a record cannot be read.
+	// An owner that is not in this list (the queue-time question missed it, or it appeared since) is not refused: the JOB asks about the whole set
+	// (ConfirmRequest::replaceApps) after the download and its checks and before anything is extracted. Empty = nobody was asked yet.
+	std::vector<ReplaceTarget> replaces;
+	// Install / Update (Increment 19 review): what the apps on the card (and the ones still in line) are called, copied at queue time, so a question or a result the JOB words
+	// about an app it found at job time ("Replace WiiMC?", "..., replaced WiiMC") shows the name and not the record's slug. Names only; nothing is decided from it.
+	std::vector<ReplaceTarget> names;
 	uint32_t confirmedFlags = 0;    // the warnings the user confirmed before the job was queued (install::kFlagNand | kFlagDeprecated | kFlagConsole, Messages.h)
 	DeleteScope deleteScope = DeleteScope::OnlyInstalled;
 	// Delete only (Increment 12; copied at queue time, re-checked by the job against the card):
@@ -186,6 +216,7 @@ struct JobEntry {
 	std::string error; // Failed: UI-ready text
 	std::string summary; // Failed: the one-line version ("download damaged"), what Downloads' row shows after "Failed: " (Messages.h)
 	std::string dir; // Done: the installed app folder (TaskOutcome::dir)
+	std::vector<ReplaceTarget> replaced; // Done (Increment 19): the apps this job removed to make room (TaskOutcome::replaced)
 	bool cardMaybeChanged = false; // Failed: the card may not be settled (TaskOutcome::cardMaybeChanged)
 	std::shared_ptr<ProgressCell> cell;
 	Stage stage = Stage::Waiting; // the stage syncRunning read ONCE this frame; `state` was derived from it (the snapshot shows this, never a second read of the cell)
@@ -210,7 +241,8 @@ public:
 	// A Delete that ends Done also drops the OLDER Failed Delete entries of the same app (same slug, or same folder when there is no slug) from the
 	// history: their reasons are stale (Increment 13 review L3).
 	bool finish(JobId id, JobState outcome, const std::string& error, bool cardMaybeChanged = false, const std::string& dir = {},
-	            const std::string& summary = {}, const std::string& version = {}, uint64_t archiveSize = 0);
+	            const std::string& summary = {}, const std::string& version = {}, uint64_t archiveSize = 0,
+	            const std::vector<ReplaceTarget>& replaced = {});
 
 	// Queued: removed, no history entry, true. Running and not committing: flagged (the worker notices within a chunk), state
 	// Cancelled now, the entry stays until finish() (so the next job waits for it), true. Running in commit, already cancelled,

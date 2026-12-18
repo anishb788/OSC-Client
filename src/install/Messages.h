@@ -9,6 +9,7 @@
 // only word for a failed one is "damaged". The same goes for the device labels: "SD card" and "USB drive" only.
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "catalog/Catalog.h" // InstallRefusal
@@ -35,7 +36,11 @@ enum class InstallError {
 	UnreadableArchive,  // the downloaded archive could not be opened or read (it matched the checksum, so the shop's file is bad)
 	UnsupportedArchive, // the archive's layout is refused (unsafe names, links, encryption, no boot file, too many entries, ...)
 	FolderExists,       // `name`: an app folder that is already on the card and does not belong to this app
-	FolderOwned,        // an app folder that another installed app owns
+	FolderOwned,        // another installed app's record claimed a folder the user was not asked about, or a claim appeared while the job's own question was open (Increment 19: nothing changed; Download again asks)
+	ReplaceShared,      // `name`: the app the user agreed to replace shares a folder or file with a THIRD app, so it cannot be removed completely: nothing was changed
+	ReplaceBlocked,     // `name`: the app the user agreed to replace has a folder that is not a plain folder OpenShop created (or could not be read): nothing was changed
+	ReplaceFileOnly,    // `name`: another installed app keeps files in a folder this app needs but does not own it, so it cannot be replaced: delete it first, nothing was changed
+	ReplaceTooLong,     // the replace question would not fit the dialog in full (very long names or many shared folders): never shown trimmed, nothing was changed
 	UndeclaredFolders,  // `name`: top-level folders the shop did not list (Increment 10: the worker asks first; this is only the answer-less fallback)
 	RecordsUnreadable,  // the manifests on the device could not all be read, so ownership is unknown
 	TooManyFiles,       // the manifest or the commit plan would not fit its caps
@@ -108,6 +113,37 @@ ConfirmText flagConfirmText(uint32_t flags, const std::string& name, Device devi
 ConfirmText folderConfirmText(const ConfirmRequest& req, const std::string& name, Device device, const std::string& deviceIdText);
 // "Installs to: SD card" / "Installs to: USB drive" ("Installs to: SD card or USB drive" without a device).
 std::string installsToLine(Device device);
+// "<C> also keeps files in sd:/apps/wiimc. Delete <C> first, then try again. Nothing was changed." (queue time and job time; `claimants[i].shared` = the folders; every name in full).
+// When that would not fit the notice dialog it is said without the names: "2 apps also keep files in folders this app needs. Delete them first, ...".
+std::string replaceFileOnlyText(const std::vector<ReplaceOwner>& claimants, const std::string& deviceIdText);
+// The replace question (Increment 19), asked BEFORE the job is queued when an installed app's record owns a folder the new app needs. ONE dialog PER old app (user decision
+// 2026-12-18), Cancel focused, buttons Cancel | Replace. `newName` is the catalog name of the app being installed. Names the folder(s) the two apps SHARE only (the old app's
+// other folders are removed too but never listed) and every name in full in the body (the title may cut the old app's name). Never says anything is secure or verified: "checked" only.
+// `index` / `count`: this is question index + 1 of `count`; the footnote says "(1 of 2)" when count > 1.
+// `downloaded` is true for the job's own question (an owner found only after the download, ConfirmRequest::replaceApps): the app is then already downloaded and checked, so the
+// text says that instead of promising it. folderConfirmText gives that text for a request that has replaceApps (one owner, replacePos / replaceCount).
+ConfirmText replaceConfirmText(const std::string& newName, const ReplaceOwner& owner, Device device, const std::string& deviceIdText, bool downloaded = false, size_t index = 0, size_t count = 1);
+// The replace dialog's body: 15 pt in a 416 px column, at most kReplaceBodyLines lines (12 lines + the title and buttons fill the 480 px screen). The question is NEVER trimmed:
+// replaceTextFits is true when the message wraps into that many lines (measured with a width that is never below the real one) and the footnote into one.
+// When it is false the caller refuses with replaceTooLongText() instead of asking. The dialog is drawn with Dialog::noTrim.
+inline constexpr int kReplaceBodyPt = 15, kReplaceBodyW = 416, kReplaceBodyLines = 12;
+bool replaceTextFits(const ConfirmText& t);
+// The width (px) replaceTextFits assumes for `s` at `pt` points: never below the real width in the dialog's font (tests compare it with Text::width).
+int replaceWidthUpperBound(std::string_view s, int pt);
+// What App does next with the queue-time questions (one per old app, in `owners` order = sorted by name). `confirmed`: the slugs the user already said Replace to.
+//   Proceed  every owner has been agreed to (or there are none): queue the job.
+//   Ask      show `text` (the question about owners[next]); a Replace calls this again with `next`'s slug added; Cancel stops everything, nothing is queued.
+//   TooLong  some question still to come would not fit the dialog in full: nothing is asked, nothing is changed (replaceTooLongText()).
+struct ReplaceStep {
+	enum class Action { Proceed, Ask, TooLong } action = Action::Proceed;
+	size_t next = 0;
+	ConfirmText text;
+};
+ReplaceStep nextReplaceStep(const std::string& newName, const std::vector<ReplaceOwner>& owners, const std::vector<std::string>& confirmed, Device device, const std::string& deviceIdText);
+// "OpenShop can't show everything that replacing another app would remove, because a name is too long. Nothing was changed. ..." (InstallError::ReplaceTooLong)
+std::string replaceTooLongText();
+// Why Update all leaves an app out when its update would replace another app: "It would replace WiiMC. Open the app and press Update to be asked first."
+std::string replaceSkipText(const std::vector<ReplaceOwner>& owners);
 // An untrusted (already validated) archive name made safe to show: control characters become '?', cut to 60 bytes with "...".
 std::string shownName(const std::string& n);
 

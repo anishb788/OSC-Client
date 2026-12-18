@@ -181,6 +181,51 @@ DeletePlan planDeleteNoManifest(const std::string& dirName, const std::string& s
 	return plan;
 }
 
+ReplaceOldPlan planReplaceOld(const Manifest& m0, const Ownership& own, const FsView& fs, const std::function<bool(const std::string&)>& canRemoveFile) {
+	ReplaceOldPlan plan;
+	auto block = [&](ReplaceBlock b, const std::string& path, const char* why) {
+		plan.block = b;
+		plan.path = path;
+		plan.dirs.clear();
+		plan.goneDirs.clear();
+		plan.files.clear();
+		plan.emptyDirs.clear();
+		LOG("replace %s: refused at %s (%s)", m0.slug.c_str(), path.empty() ? "the records" : path.c_str(), why);
+		return plan;
+	};
+	if (!own.known) return block(ReplaceBlock::Unreadable, {}, "ownership is not known");
+	Manifest m = m0;
+	validateManifest(m);
+	std::set<std::string> seen;
+	for (const ManifestDir& d : m.dirs) {
+		if (!d.valid || !isAppDirPath(d.path)) return block(ReplaceBlock::NotWhole, d.path, "not a valid app folder");
+		if (!seen.insert(foldKeyUnicode(d.path)).second) continue;
+		if (dirClaimedByOthers(own, d.path)) return block(ReplaceBlock::Shared, d.path, "another app's record names it");
+		const PathKind k = fs ? fs(d.path) : PathKind::Dir;
+		if (k == PathKind::Absent) { // already gone (the user deleted it by hand): nothing to remove (and no tree to judge), but the new app may still use the name
+			plan.goneDirs.push_back(d.path);
+			continue;
+		}
+		if (!dirEligible(d, m.slug, own, fs)) return block(ReplaceBlock::NotWhole, d.path, "not a folder the app is known to have created");
+		if (k != PathKind::Dir) return block(ReplaceBlock::NotWhole, d.path, k == PathKind::Link ? "is a link" : k == PathKind::File ? "is a file" : "could not be read");
+		plan.dirs.push_back(d.path);
+	}
+	std::set<std::string> fileSeen;
+	for (const ManifestFile& f : m.files) {
+		if (!f.valid) return block(ReplaceBlock::NotWhole, f.path, "not a valid path");
+		if (f.preexisting) continue; // not OpenShop's: it stays
+		if (referencedByOthers(own, f.path)) return block(ReplaceBlock::Shared, f.path, "another app's record lists it");
+		if (canRemoveFile && !canRemoveFile(f.path)) return block(ReplaceBlock::NotWhole, f.path, "not a path a delete may touch");
+		if (fileSeen.insert(foldKeyUnicode(f.path)).second) plan.files.push_back(f.path);
+	}
+	for (const ManifestPath& p : m.createdDirs) {
+		if (!p.valid || referencedByOthers(own, p.path)) continue; // a folder is only ever removed when empty; one that is shared or odd simply stays
+		plan.emptyDirs.push_back(p.path);
+	}
+	deepestFirst(plan.emptyDirs);
+	return plan;
+}
+
 DeleteFacts deleteFacts(const Manifest& m, const Ownership& own, const FsView& fs) {
 	DeleteFacts f;
 	for (const ManifestDir& d : m.dirs)
@@ -192,6 +237,30 @@ DeleteFacts deleteFacts(const Manifest& m, const Ownership& own, const FsView& f
 	std::set<std::string> seen;
 	for (const ManifestDir& d : m.dirs)
 		if (d.valid && seen.insert(foldKeyUnicode(d.path)).second) f.dirs.push_back(lastSegment(d.path));
+	{ // folders it only keeps files in (by claimKey, the over-claiming comparison the index uses)
+		std::set<std::string> listed, got;
+		for (const ManifestDir& d : m.dirs) listed.insert(claimKey(d.path));
+		auto note = [&](const std::string& path) {
+			const std::string k = claimKey(path);
+			if (k.size() < 7 || k.compare(0, 5, "apps/") != 0) return;
+			const size_t slash = k.find('/', 5);
+			if (slash == std::string::npos) return; // "apps/<name>" itself: a folder entry, not something inside one
+			if (listed.count(k.substr(0, slash)) || got.size() >= 32) return;
+			size_t b = 0;
+			while (b < path.size() && path[b] == '/') b++;
+			const size_t s0 = path.find('/', b);
+			if (s0 == std::string::npos) return;
+			const size_t e0 = path.find('/', s0 + 1);
+			if (e0 == std::string::npos) return;
+			if (got.insert(k.substr(0, slash)).second) f.claimedFolders.push_back(path.substr(s0 + 1, e0 - s0 - 1));
+		};
+		for (const ManifestDir& d : m.dirs) {
+			for (const ManifestPath& p : d.files) note(p.path);
+			for (const ManifestPath& p : d.createdSubdirs) note(p.path);
+		}
+		for (const ManifestPath& p : m.createdDirs) note(p.path);
+		for (const ManifestFile& x : m.files) note(x.path);
+	}
 	for (const std::string& p : eligibleOf(m, own, fs)) f.everythingDirs.push_back(lastSegment(p));
 	std::set<std::string> files;
 	for (const ManifestFile& x : m.files)

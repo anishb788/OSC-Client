@@ -56,6 +56,7 @@ struct Jobs::Shared {
 		std::string summary;
 		std::string version;
 		uint64_t archiveSize = 0;
+		std::vector<ReplaceTarget> replaced;
 	};
 	struct Claim {
 		JobId owner = 0;
@@ -332,7 +333,7 @@ void Jobs::startHead() {
 			Lock l(sh->mutex);
 			sh->claims.erase(std::remove_if(sh->claims.begin(), sh->claims.end(), [id](const Shared::Claim& c) { return c.owner == id; }),
 			                 sh->claims.end());
-			sh->results.push_back({id, out.state, out.error, out.cardMaybeChanged, out.dir, out.summary, out.version, out.archiveSize});
+			sh->results.push_back({id, out.state, out.error, out.cardMaybeChanged, out.dir, out.summary, out.version, out.archiveSize, out.replaced});
 		}
 	};
 	q_.markStarted(id);
@@ -351,7 +352,7 @@ void Jobs::applyResults() {
 		const JobKind kind = e ? e->kind : JobKind::Sleep;
 		const std::string name = e ? e->spec.name : std::string();
 		const bool wasCancelled = e && e->state == JobState::Cancelled;
-		q_.finish(r.id, r.state, r.error, r.cardMaybeChanged, r.dir, r.summary, r.version, r.archiveSize);
+		q_.finish(r.id, r.state, r.error, r.cardMaybeChanged, r.dir, r.summary, r.version, r.archiveSize, r.replaced);
 		const JobState final = wasCancelled ? JobState::Cancelled : r.state;
 		// Internal jobs that go well stay quiet (a Cleanup that found nothing is not news).
 		if (!(isInternal(kind) && final == JobState::Done))
@@ -371,6 +372,7 @@ JobView Jobs::view(const JobEntry& e) const {
 	v.version = e.spec.version;
 	v.device = e.spec.device;
 	v.dir = e.dir;
+	v.replaced = e.replaced;
 	v.archiveSize = e.spec.archiveSize;
 	if (e.kind == JobKind::Delete) v.deleteDir = e.spec.deleteDir;
 	v.error = e.error;

@@ -32,6 +32,7 @@
 #include "install/Manifest.h"
 #include "install/ZipExtract.h"
 #include "install/Messages.h"
+#include "install/Recovery.h"
 #include "net/NetState.h"
 #include "net/Worker.h"
 #include "third_party/md5/md5.h"
@@ -75,6 +76,7 @@ struct Outcome {
 	std::string error;
 	bool cardMaybeChanged = false;
 	std::string dir; // JobView::dir
+	std::vector<ReplaceTarget> replaced; // JobView::replaced (Increment 19)
 	bool found = false;
 };
 
@@ -94,7 +96,10 @@ static size_t hookWrite(const void* p, size_t size, size_t n, std::FILE* f) {
 // them work and every later one fails, rollback included (-1: unlimited). One left over a kApp install = the app folder moves, the next
 // step fails and the undo fails too.
 static std::atomic<int> g_outsideRenamesLeft{-1};
-static bool outsideStaging(const char* p) { return (std::strstr(p, "/apps/fullapp") || std::strstr(p, "/config")) && !std::strstr(p, "/staging/"); }
+static bool outsideStaging(const char* p) {
+	return (std::strstr(p, "/apps/fullapp") || std::strstr(p, "/config") || std::strstr(p, "/apps/wiimc") || std::strstr(p, "/apps/oldmc") ||
+	        std::strstr(p, "/installed/oldmc.json")) && !std::strstr(p, "/staging/");
+}
 static int hookRename(const char* from, const char* to) {
 	if (g_failCommitRename && std::strstr(to, "/apps/fullapp") && !std::strstr(to, "/staging/")) { errno = EIO; return -1; }
 	if (g_outsideRenamesLeft >= 0 && (outsideStaging(from) || outsideStaging(to))) {
@@ -148,7 +153,9 @@ struct Rig {
 	// job is declined, so the run still ends). `asked` is the last request seen, `asks` how many questions came, `whilePaused` runs on the
 	// main thread at the moment the question is open (the worker is parked in its wait).
 	std::optional<bool> answer;
+	std::vector<bool> answerSeq;           // when not empty: the answer to question N (0-based); a question past its end is answered No
 	ConfirmRequest asked;
+	std::vector<ConfirmRequest> allAsked;  // every question, in order (Increment 19: ONE per replaced app)
 	int asks = 0;
 	std::function<void(const JobView&)> whilePaused;
 
@@ -205,6 +212,7 @@ struct Rig {
 		};
 		inst = std::make_unique<Installer>(std::move(ic));
 		jobs.setRunner(JobKind::Install, inst->runner());
+		jobs.setRunner(JobKind::Update, inst->runner(JobKind::Update));
 	}
 	~Rig() {
 		jobs.shutdown();
@@ -237,11 +245,14 @@ struct Rig {
 			for (const JobView& v : jobs.snapshot().line)
 				if (v.id == id && v.confirmPending) {
 					asked = v.confirm;
+					allAsked.push_back(v.confirm);
+					const int nth = asks;
 					asks++;
 					CHECK(v.state == JobState::AwaitingConfirmation && v.stageId == Stage::Confirming && std::string(v.stage) == "Waiting for your OK");
 					if (whilePaused) whilePaused(v);
-					CHECK(answer.has_value());
-					CHECK(jobs.answerConfirmation(v.id, answer.value_or(false)));
+					CHECK(answer.has_value() || !answerSeq.empty());
+					const bool yes = !answerSeq.empty() ? (size_t)nth < answerSeq.size() && answerSeq[(size_t)nth] : answer.value_or(false);
+					CHECK(jobs.answerConfirmation(v.id, yes));
 					CHECK(!jobs.answerConfirmation(v.id, true)); // a second answer is refused
 				}
 			return jobs.queue().activeCount() == 0;
@@ -252,6 +263,7 @@ struct Rig {
 				o.error = v.error;
 				o.cardMaybeChanged = v.cardMaybeChanged;
 				o.dir = v.dir;
+				o.replaced = v.replaced;
 				o.found = true;
 			}
 		return o;
@@ -1040,9 +1052,15 @@ static void testRefusals() {
 	m.dirs[0].files.push_back({"apps/fullapp/boot.dol", true});
 	CHECK(saveManifest(rig.root, m));
 	const std::string app = buildZipBytes(scratch, kApp);
+	// Increment 19: the job asks (nobody was asked before queueing); declined, nothing is changed, the other app's record included.
+	rig.answer = false;
 	o = rig.run(fullSpec(rig, srv, app));
-	CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::FolderOwned));
+	CHECK(rig.asks == 1 && !o.found && rig.asked.replaceApps.size() == 1 && rig.asked.replaceApps[0].slug == "other" && rig.asked.undeclared.empty());
+	CHECK(rig.asked.replaceApps[0].shared == std::vector<std::string>{"fullapp"});
 	CHECK(!rig.anyStaging() && !rig.journal() && !there(rig.root + "/apps/fullapp") && !there(rig.root + "/config"));
+	CHECK(loadManifest(rig.root, "other", "sd").status == LoadStatus::Ok);
+	rig.answer.reset();
+	rig.asks = 0;
 	CHECK(removeManifest(rig.root, "other"));
 
 	// (3) undeclared folder (the hint lists only /config): the job pauses with the folder's real name before extracting anything.
@@ -1520,6 +1538,667 @@ static void testInterruptedLeavesJournal() {
 	CHECK(rig.journal());
 }
 
+// ---- REPLACE (Increment 19): an install that needs another installed app's folder ----------------------------------------------------------------
+// "oldmc" (Old MC) was installed by a real job: apps/wiimc and apps/oldmc-data, config/oldmc/x.ini, its record; the user saved into both folders. "third" is an
+// unrelated app. The new app "newss" ships apps/wiimc (the old app's folder) and config/newss/n.ini.
+struct ReplaceFixture {
+	Rig rig;
+	LoopbackServer srv;
+	Temp scratch;
+	std::string oldZip, newZip;
+	ReplaceFixture() : rig(true, true, 20, true) {
+		oldZip = buildZipBytes(scratch, {zdir("apps/"), zdir("apps/wiimc/"), zfile("apps/wiimc/boot.dol", "old-mc"), zdir("apps/oldmc-data/"), zfile("apps/oldmc-data/d.bin", "dd"),
+		                                 zdir("config/"), zdir("config/oldmc/"), zfile("config/oldmc/x.ini", "old=1\n")});
+		newZip = buildZipBytes(scratch, {zdir("apps/"), zdir("apps/wiimc/"), zfile("apps/wiimc/boot.dol", patternBody(20000)), zfile("apps/wiimc/new.txt", "n"),
+		                                 zdir("config/"), zdir("config/newss/"), zfile("config/newss/n.ini", "new=1\n")});
+	}
+	JobSpec specOf(const std::string& slug, const std::string& zip) {
+		JobSpec s = fullSpec(rig, srv, zip);
+		s.slug = slug;
+		s.name = slug == "oldmc" ? "Old MC" : "New SS";
+		return s;
+	}
+	void installOld() {
+		CHECK(rig.run(specOf("oldmc", oldZip)).state == JobState::Done);
+		CHECK(spit(rig.root + "/apps/wiimc/saves.sav", "wiimc save"));
+		CHECK(makeDirs(rig.root + "/apps/oldmc-data/saves"));
+		CHECK(spit(rig.root + "/apps/oldmc-data/saves/a.sav", "data save"));
+		// an unrelated app with its own record
+		Manifest t;
+		t.slug = "third";
+		t.device = "sd";
+		t.version = "3";
+		t.dirs.push_back({});
+		t.dirs[0].path = "apps/Third";
+		t.dirs[0].created = true;
+		t.dirs[0].files.push_back({"apps/Third/boot.dol", true});
+		CHECK(makeDirs(rig.root + "/apps/Third"));
+		CHECK(spit(rig.root + "/apps/Third/boot.dol", "third"));
+		CHECK(saveManifest(rig.root, t));
+	}
+	JobSpec replaceSpec() {
+		JobSpec s = specOf("newss", newZip);
+		s.replaces = {{"oldmc", "Old MC"}};
+		return s;
+	}
+	// Everything on the device that a replace may touch, as text (the old app, the third, the new one, the records). Staging and the journal are checked apart.
+	std::string state() const {
+		std::string out;
+		for (const char* p : {"/apps/wiimc/boot.dol", "/apps/wiimc/saves.sav", "/apps/wiimc/new.txt", "/apps/oldmc-data/d.bin", "/apps/oldmc-data/saves/a.sav", "/config/oldmc/x.ini",
+		                      "/config/newss/n.ini", "/apps/Third/boot.dol", "/apps/OpenShop/installed/oldmc.json", "/apps/OpenShop/installed/third.json",
+		                      "/apps/OpenShop/installed/newss.json"})
+			out += std::string(p) + "=" + (there(rig.root + p) ? std::to_string(fileText(rig.root + p).size()) : std::string("-")) + ";";
+		for (const char* d : {"/config/oldmc", "/config/newss", "/apps/oldmc-data", "/apps/wiimc"}) out += std::string(d) + (there(rig.root + d) ? "/" : "-") + ";";
+		return out;
+	}
+	bool isOld() const {
+		return fileText(rig.root + "/apps/wiimc/boot.dol") == "old-mc" && fileText(rig.root + "/apps/wiimc/saves.sav") == "wiimc save" && !there(rig.root + "/apps/wiimc/new.txt") &&
+		       fileText(rig.root + "/apps/oldmc-data/d.bin") == "dd" && fileText(rig.root + "/apps/oldmc-data/saves/a.sav") == "data save" &&
+		       fileText(rig.root + "/config/oldmc/x.ini") == "old=1\n" && !there(rig.root + "/config/newss") && !there(rig.root + "/apps/OpenShop/installed/newss.json") &&
+		       loadManifest(rig.root, "oldmc", "sd").status == LoadStatus::Ok && thirdOk();
+	}
+	// (An EMPTY config/oldmc may remain after a roll-forward by recovery: removing the empty folders an old record created outside apps/ is a best-effort step of
+	// the job after its commit, not part of the journal. Nothing but an empty folder is left; the job's own success removes it, see testReplaceOtherApp.)
+	bool isNew() const {
+		const ManifestLoad ml = loadManifest(rig.root, "newss", "sd");
+		return fileText(rig.root + "/apps/wiimc/boot.dol") == patternBody(20000) && fileText(rig.root + "/apps/wiimc/new.txt") == "n" && !there(rig.root + "/apps/wiimc/saves.sav") &&
+		       !there(rig.root + "/apps/oldmc-data") && !there(rig.root + "/config/oldmc/x.ini") && fileText(rig.root + "/config/newss/n.ini") == "new=1\n" &&
+		       !there(rig.root + "/apps/OpenShop/installed/oldmc.json") && !there(rig.root + "/apps/OpenShop/installed/oldmc.json.bak") && ml.status == LoadStatus::Ok && thirdOk();
+	}
+	bool thirdOk() const { return fileText(rig.root + "/apps/Third/boot.dol") == "third" && loadManifest(rig.root, "third", "sd").status == LoadStatus::Ok; }
+};
+
+static void testReplaceOtherApp() {
+	// (1) the old app is not among the ones agreed to before queueing: the job asks
+	{
+		ReplaceFixture f;
+		f.installOld();
+		const std::string before = f.state();
+		CHECK(f.isOld());
+		// nobody was asked before queueing (the catalog hint missed the folder, the index was not ready, ...): the JOB asks, after the download and its checks and
+		// before anything is extracted or removed. Declined, nothing changes.
+		f.rig.answer = false;
+		f.rig.whilePaused = [&](const JobView& v) {
+			CHECK(v.confirm.replaceApps.size() == 1 && v.confirm.undeclared.empty() && v.confirm.replaceDirs.empty() && v.confirm.unsureDirs.empty());
+			CHECK(f.state() == before && f.isOld()); // nothing has been touched while the question is open
+			CHECK(f.rig.anyStaging() && f.rig.journal() && !there(f.rig.root + "/apps/OpenShop/staging/" + std::to_string(v.id) + "/root")); // downloaded, not extracted
+		};
+		Outcome o = f.rig.run(f.specOf("newss", f.newZip));
+		f.rig.whilePaused = nullptr;
+		CHECK(f.rig.asks == 1 && !o.found);
+		CHECK(f.rig.asked.replaceApps.size() == 1 && f.rig.asked.replaceApps[0].slug == "oldmc" && f.rig.asked.replaceApps[0].shared == std::vector<std::string>{"wiimc"} &&
+		      f.rig.asked.replaceCount == 1 && f.rig.asked.replacePos == 0);
+		CHECK(f.state() == before && f.isOld() && !f.rig.anyStaging() && !f.rig.journal());
+		// the question's text (what App shows): the download is already checked, so it says so and does not promise it
+		const ConfirmText ct = folderConfirmText(f.rig.asked, "New SS", Device::Sd, "sd");
+		CHECK(ct.title == "Replace oldmc?" && ct.confirmLabel == "Replace");
+		CHECK(ct.message.find("New SS has been downloaded and checked") != std::string::npos && ct.message.find("removed completely, including any saves or settings") != std::string::npos &&
+		      ct.message.find("sd:/apps/wiimc") != std::string::npos && ct.message.find("oldmc-data") == std::string::npos && // the shared folder only
+		      ct.footnote == "Installs to: SD card" &&
+		      ct.message.find("If you cancel, nothing is removed.") != std::string::npos);
+		CHECK(ct.message.find("After New SS") == std::string::npos && ct.message.find("If the download fails") == std::string::npos);
+		// the user agreed to replace ANOTHER app than the owner: the question names the owner (and only it)
+		JobSpec s = f.specOf("newss", f.newZip);
+		s.replaces = {{"third", "Third"}};
+		f.rig.asks = 0;
+		o = f.rig.run(s);
+		CHECK(f.rig.asks == 1 && !o.found && f.rig.asked.replaceApps.size() == 1 && f.rig.asked.replaceApps[0].slug == "oldmc");
+		CHECK(f.state() == before && f.isOld() && !f.rig.anyStaging() && !f.rig.journal());
+		f.rig.answer.reset(); // from here on a question fails the test: the user agreed to the owner
+		f.rig.asks = 0;
+		// a download that is bad is refused first, whatever was agreed to: the old app is untouched (bad MD5, then a stale listing that answers nothing)
+		JobSpec bad = f.replaceSpec();
+		bad.md5[0] = bad.md5[0] == '0' ? '1' : '0';
+		bad.noRefresh = true;
+		o = f.rig.run(bad);
+		CHECK(o.state == JobState::Failed && o.error == kDamaged && o.replaced.empty());
+		CHECK(f.state() == before && f.isOld() && !f.rig.anyStaging() && !f.rig.journal());
+		// a body that is too short for the catalog's size
+		JobSpec shortSpec = f.replaceSpec();
+		shortSpec.archiveSize += 10;
+		shortSpec.noRefresh = true;
+		o = f.rig.run(shortSpec);
+		CHECK(o.state == JobState::Failed && f.state() == before && f.isOld() && !f.rig.anyStaging() && !f.rig.journal());
+		// the download is not an archive at all (it matches its checksum): validation fails before anything is removed
+		JobSpec junk = f.specOf("newss", patternBody(5000));
+		junk.replaces = {{"oldmc", "Old MC"}};
+		o = f.rig.run(junk);
+		CHECK(o.state == JobState::Failed && f.state() == before && f.isOld() && !f.rig.anyStaging() && !f.rig.journal());
+		// and finally the real thing works on the very same card
+		o = f.rig.run(f.replaceSpec());
+		CHECK(o.state == JobState::Done && o.error.empty() && o.dir == "wiimc");
+		CHECK(o.replaced.size() == 1 && o.replaced[0].slug == "oldmc" && o.replaced[0].name == "Old MC");
+		CHECK(f.isNew() && !f.isOld());
+		CHECK(!f.rig.anyStaging() && !f.rig.journal() && !there(f.rig.root + "/apps/OpenShop/installed/.journal"));
+		// the new record owns the folder (created by OpenShop: a later Delete removes it whole), lists what it wrote, and the old app's save is gone for good
+		const ManifestLoad ml = loadManifest(f.rig.root, "newss", "sd");
+		CHECK(ml.manifest.dirs.size() == 1 && ml.manifest.dirs[0].path == "apps/wiimc" && ml.manifest.dirs[0].created && ml.manifest.dirs[0].files.size() == 2);
+		CHECK(ml.manifest.files.size() == 1 && ml.manifest.files[0].path == "config/newss/n.ini" && !ml.manifest.files[0].preexisting);
+		CHECK(!there(f.rig.root + "/apps/wiimc/saves.sav") && !there(f.rig.root + "/apps/OpenShop/installed/oldmc.json"));
+		CHECK(!there(f.rig.root + "/config/oldmc")); // the folder its record created is gone too (it was empty)
+	}
+	// (1b) Replace at job time (nobody asked before): the job replaces; the question lists what the card says
+	{
+		ReplaceFixture f;
+		f.installOld();
+		f.rig.answer = true;
+		JobSpec s = f.specOf("newss", f.newZip);
+		s.names = {{"third", "Third"}, {"oldmc", "Old MC"}}; // what the queue-time index knew: the question and the result use the name, not the slug
+		const Outcome o = f.rig.run(s);
+		CHECK(f.rig.asked.replaceApps.size() == 1 && f.rig.asked.replaceApps[0].name == "Old MC" && folderConfirmText(f.rig.asked, "New SS", Device::Sd, "sd").title == "Replace Old MC?");
+		CHECK(f.rig.asks == 1 && o.state == JobState::Done && o.error.empty() && o.dir == "wiimc" && o.replaced.size() == 1 && o.replaced[0].slug == "oldmc" && o.replaced[0].name == "Old MC");
+		CHECK(f.isNew() && !f.isOld() && !f.rig.anyStaging() && !f.rig.journal());
+		CHECK(!there(f.rig.root + "/apps/wiimc/saves.sav") && !there(f.rig.root + "/apps/oldmc-data") && !there(f.rig.root + "/config/oldmc"));
+	}
+	// (1c) the card changes while the question is open: a claim appears that was not asked about -> FolderOwned and nothing changes; the old app going away -> a plain install
+	{
+		ReplaceFixture f;
+		f.installOld();
+		f.rig.answer = true;
+		f.rig.whilePaused = [&](const JobView&) {
+			Manifest t = loadManifest(f.rig.root, "third", "sd").manifest;
+			t.dirs.push_back({"apps/WIIMC", true, false, {{"apps/WIIMC/plugin.dol"}}, {}, true});
+			validateManifest(t);
+			CHECK(saveManifest(f.rig.root, t));
+		};
+		const Outcome o = f.rig.run(f.specOf("newss", f.newZip));
+		CHECK(f.rig.asks == 1 && o.state == JobState::Failed && o.error == installErrorText(InstallError::FolderOwned) && !f.rig.anyStaging() && !f.rig.journal());
+		CHECK(f.isOld() && there(f.rig.root + "/apps/OpenShop/installed/oldmc.json"));
+	}
+	{
+		ReplaceFixture f;
+		f.installOld();
+		f.rig.answer = true;
+		f.rig.whilePaused = [&](const JobView&) {
+			CHECK(removeManifest(f.rig.root, "oldmc"));
+			std::error_code ec;
+			fs::remove_all(f.rig.root + "/apps/wiimc", ec);
+			fs::remove_all(f.rig.root + "/apps/oldmc-data", ec);
+		};
+		const Outcome o = f.rig.run(f.specOf("newss", f.newZip));
+		CHECK(o.state == JobState::Done && o.replaced.empty() && fileText(f.rig.root + "/apps/wiimc/new.txt") == "n" && !f.rig.anyStaging() && !f.rig.journal());
+	}
+	// (1d) an Update job (what Update all queues) asks as well: it never replaces silently and never fails with no way out
+	{
+		ReplaceFixture f;
+		f.installOld();
+		CHECK(f.rig.run(f.specOf("newss", buildZipBytes(f.scratch, {zdir("apps/"), zdir("apps/newss/"), zfile("apps/newss/boot.dol", "v1")}))).state == JobState::Done);
+		const std::string before = f.state();
+		int asked = 0;
+		bool answered = false;
+		const JobId id = f.rig.jobs.add(JobKind::Update, f.specOf("newss", f.newZip));
+		CHECK(id != 0);
+		CHECK(pump(f.rig.jobs, [&] {
+			for (const JobView& v : f.rig.jobs.snapshot().line)
+				if (v.id == id && v.confirmPending && !answered) {
+					CHECK(v.kind == JobKind::Update && v.confirm.replaceApps.size() == 1 && v.confirm.replaceApps[0].slug == "oldmc");
+					CHECK(f.rig.jobs.answerConfirmation(v.id, false));
+					answered = true;
+					asked++;
+				}
+			return f.rig.jobs.queue().activeCount() == 0;
+		}));
+		CHECK(asked == 1);
+		CHECK(f.state() == before);
+		CHECK(!f.rig.anyStaging() && !f.rig.journal());
+		CHECK(fileText(f.rig.root + "/apps/wiimc/saves.sav") == "wiimc save" && loadManifest(f.rig.root, "oldmc", "sd").status == LoadStatus::Ok && f.thirdOk());
+	}
+	// (2) cancel during the download: nothing is touched
+	{
+		ReplaceFixture f;
+		f.installOld();
+		const std::string before = f.state();
+		f.srv.addStallRoute("/stall.zip", 100000);
+		JobSpec s = f.specOf("newss", f.newZip);
+		s.url = f.srv.url("/stall.zip");
+		s.md5 = md5OfBody(patternBody(100000));
+		s.archiveSize = 100000;
+		s.replaces = {{"oldmc", "Old MC"}};
+		const JobId id = f.rig.jobs.add(JobKind::Install, s);
+		CHECK(id != 0);
+		CHECK(pump(f.rig.jobs, [&] { return !f.rig.jobs.snapshot().line.empty() && f.rig.jobs.snapshot().line[0].state == JobState::Downloading; }));
+		CHECK(f.state() == before && f.isOld());
+		CHECK(f.rig.jobs.cancel(id));
+		CHECK(pump(f.rig.jobs, [&] { return f.rig.jobs.queue().activeCount() == 0; }));
+		CHECK(f.state() == before && f.isOld() && !f.rig.anyStaging() && !f.rig.journal());
+		for (const JobView& v : f.rig.jobs.snapshot().history) CHECK(v.id != id);
+	}
+	// (3) cancelled during the extraction, at the hand-over: nothing is touched
+	{
+		ReplaceFixture f;
+		f.installOld();
+		const std::string before = f.state();
+		std::atomic<bool> inHook{false}, release{false};
+		f.rig.onBeforeCommit = [&](const std::string&) {
+			inHook = true;
+			while (!release) SDL_Delay(2);
+		};
+		const JobId id = f.rig.jobs.add(JobKind::Install, f.replaceSpec());
+		CHECK(pump(f.rig.jobs, [&] { return inHook.load(); }));
+		CHECK(f.state() == before && f.isOld()); // the new app is in staging; the old one is still whole
+		CHECK(f.rig.jobs.cancel(id));
+		release = true;
+		CHECK(pump(f.rig.jobs, [&] { return f.rig.jobs.queue().activeCount() == 0; }));
+		CHECK(f.state() == before && f.isOld() && !f.rig.anyStaging() && !f.rig.journal());
+		f.rig.onBeforeCommit = nullptr;
+	}
+	// (4) a THIRD app's record claims another folder of the old app: the old app cannot be removed completely, nothing changes
+	for (int what = 0; what < 4; what++) {
+		ReplaceFixture f;
+		f.installOld();
+		Manifest t = loadManifest(f.rig.root, "third", "sd").manifest;
+		if (what == 0) t.dirs.push_back({"apps/oldmc-data", true, false, {{"apps/oldmc-data/d.bin"}}, {}, true}); // claims the folder
+		if (what == 1) t.files.push_back({"config/oldmc/x.ini", false});                                          // claims the old app's file outside apps/
+		if (what == 2) t.dirs[0].files.push_back({"apps/oldmc-data/saves/a.sav", true});                          // lists a file INSIDE the old app's folder
+		if (what == 3) t.dirs.push_back({"apps/OLDMC-DATA", true, false, {{"apps/OLDMC-DATA/x.bin"}}, {}, true}); // claims the NON-shipped folder under another spelling
+		validateManifest(t);
+		CHECK(saveManifest(f.rig.root, t));
+		const std::string before = f.state();
+		const Outcome o = f.rig.run(f.replaceSpec());
+		CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::ReplaceShared, Device::Sd, 0, 0, "Old MC") && o.replaced.empty());
+		CHECK(f.state() == before && f.isOld() && !f.rig.anyStaging() && !f.rig.journal());
+	}
+	// (4b) a THIRD app's record claims the SHARED folder too: the question names both apps (the whole set, the agreed owner too); confirmed, both are removed completely
+	{
+		ReplaceFixture f;
+		f.installOld();
+		Manifest t = loadManifest(f.rig.root, "third", "sd").manifest;
+		t.dirs.push_back({"apps/WIIMC", true, false, {{"apps/WIIMC/plugin.dol"}}, {}, true});
+		validateManifest(t);
+		CHECK(saveManifest(f.rig.root, t));
+		CHECK(spit(f.rig.root + "/apps/wiimc/plugin.dol", "plug")); // the card is case-insensitive: this IS apps/WIIMC/plugin.dol
+		f.rig.answer = false;
+		Outcome o = f.rig.run(f.replaceSpec());
+		CHECK(f.rig.asks == 1 && !o.found && f.rig.asked.replaceApps.size() == 1 && f.rig.asked.replaceCount == 2);
+		CHECK(f.isOld() && !f.rig.anyStaging() && !f.rig.journal()); // declined at the first question: nothing changed, the second is never asked
+		f.rig.answer = true;
+		o = f.rig.run(f.replaceSpec());
+		CHECK(f.rig.asks == 3 && o.state == JobState::Done && o.replaced.size() == 2); // one question per app
+		CHECK(!there(f.rig.root + "/apps/Third") && !there(f.rig.root + "/apps/OpenShop/installed/third.json") && !there(f.rig.root + "/apps/OpenShop/installed/oldmc.json") &&
+		      fileText(f.rig.root + "/apps/wiimc/new.txt") == "n" && !f.rig.anyStaging() && !f.rig.journal());
+	}
+	// (5) an unreadable record anywhere: nothing is replaced (the owner of the folder cannot be ruled out, nor what else the old app shares)
+	{
+		ReplaceFixture f;
+		f.installOld();
+		CHECK(spit(f.rig.root + "/apps/OpenShop/installed/junk.json", "{ nope"));
+		const std::string before = f.state();
+		const Outcome o = f.rig.run(f.replaceSpec());
+		CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::RecordsUnreadable, Device::Sd) && o.replaced.empty());
+		CHECK(f.state() == before && f.isOld() && !f.rig.anyStaging() && !f.rig.journal());
+		CHECK(fileText(f.rig.root + "/apps/OpenShop/installed/junk.json") == "{ nope");
+	}
+	// (5b) the old app's own record cannot be listed any more / was removed between the question and the job: nothing changes
+	{
+		ReplaceFixture f;
+		f.installOld();
+		f.rig.answer = false;
+		CHECK(!f.rig.run(f.specOf("newss", f.newZip)).found); // (no agreement: the job asks, declined)
+		f.rig.answer.reset();
+		JobSpec s = f.replaceSpec();
+		g_failListInstalled = true;
+		const Outcome o = f.rig.run(s);
+		g_failListInstalled = false;
+		CHECK(o.state == JobState::Failed && f.isOld() && !f.rig.anyStaging() && !f.rig.journal());
+	}
+	// (6) a folder of the old app that is not one OpenShop created (a hand-made record): it cannot be removed as a whole
+	{
+		ReplaceFixture f;
+		f.installOld();
+		Manifest m = loadManifest(f.rig.root, "oldmc", "sd").manifest;
+		m.dirs[0].created = false; // apps/wiimc "was there before the install"
+		validateManifest(m);
+		CHECK(saveManifest(f.rig.root, m));
+		const std::string before = f.state();
+		const Outcome o = f.rig.run(f.replaceSpec());
+		CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::ReplaceBlocked, Device::Sd, 0, 0, "Old MC") && f.state() == before && !f.rig.anyStaging() && !f.rig.journal());
+	}
+	// (7) the folder is a symlink where the old app's folder should be: refused, and the link's target is never touched
+	{
+		ReplaceFixture f;
+		f.installOld();
+		const std::string target = f.scratch.path + "/linktarget";
+		CHECK(makeDirs(target));
+		CHECK(spit(target + "/keep.txt", "keep"));
+		std::error_code ec;
+		fs::remove_all(f.rig.root + "/apps/oldmc-data", ec);
+		fs::create_directory_symlink(target, f.rig.root + "/apps/oldmc-data", ec);
+		CHECK(!ec);
+		const Outcome o = f.rig.run(f.replaceSpec());
+		CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::ReplaceBlocked, Device::Sd, 0, 0, "Old MC"));
+		CHECK(fileText(target + "/keep.txt") == "keep" && fileText(f.rig.root + "/apps/wiimc/boot.dol") == "old-mc" && !f.rig.anyStaging() && !f.rig.journal());
+	}
+	// (8) Update of an app that is installed, whose new version needs the other app's folder: the same replace, and its own old files in other folders stay
+	{
+		ReplaceFixture f;
+		f.installOld();
+		CHECK(f.rig.run(f.specOf("newss", buildZipBytes(f.scratch, {zdir("apps/"), zdir("apps/newss/"), zfile("apps/newss/boot.dol", "v1"), zfile("apps/newss/keep.txt", "k")}))).state == JobState::Done);
+		CHECK(spit(f.rig.root + "/apps/newss/user.sav", "user"));
+		const Outcome o = f.rig.run(f.replaceSpec());
+		CHECK(o.state == JobState::Done && o.replaced.size() == 1);
+		CHECK(f.isNew());
+		CHECK(fileText(f.rig.root + "/apps/newss/user.sav") == "user" && fileText(f.rig.root + "/apps/newss/boot.dol") == "v1"); // its own update path is unchanged
+		const ManifestLoad ml = loadManifest(f.rig.root, "newss", "sd");
+		CHECK(ml.manifest.dirs.size() == 2); // apps/newss (updated) and apps/wiimc (replaced)
+	}
+}
+
+// A rename that fails at every step through the removal and the commit (the rollback's renames fail as well, so recovery has to settle it): the card is
+// always the old state or the new state, never a mix; a record never claims a folder that is gone; recovery is idempotent.
+// variant 0: the plain run (recovery rolls FORWARD: the staged manifest is intact). 1: the old record is only a ".json.bak" (the parkRecord branch for it).
+// 2: the staged manifest is made unusable before recovery, so recovery rolls BACK and the old app must come back whole.
+static void testReplaceAbortEveryStep(int variant) {
+	int done = 0, old = 0, recoveredNew = 0, recoveredOld = 0;
+	for (int n = 0; n <= 40; n++) {
+		ReplaceFixture f;
+		f.installOld();
+		if (variant == 1) CHECK(std::rename((f.rig.root + "/apps/OpenShop/installed/oldmc.json").c_str(), (f.rig.root + "/apps/OpenShop/installed/oldmc.json.bak").c_str()) == 0);
+		g_outsideRenamesLeft = n;
+		const Outcome o = f.rig.run(f.replaceSpec());
+		g_outsideRenamesLeft = -1;
+		if (o.state == JobState::Done) {
+			CHECK(f.isNew() && !f.rig.journal() && o.replaced.size() == 1);
+			done++;
+			continue;
+		}
+		CHECK(o.state == JobState::Failed);
+		if (!f.rig.journal()) { // refused or rolled back in process
+			CHECK(f.isOld() && !f.rig.anyStaging());
+			old++;
+			continue;
+		}
+		// the rollback could not finish either: the journal waits for recovery (the next start)
+		CHECK(o.cardMaybeChanged);
+		if (variant == 2) { // the staged manifest is damaged: nothing says the new app is complete, so recovery must put the old app back
+			int hit = 0;
+			for (const auto& e : fs::directory_iterator(f.rig.root + "/apps/OpenShop/staging")) {
+				if (!there(e.path().string() + "/manifest.json")) continue;
+				CHECK(spit(e.path().string() + "/manifest.json", "{ damaged"));
+				hit++;
+			}
+			(void)hit;
+		}
+		const std::vector<RecoveryRoot> roots = {{"sd", f.rig.root}};
+		recover(roots);
+		recover(roots); // idempotent
+		CHECK(!f.rig.journal());
+		const bool isOld = f.isOld(), isNew = f.isNew();
+		CHECK(isOld != isNew);
+		if (isNew) recoveredNew++;
+		else recoveredOld++;
+		if (variant == 2) CHECK(isOld && !isNew); // rolled back: the old app is whole again (record, both folders, the saves, its file outside apps/)
+		CleanGuard g;
+		g.device = "sd";
+		CHECK(cleanStaging(f.rig.root, {f.rig.root}, g));
+		CHECK(!f.rig.anyStaging());
+		// whatever recovery decided, no record claims a folder that is gone and no folder of the old app is half there
+		if (isNew) CHECK(!there(f.rig.root + "/apps/OpenShop/installed/oldmc.json"));
+		else CHECK(loadManifest(f.rig.root, "oldmc", "sd").status == LoadStatus::Ok && there(f.rig.root + "/apps/oldmc-data"));
+	}
+	std::printf("  replace (variant %d), a rename fails at step n (0..40): %d done, %d put back in process, %d recovered to the new app, %d recovered to the old\n", variant, done, old,
+	            recoveredNew, recoveredOld);
+	CHECK(done > 0 && old + recoveredNew + recoveredOld >= 4);
+	if (variant == 2) CHECK(recoveredOld > 0 && recoveredNew == 0);
+	else CHECK(recoveredNew > 0);
+}
+
+// Adam's edge case, pinning today's behaviour (2026-12-18): after a replace, the record of the NEW app (it lists the shared folder) becomes unreadable. The old app may then
+// look installed again (its folder is no longer covered by a readable record), but the job never overwrites that folder without a question.
+static void testAfterReplaceRecordUnreadable() {
+	ReplaceFixture f;
+	f.installOld();
+	f.rig.answer = true;
+	CHECK(f.rig.run(f.replaceSpec()).state == JobState::Done && f.isNew());
+	CHECK(spit(f.rig.root + "/apps/OpenShop/installed/newss.json", "{ nope")); // the replacing app's record is damaged
+	CHECK(spit(f.rig.root + "/apps/OpenShop/installed/newss.json.bak", "{ nope"));
+	f.rig.answer = false;
+	f.rig.asks = 0;
+	const std::string before = f.state();
+	// downloading the OLD app again is never silent over that folder: the job asks "Replace the existing wiimc folder?"; declined, nothing changes
+	const Outcome o = f.rig.run(f.specOf("oldmc", f.oldZip));
+	CHECK(!(o.found && o.state == JobState::Done));
+	CHECK(f.state() == before && fileText(f.rig.root + "/apps/wiimc/new.txt") == "n" && !f.rig.anyStaging() && !f.rig.journal());
+	CHECK(f.rig.asks == 1 && f.rig.asked.replaceDirs == std::vector<std::string>{"wiimc"} && f.rig.asked.unsureDirs.empty() && f.rig.asked.replaceApps.empty()); // asked, not overwritten
+}
+
+// Increment 19 review: a shipped folder the user already deleted by hand, a replaced record that is only a ".bak" or has a ".tmp" next to it, two owners in one job.
+static void testReplaceEdgeCases() {
+	// (a) the old app's shipped folder is gone while its record is left: the replace just parks the record (it used to be refused with a false message)
+	for (int asked = 0; asked < 2; asked++) {
+		ReplaceFixture f;
+		f.installOld();
+		std::error_code ec;
+		fs::remove_all(f.rig.root + "/apps/wiimc", ec);
+		CHECK(!there(f.rig.root + "/apps/wiimc") && there(f.rig.root + "/apps/OpenShop/installed/oldmc.json"));
+		JobSpec s = asked ? f.specOf("newss", f.newZip) : f.replaceSpec();
+		if (asked) f.rig.answer = true;
+		const Outcome o = f.rig.run(s);
+		CHECK(f.rig.asks == asked);
+		CHECK(o.state == JobState::Done && o.error.empty() && o.replaced.size() == 1 && o.replaced[0].slug == "oldmc");
+		CHECK(f.isNew() && !f.rig.anyStaging() && !f.rig.journal());
+	}
+	// (b) the old record is only "oldmc.json.bak" (a cut during its save), or has a "oldmc.json.tmp" next to it: either way it is parked and nothing of it is left
+	for (int what = 0; what < 2; what++) {
+		ReplaceFixture f;
+		f.installOld();
+		const std::string rec = f.rig.root + "/apps/OpenShop/installed/oldmc.json";
+		if (what == 0) CHECK(std::rename(rec.c_str(), (rec + ".bak").c_str()) == 0);
+		else CHECK(spit(rec + ".tmp", "{ half a save"));
+		CHECK(there(rec + (what == 0 ? ".bak" : ".tmp")));
+		const Outcome o = f.rig.run(f.replaceSpec());
+		CHECK(o.state == JobState::Done && o.replaced.size() == 1 && f.isNew() && !f.rig.anyStaging() && !f.rig.journal());
+		CHECK(!there(rec) && !there(rec + ".bak") && !there(rec + ".tmp"));
+	}
+	// (c) two owners replaced in one job: both apps go, with every folder; the journal holds two parkOldDir ops and two parkRecord ops
+	{
+		auto twoOk = [](ReplaceFixture& f, bool wantNew) {
+			const std::string r = f.rig.root;
+			if (wantNew)
+				return fileText(r + "/apps/wiimc/new.txt") == "n" && fileText(r + "/apps/second/boot.dol") == "newsecond" && !there(r + "/apps/secondextra") && !there(r + "/apps/oldmc-data") &&
+				       !there(r + "/apps/OpenShop/installed/oldmc.json") && !there(r + "/apps/OpenShop/installed/oldb.json") && !there(r + "/apps/wiimc/saves.sav") &&
+				       loadManifest(r, "newss", "sd").status == LoadStatus::Ok && f.thirdOk();
+			return fileText(r + "/apps/wiimc/boot.dol") == "old-mc" && fileText(r + "/apps/wiimc/saves.sav") == "wiimc save" && fileText(r + "/apps/second/boot.dol") == "sec" &&
+			       fileText(r + "/apps/secondextra/x.bin") == "xx" && fileText(r + "/apps/oldmc-data/d.bin") == "dd" && loadManifest(r, "oldmc", "sd").status == LoadStatus::Ok &&
+			       loadManifest(r, "oldb", "sd").status == LoadStatus::Ok && !there(r + "/apps/OpenShop/installed/newss.json") && f.thirdOk();
+		};
+		auto fixture = [&](ReplaceFixture& f) {
+			f.installOld();
+			CHECK(f.rig.run(f.specOf("oldb", buildZipBytes(f.scratch, {zdir("apps/"), zdir("apps/second/"), zfile("apps/second/boot.dol", "sec"), zdir("apps/secondextra/"),
+			                                                            zfile("apps/secondextra/x.bin", "xx")}))).state == JobState::Done);
+		};
+		const std::vector<ZipEntrySpec> two = {zdir("apps/"), zdir("apps/wiimc/"), zfile("apps/wiimc/boot.dol", patternBody(20000)), zfile("apps/wiimc/new.txt", "n"), zdir("apps/second/"),
+		                                       zfile("apps/second/boot.dol", "newsecond"), zdir("config/"), zdir("config/newss/"), zfile("config/newss/n.ini", "new=1\n")};
+		{
+			ReplaceFixture f;
+			fixture(f);
+			CHECK(twoOk(f, false));
+			JobSpec s = f.specOf("newss", buildZipBytes(f.scratch, two));
+			s.replaces = {{"oldmc", "Old MC"}, {"oldb", "Old B"}};
+			const Outcome o = f.rig.run(s);
+			CHECK(o.state == JobState::Done && o.replaced.size() == 2 && twoOk(f, true) && !f.rig.anyStaging() && !f.rig.journal());
+		}
+		// the same with nobody asked before: ONE question PER app, in order (the owners are sorted by name), each with its own shared folder only
+		{
+			ReplaceFixture f;
+			fixture(f);
+			f.rig.answer = true;
+			const Outcome o = f.rig.run(f.specOf("newss", buildZipBytes(f.scratch, two)));
+			CHECK(f.rig.asks == 2 && f.rig.allAsked.size() == 2 && o.state == JobState::Done && o.replaced.size() == 2 && twoOk(f, true));
+			CHECK(f.rig.allAsked[0].replaceApps.size() == 1 && f.rig.allAsked[1].replaceApps.size() == 1);
+			CHECK(f.rig.allAsked[0].replaceApps[0].slug == "oldb" || f.rig.allAsked[0].replaceApps[0].slug == "oldmc");
+			CHECK(f.rig.allAsked[0].replaceApps[0].slug != f.rig.allAsked[1].replaceApps[0].slug);
+			CHECK(f.rig.allAsked[0].replacePos == 0 && f.rig.allAsked[0].replaceCount == 2 && f.rig.allAsked[1].replacePos == 1 && f.rig.allAsked[1].replaceCount == 2);
+			for (const ConfirmRequest& q : f.rig.allAsked) {
+				const ConfirmText ct = folderConfirmText(q, "New SS", Device::Sd, "sd");
+				const std::string& slug = q.replaceApps[0].slug;
+				CHECK(ct.title == "Replace " + slug + "?" && ct.footnote == "Installs to: SD card (" + std::to_string(q.replacePos + 1) + " of 2)");
+				CHECK(ct.message.find(slug == "oldmc" ? "(sd:/apps/wiimc)" : "(sd:/apps/second)") != std::string::npos);
+				CHECK(ct.message.find("oldmc-data") == std::string::npos && ct.message.find("secondextra") == std::string::npos); // shared folders only
+				CHECK(ct.message.find("...") == std::string::npos && ct.message.find("Replace 2 apps") == std::string::npos && replaceTextFits(ct));
+			}
+		}
+		// No on the SECOND question: nothing is removed, no third question
+		{
+			ReplaceFixture f;
+			fixture(f);
+			f.rig.answerSeq = {true, false};
+			const Outcome o = f.rig.run(f.specOf("newss", buildZipBytes(f.scratch, two)));
+			CHECK(f.rig.asks == 2 && !o.found && twoOk(f, false) && !f.rig.anyStaging() && !f.rig.journal());
+		}
+		// No on the first: the second is never asked
+		{
+			ReplaceFixture f;
+			fixture(f);
+			f.rig.answerSeq = {false, true};
+			const Outcome o = f.rig.run(f.specOf("newss", buildZipBytes(f.scratch, two)));
+			CHECK(f.rig.asks == 1 && !o.found && twoOk(f, false) && !f.rig.anyStaging() && !f.rig.journal());
+		}
+		// A question that would not fit the dialog in full is not asked at all: the job ends with nothing changed and a plain message
+		{
+			ReplaceFixture f;
+			fixture(f);
+			f.rig.answer = true;
+			JobSpec s = f.specOf("newss", buildZipBytes(f.scratch, two));
+			s.name = std::string(400, 'N');
+			const Outcome o = f.rig.run(s);
+			CHECK(f.rig.asks == 0 && o.state == JobState::Failed && o.error == installErrorText(InstallError::ReplaceTooLong) && o.replaced.empty());
+			CHECK(o.error.find("Nothing was changed.") != std::string::npos && twoOk(f, false) && !f.rig.anyStaging() && !f.rig.journal());
+		}
+		// THREE owners: three questions in order; yes to all removes all three, a No on the third removes nothing
+		{
+			ReplaceFixture f;
+			fixture(f);
+			CHECK(f.rig.run(f.specOf("oldc", buildZipBytes(f.scratch, {zdir("apps/"), zdir("apps/thirdc/"), zfile("apps/thirdc/boot.dol", "thc")}))).state == JobState::Done);
+			const std::vector<ZipEntrySpec> three = {zdir("apps/"), zdir("apps/wiimc/"), zfile("apps/wiimc/boot.dol", patternBody(20000)), zfile("apps/wiimc/new.txt", "n"), zdir("apps/second/"),
+			                                         zfile("apps/second/boot.dol", "newsecond"), zdir("apps/thirdc/"), zfile("apps/thirdc/boot.dol", "newthird"), zdir("config/"),
+			                                         zdir("config/newss/"), zfile("config/newss/n.ini", "new=1\n")};
+			const std::string zip3 = buildZipBytes(f.scratch, three);
+			f.rig.answerSeq = {true, true, false};
+			Outcome o = f.rig.run(f.specOf("newss", zip3));
+			CHECK(f.rig.asks == 3 && !o.found && twoOk(f, false) && fileText(f.rig.root + "/apps/thirdc/boot.dol") == "thc" && !f.rig.anyStaging() && !f.rig.journal());
+			CHECK(there(f.rig.root + "/apps/OpenShop/installed/oldc.json"));
+			f.rig.answerSeq.clear();
+			f.rig.answer = true;
+			f.rig.asks = 0;
+			f.rig.allAsked.clear();
+			o = f.rig.run(f.specOf("newss", zip3));
+			CHECK(f.rig.asks == 3 && o.state == JobState::Done && o.replaced.size() == 3 && twoOk(f, true));
+			CHECK(!there(f.rig.root + "/apps/OpenShop/installed/oldc.json") && fileText(f.rig.root + "/apps/thirdc/boot.dol") == "newthird");
+			for (size_t i = 0; i < 3; i++) CHECK(f.rig.allAsked[i].replacePos == i && f.rig.allAsked[i].replaceCount == 3 && f.rig.allAsked[i].replaceApps.size() == 1);
+			CHECK(f.rig.allAsked[0].replaceApps[0].slug < f.rig.allAsked[1].replaceApps[0].slug && f.rig.allAsked[1].replaceApps[0].slug < f.rig.allAsked[2].replaceApps[0].slug); // ordered by name (the slug is the name here)
+		}
+		// the journal of a cut commit holds both old apps' moves; recovery settles it to all new or all old
+		int journals = 0, rolledForward = 0, rolledBack = 0;
+		for (int n = 0; n <= 60; n++) {
+			ReplaceFixture f;
+			fixture(f);
+			JobSpec s = f.specOf("newss", buildZipBytes(f.scratch, two));
+			s.replaces = {{"oldmc", "Old MC"}, {"oldb", "Old B"}};
+			g_outsideRenamesLeft = n;
+			const Outcome o = f.rig.run(s);
+			g_outsideRenamesLeft = -1;
+			if (o.state == JobState::Done) { CHECK(twoOk(f, true)); continue; }
+			if (!f.rig.journal()) { CHECK(twoOk(f, false) && !f.rig.anyStaging()); continue; }
+			const std::string jt = fileText(f.rig.root + "/apps/OpenShop/installed/.journal");
+			size_t pod = 0, prc = 0;
+			for (size_t at = jt.find("\"op\":\"parkOldDir\""); at != std::string::npos; at = jt.find("\"op\":\"parkOldDir\"", at + 1)) pod++;
+			for (size_t at = jt.find("\"op\":\"parkRecord\""); at != std::string::npos; at = jt.find("\"op\":\"parkRecord\"", at + 1)) prc++;
+			CHECK(pod == 2 && prc == 2); // oldmc-data and secondextra; the shared folders are parkDir + renameDir
+			journals++;
+			const std::vector<RecoveryRoot> roots = {{"sd", f.rig.root}};
+			recover(roots);
+			CHECK(!f.rig.journal() && (twoOk(f, true) != twoOk(f, false)));
+			(twoOk(f, true) ? rolledForward : rolledBack)++;
+		}
+		CHECK(journals > 0);
+		CHECK(rolledForward > 0 && rolledBack >= 0); // a legitimate multi-owner replace is recovered FORWARD (the plausibility guard does not refuse it)
+	}
+	// (d) an app that only keeps a file in the shipped folder (it does not list the folder), or names it by a short alias, is NOT replaceable: refused with nothing
+	//     changed, nothing asked, whether or not the user agreed to replace the owner. The message names the app and the folder.
+	for (int what = 0; what < 4; what++) {
+		ReplaceFixture f;
+		f.installOld();
+		Manifest t = loadManifest(f.rig.root, "third", "sd").manifest;
+		if (what == 0) t.dirs[0].files.push_back({"apps/wiimc/plugin.dol", true}); // a file inside the shared folder
+		if (what == 1) t.files.push_back({"apps/WiiMC/other.dol", false});          // an outside file that lies inside it
+		if (what == 2) t.dirs.push_back({"apps/WIIMC~1", true, false, {{"apps/WIIMC~1/x"}}, {}, true}); // the short alias of the folder
+		if (what == 3) t.dirs[0].createdSubdirs.push_back({"apps/wiimc/cfg"});     // a subfolder of it
+		validateManifest(t);
+		CHECK(saveManifest(f.rig.root, t));
+		const std::string before = f.state();
+		const std::string text = "Third also keeps files in sd:/apps/wiimc. Delete Third first, then try again. Nothing was changed.";
+		for (int agreed = 0; agreed < 2; agreed++) {
+			JobSpec s = agreed ? f.replaceSpec() : f.specOf("newss", f.newZip);
+			s.names = {{"third", "Third"}, {"oldmc", "Old MC"}};
+			const Outcome o = f.rig.run(s);
+			CHECK(o.state == JobState::Failed && o.error == text && o.replaced.empty());
+			CHECK(f.rig.asks == 0 && f.state() == before && f.isOld() && !f.rig.anyStaging() && !f.rig.journal());
+		}
+		CHECK(installErrorSummary(InstallError::ReplaceFileOnly) == "another app keeps files in the folder");
+	}
+	// (e) the app being UPDATED and the app being replaced both list a folder: the old app cannot be removed completely without taking the updating app's files
+	{
+		ReplaceFixture f;
+		f.installOld();
+		CHECK(f.rig.run(f.specOf("newss", buildZipBytes(f.scratch, {zdir("apps/"), zdir("apps/newss/"), zfile("apps/newss/boot.dol", "v1")}))).state == JobState::Done);
+		CHECK(spit(f.rig.root + "/apps/newss/user.sav", "user"));
+		Manifest m = loadManifest(f.rig.root, "oldmc", "sd").manifest;
+		m.dirs.push_back({"apps/newss", true, false, {{"apps/newss/boot.dol"}}, {}, true}); // the old app's record lists the updating app's folder too
+		validateManifest(m);
+		CHECK(saveManifest(f.rig.root, m));
+		const std::string before = f.state();
+		const Outcome o = f.rig.run(f.replaceSpec());
+		CHECK(o.state == JobState::Failed && o.error == installErrorText(InstallError::ReplaceShared, Device::Sd, 0, 0, "Old MC") && o.replaced.empty());
+		CHECK(f.state() == before && fileText(f.rig.root + "/apps/newss/user.sav") == "user" && fileText(f.rig.root + "/apps/newss/boot.dol") == "v1" && !f.rig.anyStaging() && !f.rig.journal());
+		CHECK(f.rig.asks == 0 && loadManifest(f.rig.root, "oldmc", "sd").status == LoadStatus::Ok && loadManifest(f.rig.root, "newss", "sd").status == LoadStatus::Ok);
+	}
+	// (f) the old record spells the folder differently from the card ("apps/WiiMC" on record, "apps/wiimc" on disk): the card is case-insensitive, so it is NOT gone and is removed
+	{
+		ReplaceFixture f;
+		f.installOld();
+		Manifest m = loadManifest(f.rig.root, "oldmc", "sd").manifest;
+		m.dirs[0].path = "apps/WiiMC";
+		for (ManifestPath& p : m.dirs[0].files) p.path = "apps/WiiMC/" + p.path.substr(p.path.rfind('/') + 1);
+		validateManifest(m);
+		CHECK(saveManifest(f.rig.root, m));
+		const Outcome o = f.rig.run(f.replaceSpec());
+		CHECK(o.state == JobState::Done && o.replaced.size() == 1 && f.isNew() && !f.rig.anyStaging() && !f.rig.journal());
+		CHECK(!there(f.rig.root + "/apps/wiimc/saves.sav")); // the old save was removed with the folder, not left behind as a "gone" folder would
+	}
+	// (g) AFTER a replace the replacing app updates like any other app: no question (it owns the folder now), nothing is replaced, the user's own files in the folder
+	//     are carried over, and its record stays the owner (the old app's record is gone for good, so nothing claims the folder but this app)
+	{
+		ReplaceFixture f;
+		f.installOld();
+		Outcome o = f.rig.run(f.replaceSpec());
+		CHECK(o.state == JobState::Done && o.replaced.size() == 1 && f.isNew());
+		CHECK(spit(f.rig.root + "/apps/wiimc/user.sav", "my own save")); // the archive does not ship it
+		CHECK(spit(f.rig.root + "/apps/wiimc/settings.xml", "mine"));
+		const std::string v2 = buildZipBytes(f.scratch, {zdir("apps/"), zdir("apps/wiimc/"), zfile("apps/wiimc/boot.dol", "new-v2"), zfile("apps/wiimc/new.txt", "n2"),
+		                                                  zdir("config/"), zdir("config/newss/"), zfile("config/newss/n.ini", "new=2\n")});
+		f.rig.answer.reset(); // a question here fails the test
+		f.rig.asks = 0;
+		int asked = 0;
+		const JobId id = f.rig.jobs.add(JobKind::Update, f.specOf("newss", v2)); // what the Update button / Update all queues: no `replaces`
+		CHECK(id != 0);
+		CHECK(pump(f.rig.jobs, [&] {
+			for (const JobView& v : f.rig.jobs.snapshot().line)
+				if (v.id == id && v.confirmPending) asked++;
+			return f.rig.jobs.queue().activeCount() == 0;
+		}));
+		CHECK(asked == 0 && f.rig.asks == 0);
+		JobView done;
+		for (const JobView& v : f.rig.jobs.snapshot().history)
+			if (v.id == id) done = v;
+		CHECK(done.id == id && done.state == JobState::Done && done.replaced.empty());
+		CHECK(fileText(f.rig.root + "/apps/wiimc/boot.dol") == "new-v2" && fileText(f.rig.root + "/apps/wiimc/new.txt") == "n2");
+		CHECK(fileText(f.rig.root + "/apps/wiimc/user.sav") == "my own save" && fileText(f.rig.root + "/apps/wiimc/settings.xml") == "mine");
+		const ManifestLoad ml = loadManifest(f.rig.root, "newss", "sd");
+		CHECK(ml.status == LoadStatus::Ok && ml.manifest.dirs.size() == 1 && ml.manifest.dirs[0].path == "apps/wiimc" && ml.manifest.dirs[0].created);
+		CHECK(!there(f.rig.root + "/apps/OpenShop/installed/oldmc.json") && !f.rig.anyStaging() && !f.rig.journal() && f.thirdOk());
+	}
+}
+
 // A zip of 3000 entries against 20 other installed apps of 300 files each: the ownership queries must not rebuild an index per entry
 // (that was seconds; it is milliseconds). The bound is generous (a sanitizer build is several times slower).
 static void testLargeArchiveWithManyOtherApps() {
@@ -1619,5 +2298,11 @@ int main() {
 	testExitDuringRealCommit();
 	testInterruptedLeavesJournal();
 	testLargeArchiveWithManyOtherApps();
+	testReplaceOtherApp();
+	testReplaceEdgeCases();
+	testAfterReplaceRecordUnreadable();
+	testReplaceAbortEveryStep(0);
+	testReplaceAbortEveryStep(1);
+	testReplaceAbortEveryStep(2);
 	return checkReport("installer_test");
 }

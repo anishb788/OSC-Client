@@ -98,6 +98,16 @@ struct CommitInput {
 	std::string slug, version, archiveMd5;
 	int64_t installedAt = 0;
 	bool update = false;                  // Update: park an existing app dir and carry its other files over
+	// REPLACE (Increment 19): OTHER apps this install removes completely, decided by the caller from their fresh, readable records (Installer.cpp +
+	// planReplaceOld, UninstallPlan.h). Nothing is carried over from their folders. Each folder is moved aside whole (journaled, so the whole thing
+	// is undone or finished together with the new app), the files outside apps/ and the record go with it, and they are deleted with the staging dir
+	// when the commit is done. A folder the new archive ships too is parked and replaced in one go (parkDir + renameDir, no restoreFile).
+	struct Replaced {
+		std::string slug;                // the replaced app's record is apps/OpenShop/installed/<slug>.json
+		std::vector<std::string> dirs;   // "apps/<dir>", validated app folders of its record (whole trees)
+		std::vector<std::string> files;  // root-relative files outside apps/ that its record lists (not preexisting, not claimed by anyone else)
+	};
+	std::vector<Replaced> replaced;
 	const Manifest* oldManifest = nullptr; // update of an app OpenShop installed; null: nothing recorded (carry everything)
 	ZipPlan plan;                          // ZipExtract's plan: which app dirs and other folders were extracted
 	std::vector<std::string> removeRoots;  // FileUtil::removeTree's roots (platform::storageRoots() in the app)

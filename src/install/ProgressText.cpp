@@ -401,6 +401,11 @@ void nowRow(DlRow& r, const JobView& v, const DlContext& ctx, Device dev) {
 	else r.status = withChip(std::string(v.stage) + "…", r.fraction);
 }
 
+std::string lowerFirst(std::string s) {
+	if (!s.empty() && s[0] >= 'A' && s[0] <= 'Z') s[0] = static_cast<char>(s[0] - 'A' + 'a');
+	return s;
+}
+
 void finishedRow(DlRow& r, const JobView& v, const DlContext& ctx, const JobSnapshot& snap) {
 	const std::string where = std::string(v.device.empty() ? "sd" : v.device) + ":/apps/";
 	if (v.state == JobState::Done) {
@@ -414,10 +419,12 @@ void finishedRow(DlRow& r, const JobView& v, const DlContext& ctx, const JobSnap
 			r.status = "Updated";
 			const std::string ver = versionLabel(v.version);
 			if (!ver.empty()) r.tail = "to " + ver;
+			if (!v.replaced.empty()) r.tail = (r.tail.empty() ? "" : r.tail + ", ") + lowerFirst(replacedLine(v.replaced));
 		} else {
 			r.result = DlResult::Installed;
 			r.status = "Installed";
 			if (!v.dir.empty()) r.tail = where + v.dir;
+			if (!v.replaced.empty()) r.tail = (r.tail.empty() ? "" : r.tail + ", ") + lowerFirst(replacedLine(v.replaced)); // "Replaced " is 9 characters
 		}
 		return;
 	}

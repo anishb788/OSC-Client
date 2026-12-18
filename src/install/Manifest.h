@@ -199,6 +199,11 @@ std::vector<std::string> manifestsClaiming(const ManifestIndex& index, std::stri
 // Slugs of the manifests with a dirs[].path equal to `dir` ("apps/WiiMC" finds a manifest that lists "apps/wiimc").
 std::vector<std::string> dirOwners(const ManifestIndex& index, std::string_view dir, std::string_view exceptSlug = {});
 std::vector<std::string> dirOwners(const std::vector<Manifest>& all, std::string_view dir, std::string_view exceptSlug = {});
+// Slugs of the manifests whose dirs[].path IS `dir` (same folding as dirOwners, but no alias guesses): the apps that OWN the folder (Increment 19: only an owner can
+// be replaced; an app that merely keeps a file in it, or names it by a short alias, cannot).
+std::vector<std::string> dirListers(const ManifestIndex& index, std::string_view dir, std::string_view exceptSlug = {});
+// Could the app-folder name `claimedName` (as a record spells a path segment under apps/) be the folder `wantedName`: the same name by claimKey, or a FAT short alias of it.
+bool claimedNameMatches(std::string_view claimedName, std::string_view wantedName);
 
 // ---- update merge (pure) ----------------------------------------------------------------------------------------------
 // `neu` is what this install wrote; `old` is the previous manifest of the app, or null when OpenShop didn't install the folder.

@@ -176,6 +176,7 @@ bool App::init(int argc, char** argv) {
 #ifndef OPENSHOP_DEBUGTOOLS
 	if (opts.quitAfterMs >= 0 || opts.closeAfterMs >= 0 || opts.resetAfterMs >= 0 || opts.powerOffAfterMs >= 0)
 		LOG("Dev options: quitafter=, closeafter=, resetafter= and poweroffafter= only work in the DEBUGTOOLS build (./dev builds it by itself); ignored");
+	if (!opts.replaceAnswer.empty()) LOG("Dev options: replaceanswer= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 	if (!opts.logPath.empty()) LOG("Dev options: logpath= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 	if (opts.logMem) LOG("Dev options: logmem= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 #endif
@@ -594,9 +595,36 @@ void App::devInstallTick() {
 
 void App::devInstallRun() {
 	if (!devInstallPending_ || index_.state() == install::InstalledIndex::State::Scanning) return;
-	devInstallPending_ = false;
-	devInstallDone_ = true;
-	const std::string& slug = opts.installSlug;
+#ifdef OPENSHOP_DEBUGTOOLS
+	// A question raised during the fade to Home is dropped by the screen reset: wait for the transition (DEBUGTOOLS only; a release build queues as it always did).
+	if (fadeDir != 0 || pendingReset) return;
+#endif
+	// DEBUGTOOLS builds only (Increment 19 review): "install=a,b" queues a, then b one frame later, so b is queued while a's install is still in line: the index does not know a
+	// yet, so b gets no question before queueing and the JOB finds a's folder at job time (the replace question of the job itself). A release build takes one slug.
+	if (!devInstallListed_) {
+		devInstallListed_ = true;
+#ifdef OPENSHOP_DEBUGTOOLS
+		for (size_t pos = 0; pos <= opts.installSlug.size();) {
+			size_t comma = opts.installSlug.find(',', pos);
+			if (comma == std::string::npos) comma = opts.installSlug.size();
+			if (comma > pos) devInstallQueue_.push_back(opts.installSlug.substr(pos, comma - pos));
+			pos = comma + 1;
+		}
+#else
+		devInstallQueue_.push_back(opts.installSlug);
+#endif
+	}
+	if (devInstallQueue_.empty()) {
+		devInstallPending_ = false;
+		devInstallDone_ = true;
+		return;
+	}
+	const std::string slug = devInstallQueue_.front();
+	devInstallQueue_.erase(devInstallQueue_.begin());
+	if (devInstallQueue_.empty()) {
+		devInstallPending_ = false;
+		devInstallDone_ = true;
+	}
 	if (!isValidSlug(slug)) {
 		LOG("Dev install: '%s' is not a valid app slug, ignored", slug.c_str());
 		return;
@@ -708,8 +736,11 @@ bool App::retryInstall(install::JobId failedId, const AppEntry& app, std::string
 	return queueInstallImpl(app, failedId, why, devBadMd5, 0, kind);
 }
 
+// How long a job-question dialog ignores Confirm and pointer clicks after its first drawn frame (Dialog::armDelayMs); Delete's dialogs use it too.
+static constexpr uint32_t kConfirmArmMs = 250;
+
 bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::string* why, bool devBadMd5, uint32_t confirmedFlags,
-                           install::JobKind kind) {
+                           install::JobKind kind, const std::vector<std::string>& confirmedReplace, bool batch) {
 	const bool isUpdate = kind == install::JobKind::Update;
 	auto refuse = [&](const std::string& msg) {
 		LOG("install: %s not queued: %s", app.slug.c_str(), msg.c_str());
@@ -763,6 +794,74 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 		showDialog(std::move(d));
 		return true;
 	}
+	// (Increment 19) An installed app's record owns a folder this app needs: ask first, ONE dialog PER old app, one after the other (Cancel focused, "1 of 2" in the
+	// footnote). Replace on the last one queues the job with all those apps named in JobSpec::replaces; Cancel on any stops asking and queues nothing. The job removes them
+	// completely, but only after this app has been downloaded and checked, and it re-checks the card itself.
+	{
+		const auto nameOfApp = [this](const install::InstalledApp& a) {
+			const AppEntry* ca = a.slug.empty() ? nullptr : catalog_.find(a.slug);
+			return ca ? ca->name : a.name;
+		};
+		const std::vector<std::string> wanted = install::replaceWantedDirs(app.subdirectories, app.slug);
+		// An app that only keeps a file in (or names by a short alias) a folder this app needs does not own it and is never replaced: refuse, nothing is asked.
+		const std::vector<install::ReplaceOwner> fileOnly = install::replaceFileOnlyOf(index_, app.slug, wanted, nameOfApp);
+		if (!fileOnly.empty()) return refuse(install::replaceFileOnlyText(fileOnly, install::deviceId(appsDevice())));
+		const std::vector<install::ReplaceOwner> owners = install::replaceOwnersOf(index_, app.slug, wanted, nameOfApp);
+		const install::ReplaceStep step = install::nextReplaceStep(app.name, owners, confirmedReplace, appsDevice(), install::deviceId(appsDevice()));
+		const size_t next = step.next;
+		if (step.action != install::ReplaceStep::Action::Proceed) {
+			if (batch) return refuse(install::replaceSkipText(owners)); // Update all never replaces an app without asking
+			if (dialog) return refuse("Another question is waiting for your answer.");
+			if (step.action == install::ReplaceStep::Action::TooLong) return refuse(install::replaceTooLongText()); // never shown trimmed
+			const install::ConfirmText& t = step.text;
+			Dialog d;
+			d.title = t.title;
+			d.message = t.message;
+			d.footnote = t.footnote;
+			d.buttons = {"Cancel", t.confirmLabel};
+			d.cancelIndex = 0;   // B cancels
+			d.focusIndex = 0;    // Cancel is focused: a stray A press removes nothing
+			d.primaryIndex = 1;
+			d.maxBodyLines = install::kReplaceBodyLines;
+			d.bodyPt = install::kReplaceBodyPt;
+			d.noTrim = true;     // checked above: it fits, and it is never cut
+			d.pausesMusic = false;
+			d.armDelayMs = kConfirmArmMs; // the press that opened the dialog must not answer it
+			const std::string slug = app.slug, name = app.name;
+			std::vector<std::string> agreedSlugs = confirmedReplace;
+			agreedSlugs.push_back(owners[next].slug);
+			const install::Device shownDevice = appsDevice();
+			LOG("install: %s needs the folder of installed app %zu of %zu; asking whether to replace it", slug.c_str(), next + 1, owners.size());
+			d.onChoose = [this, slug, name, retryOf, devBadMd5, confirmedFlags, shownDevice, kind, agreedSlugs](int i) {
+				if (i != 1) {
+					LOG("install: %s: replacing was not confirmed; nothing more is asked", slug.c_str());
+					return;
+				}
+				const AppEntry* a = catalog_.find(slug);
+				std::string why2;
+				if (!a) why2 = "This app is no longer in the catalog.";
+				else if (appsDevice() != shownDevice) why2 = "The apps device was changed while this question was open. Press Download again.";
+				else if (queueInstallImpl(*a, retryOf, &why2, devBadMd5, confirmedFlags, kind, agreedSlugs)) return; // asks about the next app, or queues; asks again when the owners are not the ones shown
+				Dialog n;
+				n.title = (kind == install::JobKind::Update ? "Can't update " : "Can't download ") + name;
+				n.message = why2;
+				n.primaryIndex = 0;
+				showDialog(std::move(n));
+			};
+			showDialog(std::move(d));
+			return true;
+		}
+		for (const install::ReplaceOwner& o : owners) spec.replaces.push_back({o.slug, o.name});
+		// What the apps on the card, and the ones still in line, are called: for the question the job itself may ask about an app found only at job time.
+		for (const install::InstalledApp& a : index_.apps()) {
+			if (!a.hasManifest()) continue;
+			const AppEntry* ca = catalog_.find(a.manifestSlug);
+			const std::string nm = ca ? ca->name : a.name;
+			if (!nm.empty()) spec.names.push_back({a.manifestSlug, nm});
+		}
+		for (const install::JobView& v : jobs_.snapshot().line)
+			if (!v.internal && !v.slug.empty() && !v.name.empty()) spec.names.push_back({v.slug, v.name});
+	}
 	spec.confirmedFlags = confirmedFlags;
 	install::JobId id = retryOf ? jobs_.retry(retryOf, spec) : 0;
 	if (!id) id = jobs_.add(kind, spec);
@@ -770,8 +869,6 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 	return true;
 }
 
-// How long a job-question dialog ignores Confirm and pointer clicks after its first drawn frame (Dialog::armDelayMs); Delete's dialogs use it too.
-static constexpr uint32_t kConfirmArmMs = 250;
 // Delete's scope dialog (the destructive "Everything in the app's folder" is one stacked button away from the safe default) waits longer, and ignores pointer clicks until the
 // pointer has moved (Increment 12 review M1): a click or a held A from the first dialog can no longer land on it. Its buttons also have ids of their own (Dialog::idBase).
 static constexpr uint32_t kScopeArmMs = install::kScopeArmMs;
@@ -1061,7 +1158,7 @@ void App::runUpdateAll(const std::vector<BatchItem>& items, std::vector<install:
 		for (const BatchItem& it : items)
 			if (it.slug == st.slug) flags = it.flags;
 		std::string why;
-		if (a && queueInstallImpl(*a, 0, &why, opts.testBadMd5, flags, install::JobKind::Update)) queued++;
+		if (a && queueInstallImpl(*a, 0, &why, opts.testBadMd5, flags, install::JobKind::Update, {}, true)) queued++;
 		else failed.push_back({st.name, a ? why : install::batchVerdictReason(install::BatchVerdict::Gone)});
 	}
 	LOG("update all: %d job(s) queued, %zu refused", queued, failed.size());
@@ -1161,7 +1258,11 @@ void App::raiseConfirmDialog(const install::JobView& v) {
 	d.cancelIndex = 0;
 	d.focusIndex = 0;
 	d.primaryIndex = 1;
-	d.maxBodyLines = 10;
+	d.maxBodyLines = v.confirm.replaceApps.empty() ? 10 : install::kReplaceBodyLines; // (the replace question is longer)
+	if (!v.confirm.replaceApps.empty()) {
+		d.bodyPt = install::kReplaceBodyPt; // a smaller body keeps all of it on the screen; the job checked it fits (it refuses before asking when it does not) and it is never trimmed
+		d.noTrim = true;
+	}
 	const install::JobId id = v.id;
 	d.ownerJob = id;
 	d.armDelayMs = kConfirmArmMs; // a press meant for the screen underneath (the Download tap, a late A) must not answer it
@@ -1169,8 +1270,8 @@ void App::raiseConfirmDialog(const install::JobView& v) {
 		LOG("Confirm: job %u answered %s", (unsigned)id, i == 1 ? "yes" : "no");
 		jobs_.answerConfirmation(id, i == 1);
 	};
-	LOG("Confirm: raising the question of job %u (%zu undeclared folder(s), %zu existing app folder(s), %zu of unsure owner)", (unsigned)id,
-	    v.confirm.undeclared.size(), v.confirm.replaceDirs.size(), v.confirm.unsureDirs.size());
+	LOG("Confirm: raising the question of job %u (%zu undeclared folder(s), %zu existing app folder(s), %zu of unsure owner, %zu installed app(s) to replace)", (unsigned)id,
+	    v.confirm.undeclared.size(), v.confirm.replaceDirs.size(), v.confirm.unsureDirs.size(), v.confirm.replaceApps.size());
 	showDialog(std::move(d));
 }
 
@@ -1396,7 +1497,48 @@ void App::systemTick() {
 	case platform::SystemRequest::Reset: exitRequested(quitflow::Source::Reset); break;
 	case platform::SystemRequest::PowerOff: exitRequested(quitflow::Source::Power); break;
 	}
+	devAnswerTick();
 	devExitTick();
+}
+
+// replaceanswer=yes|no (DEBUGTOOLS builds only): the "Replace ...?" question, whether the one before queueing or the job's own, is answered about 3 s after it opened.
+// The answer to the devAnswerCount_-th question (0-based) of replaceanswer=: the entry at that place of the comma list, the last one past its end.
+bool App::devAnswerYes() const {
+	return !devAnswers_.empty() && devAnswers_[std::min<size_t>(devAnswerCount_, devAnswers_.size() - 1)] == "yes";
+}
+
+void App::devAnswerTick() {
+#ifdef OPENSHOP_DEBUGTOOLS
+	if (opts.replaceAnswer.empty()) return;
+	if (devAnswers_.empty()) { // split the comma list once
+		size_t at = 0;
+		for (;;) {
+			const size_t c = opts.replaceAnswer.find(',', at);
+			devAnswers_.push_back(opts.replaceAnswer.substr(at, c == std::string::npos ? c : c - at));
+			if (c == std::string::npos) break;
+			at = c + 1;
+		}
+	}
+	const bool isReplace = dialog && dialog->kind == Dialog::Kind::Message && dialog->buttons.size() == 2 && dialog->buttons[1] == "Replace" && dialog->title.rfind("Replace", 0) == 0;
+	if (!isReplace) {
+		devAnswerSeenMs_ = 0;
+		return;
+	}
+	const uint32_t now = std::max<uint32_t>(1, SDL_GetTicks());
+	if (!devAnswerSeenMs_) {
+		devAnswerSeenMs_ = now;
+		LOG("Dev answer: the question '%s' (%s | %s) is open; answering '%s' in 3 s", dialog->title.c_str(), dialog->message.c_str(), dialog->footnote.c_str(), devAnswerYes() ? "Replace" : "Cancel");
+		return;
+	}
+	if (now - devAnswerSeenMs_ < 3000) return;
+	devAnswerSeenMs_ = 0;
+	const bool yes = devAnswerYes();
+	devAnswerCount_++;
+	LOG("Dev answer: answering '%s' with '%s'", dialog->title.c_str(), yes ? "Replace" : "Cancel");
+	auto cb = std::move(dialog->onChoose);
+	dialog.reset();
+	if (cb) cb(yes ? 1 : 0);
+#endif
 }
 
 // Dev exit triggers (quitafter= closeafter= resetafter= poweroffafter= triggerat=, DEBUGTOOLS builds only). Each performs the real path: HOME then Exit (with
@@ -1800,6 +1942,7 @@ void App::drawDialog() {
 	// The message is wrapped paragraph by paragraph ("\n\n" separates them, with a small gap instead of a blank line). When all of them do
 	// not fit maxBodyLines, the longest paragraph gives up a line at a time (down to two), so every paragraph stays visible.
 	std::vector<std::vector<std::string>> paras;
+	const int bodyPt = d.bodyPt;
 	{
 		std::vector<std::string> parts;
 		size_t at = 0;
@@ -1810,9 +1953,9 @@ void App::drawDialog() {
 			at = br + 2;
 		}
 		for (const std::string& part : parts)
-			if (!part.empty()) paras.push_back(text.wrap(Font::Medium, 17, part, bodyW, 0));
+			if (!part.empty()) paras.push_back(text.wrap(Font::Medium, bodyPt, part, bodyW, 0));
 		auto total = [&] { size_t n = 0; for (auto& v : paras) n += v.size(); return n; };
-		while (total() > (size_t)std::max(1, d.maxBodyLines)) {
+		while (!d.noTrim && total() > (size_t)std::max(1, d.maxBodyLines)) {
 			size_t big = 0;
 			for (size_t i = 1; i < paras.size(); i++) if (paras[i].size() > paras[big].size()) big = i;
 			if (paras.empty()) break;
@@ -1820,7 +1963,7 @@ void App::drawDialog() {
 			if (keep == 0) break; // every paragraph is at its minimum: draw them all
 			std::string joined;
 			for (const std::string& l : paras[big]) joined += (joined.empty() ? "" : " ") + l;
-			paras[big] = text.wrap(Font::Medium, 17, joined, bodyW, (int)keep);
+			paras[big] = text.wrap(Font::Medium, bodyPt, joined, bodyW, (int)keep);
 		}
 	}
 	std::vector<std::string> warnLines, footLines, leadLines;
@@ -1829,7 +1972,7 @@ void App::drawDialog() {
 		if (!d.warning.empty()) warnLines = text.wrap(Font::Medium, 17, d.warning, bodyW, 6);
 		if (!d.footnote.empty()) footLines = text.wrap(Font::Medium, 15, d.footnote, bodyW, 2);
 	}
-	float lh = (float)text.lineHeight(Font::Medium, 17);
+	float lh = (float)text.lineHeight(Font::Medium, bodyPt);
 	const float lhFoot = (float)text.lineHeight(Font::Medium, 15);
 	// Paragraph gaps only between paragraphs that exist.
 	size_t msgLines = 0;
@@ -1867,7 +2010,7 @@ void App::drawDialog() {
 		for (size_t pi = 0; pi < paras.size(); pi++) {
 			if (pi) y += 10;
 			for (auto& l : paras[pi]) {
-				text.draw(Font::Medium, 17, l, p.cx(), y, theme::textMuted, Align::Center);
+				text.draw(Font::Medium, bodyPt, l, p.cx(), y, theme::textMuted, Align::Center);
 				y += lh;
 			}
 		}

@@ -66,6 +66,8 @@ struct Dialog {
 	bool stacked = false;
 	int focusIndex = -1;
 	int maxBodyLines = 6;
+	int bodyPt = 17;                     // the message's font size (the replace question uses 15)
+	bool noTrim = false;                 // the message is never shortened to fit maxBodyLines (the replace question must show everything that is removed; the caller checked it fits)
 	// Dialogs raised for a job's question (App::raiseConfirmDialog) only: `ownerJob` is the job they belong to (pollConfirmation closes
 	// only a dialog it owns, never a user-opened one) and `armDelayMs` makes the dialog ignore Confirm and pointer clicks for that long
 	// after its first drawn frame (install::confirmArmed), so a press meant for the screen underneath cannot answer it. B / Back still
@@ -282,6 +284,11 @@ private:
 	bool quitTick(); // once per frame while pending; true when the main loop should end now
 	void systemTick(); // the Reset / Power flags and the dev exit triggers
 	void devExitTick();
+	void devAnswerTick();     // replaceanswer= (DEBUGTOOLS builds): answers a "Replace ...?" question by itself
+	size_t devAnswerCount_ = 0;     // how many questions replaceanswer= has answered so far
+	bool devAnswerYes() const;
+	std::vector<std::string> devAnswers_; // replaceanswer= split at the commas, once
+	uint32_t devAnswerSeenMs_ = 0; // when that question was first seen (0 = none open)
 	quitflow::QuitFlow quit_;
 	bool devExitStarted_ = false, devExitQuit_ = false, devExitClose_ = false, devExitReset_ = false, devExitPower_ = false, devExitHomeLogged_ = false;
 	quitflow::ExitPlan exitPlan_; // set by shutdown(); main() acts on it (destroy the App or not, then handOver(plan.end))
@@ -304,6 +311,8 @@ private:
 	std::unique_ptr<install::Installer> installer_;
 	bool devInstallDone_ = false; // the install=<slug> dev trigger fires once per launch
 	bool devInstallPending_ = false;
+	bool devInstallListed_ = false;                // install=a,b (DEBUGTOOLS): the slugs, one queued per frame
+	std::vector<std::string> devInstallQueue_;
 	void devInstallTick();
 	void devInstallRun(); // the queueing itself, once the first scan has answered: an Update when the apps device already has the app
 	void devUpdateAllRun(); // updateall=1 (DEBUGTOOLS builds only): presses My apps' Update all once, after the first scan
@@ -336,8 +345,11 @@ private:
 		uint32_t flags = 0; // the confirmable flags the user was shown (queued with exactly these confirmed)
 	};
 	void runUpdateAll(const std::vector<BatchItem>& items, std::vector<install::UpdateFailure> failed, install::Device shown, bool confirmed);
+	// `confirmedReplace` (Increment 19): the slugs of the installed apps the user agreed to REPLACE (they own a folder this app needs; see replaceOwnersOf). An owner
+	// that is not in it raises ONE confirm dialog (Cancel focused) and nothing is queued until Replace is chosen; `batch` (Update all) never asks: such an app is left out
+	// with the reason in `why`. The job re-checks everything on the card and refuses when anything differs from what was agreed to.
 	bool queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::string* why, bool devBadMd5, uint32_t confirmedFlags = 0,
-	                      install::JobKind kind = install::JobKind::Install);
+	                      install::JobKind kind = install::JobKind::Install, const std::vector<std::string>& confirmedReplace = {}, bool batch = false);
 	// The installed-apps index (Increment 11), once per frame after Jobs::update(): refreshes the catalog side of the matching on a
 	// catalogGeneration() change (no rescan), starts a Scan when the apps device changed (start-up included), applies a scan result, and
 	// lets finished Install / Update jobs update the index directly.

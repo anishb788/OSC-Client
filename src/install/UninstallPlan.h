@@ -96,12 +96,43 @@ DeletePlan planDelete(const Manifest& m, const Ownership& own, const FsView& fs,
 // ownership is unknown or another manifest names the folder.
 DeletePlan planDeleteNoManifest(const std::string& dirName, const std::string& slug, const Ownership& own, const FsView& fs);
 
+// ---- REPLACE (M3 Increment 19): removing ANOTHER app completely so a new one can use its folder ------------------------------------------------
+// An install that needs a folder another installed app's record owns first asks the user; if confirmed, the job removes the old app COMPLETELY (journaled
+// with the new app's commit, see Commit.h): every folder its record owns as a whole tree (the "Everything" rule, so saves and settings go too), the files
+// its record lists outside apps/, and the record. This planner answers "may it, and what exactly?" from the old record, a read-only view of the device and
+// what every OTHER record says. It is stricter than Delete on purpose: a replace never half-removes an app.
+//   REFUSED (nothing at all is removed) when, for the old app:
+//     * ownership is unknown (`own.known` false: a truncated or unreadable record list) - Block::Unreadable;
+//     * a folder of its record is claimed by ANOTHER (third) app's record (over-claiming key), or a file outside apps/ that its record lists (and did not
+//       find there before) is - Block::Shared (`path` names it);
+//     * a folder of its record is not a valid app folder, is not one Everything may remove (it must be created by OpenShop, or the app's own adopted
+//       folder, and a folder not named like the app must still hold one of its listed files), is a link or a file, or cannot be read; or a file outside
+//       apps/ is not a path a delete may touch (deleteGuardFor) - Block::NotWhole. (A `preexisting` file was not OpenShop's: it stays, and is not a reason to refuse.)
+//   Otherwise `dirs` are the app folders that are on the device (a folder that is already gone is in `goneDirs`), `files` the outside files to remove, `emptyDirs`
+//   the outside folders the record says OpenShop created (deepest first; removed only when empty, after the commit, best effort: a cut leaves an empty folder).
+// `own.others` must index every record EXCEPT the old app's and the new app's own.
+enum class ReplaceBlock { None, Unreadable, Shared, NotWhole };
+struct ReplaceOldPlan {
+	ReplaceBlock block = ReplaceBlock::None;
+	std::string path;                  // the folder or file that blocks (root-relative), "" for Unreadable
+	std::vector<std::string> dirs;     // "apps/<dir>", as the record spells them
+	std::vector<std::string> goneDirs; // the record's folders that are already gone from the device (a hand deletion): nothing to remove, and the record is parked all the same
+	std::vector<std::string> files;    // outside files to remove
+	std::vector<std::string> emptyDirs; // outside folders the record created
+	bool ok() const { return block == ReplaceBlock::None; }
+};
+// `canRemoveFile` decides whether the executor's guard would accept a File op for that path (Uninstall.h's deleteGuardFor is non-empty); null accepts every valid path.
+ReplaceOldPlan planReplaceOld(const Manifest& old, const Ownership& own, const FsView& fs, const std::function<bool(const std::string&)>& canRemoveFile = {});
+
 // What the UI needs to word the two dialogs, from the manifest and ownership at SCAN time (App's InstalledIndex keeps it per app). The
 // job re-derives everything from the card when it runs; this is only for the questions, and only ever errs towards "less".
 struct DeleteFacts {
 	bool known = false;                       // computed (false for an entry that has not been scanned yet: the UI waits)
 	std::vector<std::string> dirs;            // the manifest's valid app folders, names under apps/ (real casing)
 	std::vector<std::string> everythingDirs;  // those that qualify for Everything (names)
+	// App folders (names under apps/) the record names only through a file or subfolder INSIDE them, not as one of its dirs (Increment 19: such an app keeps files in a
+	// folder it does not own, so another app cannot replace it for that folder). At most 32; scan-time, for the Replace question only.
+	std::vector<std::string> claimedFolders;
 	int outsideFiles = 0;                     // files outside apps/ that the delete would remove (not preexisting, not listed by another)
 	// Set whether or not ownership is known: the record lists app folders other than the one named like the app, or files outside apps/ that OpenShop
 	// wrote. A whole-folder delete (damaged state, round 2 L1) leaves those on the device, and the dialog says so.

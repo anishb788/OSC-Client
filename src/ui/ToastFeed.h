@@ -22,7 +22,7 @@ inline std::vector<install::JobId> feedJobResults(Toasts& t, const install::JobS
 			continue;
 		}
 		const std::string dev = v.device.empty() ? fallbackDevice : v.device;
-		if (t.addResult(v.id, v.kind, v.state == install::JobState::Failed, v.name, v.version, dev, v.slug, v.dir)) shown.push_back(v.id);
+		if (t.addResult(v.id, v.kind, v.state == install::JobState::Failed, v.name, v.version, dev, v.slug, v.dir, install::replacedLine(v.replaced))) shown.push_back(v.id);
 	}
 	return shown;
 }

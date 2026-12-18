@@ -18,10 +18,17 @@ struct OpName { OpType t; const char* n; };
 constexpr OpName kOps[] = {
     {OpType::RenameDir, "renameDir"}, {OpType::ParkDir, "parkDir"},       {OpType::ParkFile, "parkFile"},
     {OpType::RestoreFile, "restoreFile"}, {OpType::WriteFile, "writeFile"}, {OpType::Mkdir, "mkdir"},
-    {OpType::WriteManifest, "writeManifest"},
+    {OpType::WriteManifest, "writeManifest"}, {OpType::ParkOldDir, "parkOldDir"}, {OpType::ParkRecord, "parkRecord"},
 };
 
 bool slugEq(std::string_view a, std::string_view b) { return foldKey(a) == foldKey(b); }
+
+// "apps/OpenShop/installed/<slug>.json" for a valid slug (a replaced app's record).
+bool isRecordRelPath(const std::string& p) {
+	static const std::string pre = "apps/OpenShop/installed/", suf = ".json";
+	if (p.size() <= pre.size() + suf.size() || p.compare(0, pre.size(), pre) != 0 || p.compare(p.size() - suf.size(), suf.size(), suf) != 0) return false;
+	return isValidSlug(p.substr(pre.size(), p.size() - pre.size() - suf.size()));
+}
 
 // A restoreFile may bring an old entry back under another name (an old folder that the new archive replaces with a file of the
 // same name, or the reverse; user decision 2026-11-27): path = X + ".old" or X + ".old<N>" (N >= 2, no leading zero) and
@@ -68,6 +75,16 @@ std::string checkOp(const JournalOp& op, const Journal& j) {
 		if (!isTargetPath(op.path)) return "op path is not a valid target";
 		if (!op.other.empty()) return "op has an unexpected 'other'";
 		break;
+	case OpType::ParkOldDir:
+		if (!isAppDirPath(op.path)) return "op path is not an app dir";
+		if (op.other != stagedOldPath(j.stagingDir, op.path)) return "op 'other' is not <staging>/old/<path>";
+		break;
+	case OpType::ParkRecord: {
+		if (!isRecordRelPath(op.path)) return "parkRecord path is not an installed/<slug>.json record";
+		if (slugEq(op.path, manifestRelPath(j.slug))) return "parkRecord of the job's own record";
+		if (op.other != stagedOldPath(j.stagingDir, op.path)) return "op 'other' is not <staging>/old/<path>";
+		break;
+	}
 	case OpType::WriteManifest:
 		if (!slugEq(op.path, manifestRelPath(j.slug))) return "writeManifest path is not the manifest of the slug";
 		if (op.other != stagedManifestPath(j.stagingDir)) return "writeManifest 'other' is not <staging>/manifest.json";
@@ -79,8 +96,11 @@ std::string checkOp(const JournalOp& op, const Journal& j) {
 // Ordering and kind rules over the whole list (see Journal.h).
 std::string checkConsistency(const Journal& j) {
 	if (j.ops.empty()) return "a commit-phase journal has at least the writeManifest op";
-	std::set<std::string> parkedDirs, renamedDirs, parkedFiles, laterRenames;
+	std::set<std::string> parkedDirs, renamedDirs, parkedFiles, laterRenames, parkedRecords;
+	bool anyRecord = false;
 	for (const JournalOp& op : j.ops) if (op.type == OpType::RenameDir) laterRenames.insert(foldKeyUnicode(op.path));
+	for (const JournalOp& op : j.ops) if (op.type == OpType::ParkRecord) anyRecord = true;
+	const std::set<std::string> allRenames = laterRenames;
 	for (size_t i = 0; i < j.ops.size(); i++) {
 		const JournalOp& op = j.ops[i];
 		const std::string key = foldKeyUnicode(op.path);
@@ -112,6 +132,15 @@ std::string checkConsistency(const Journal& j) {
 			if (op.preexisting && !parkedFiles.count(key)) return "writeFile over an existing file without a parkFile before it";
 			break;
 		case OpType::Mkdir:
+			break;
+		case OpType::ParkOldDir:
+			if (j.kind != JournalKind::Update) return "parkOldDir in an install journal";
+			if (!anyRecord) return "parkOldDir without a parkRecord";
+			if (allRenames.count(key)) return "parkOldDir of a path that a renameDir also fills (that is a parkDir)";
+			break;
+		case OpType::ParkRecord:
+			if (j.kind != JournalKind::Update) return "parkRecord in an install journal";
+			if (!parkedRecords.insert(key).second) return "two parkRecord ops for one record";
 			break;
 		}
 	}

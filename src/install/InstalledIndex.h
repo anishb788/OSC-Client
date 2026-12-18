@@ -200,6 +200,22 @@ struct JobSnapshot; // Jobs.h
 // A Delete job's JobView::dir is the app folder it LEFT on the device (user files kept), "" when none: it is passed on as `remainingDir`.
 JobId applyFinishedJobs(InstalledIndex& ix, const JobSnapshot& snap, JobId lastSeen, const std::string& appsDeviceId, const CatalogRefs& refs, int* applied = nullptr);
 
+// ---- REPLACE (M3 Increment 19): which installed apps use a folder that a new install needs --------------------------------------------------------
+// The question the Download button asks BEFORE queueing (App::queueInstallImpl), from the index alone (no disk): "does another app's record own a folder this
+// app needs?". The job re-derives the answer from the card and from fresh records and refuses when it differs (Installer.cpp); this is only the dialog's
+// source, and it errs towards asking.
+// (ReplaceOwner is in JobQueue.h: Messages words the dialog from it.)
+// The folders (names under apps/) the shop's hint says the app installs into: "/apps/<dir>" entries of `subdirectories`, plus apps/<slug>. Pure.
+std::vector<std::string> replaceWantedDirs(const std::vector<std::string>& subdirectories, const std::string& slug);
+// Installed apps WITH a record, other than `newSlug`, whose record lists one of `wanted`. Empty when the index is not ready or the scan could not describe
+// ownership (a truncated or unreadable record list): the job refuses then, and says why. Sorted by name. `nameOf` may be null.
+std::vector<ReplaceOwner> replaceOwnersOf(const InstalledIndex& ix, const std::string& newSlug, const std::vector<std::string>& wanted,
+                                          const std::function<std::string(const InstalledApp&)>& nameOf = {});
+// Installed apps WITH a record, other than `newSlug`, that keep files in (or name by a short alias) a folder of `wanted` WITHOUT listing it as one of their own
+// folders. They cannot be replaced for it: the new install is refused before it is queued ("delete it first"). Sorted by name; `shared` holds the folder names.
+std::vector<ReplaceOwner> replaceFileOnlyOf(const InstalledIndex& ix, const std::string& newSlug, const std::vector<std::string>& wanted,
+                                            const std::function<std::string(const InstalledApp&)>& nameOf = {});
+
 // The status of an installed version against the catalog's: Same or CatalogOlder -> Installed; CatalogNewer, Different -> UpdateAvailable.
 AppStatus statusFor(const std::string& installed, const std::string& catalog);
 

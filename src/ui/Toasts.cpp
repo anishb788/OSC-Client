@@ -27,7 +27,7 @@ Verb verbFor(install::JobKind k) {
 } // namespace
 
 Toast resultToast(install::JobKind kind, bool failed, const std::string& name, const std::string& version, const std::string& device,
-                  const std::string& slug, const std::string& dir) {
+                  const std::string& slug, const std::string& dir, const std::string& replaced) {
 	Toast t;
 	t.verb = verbFor(kind);
 	const std::string who = !name.empty() ? name : !slug.empty() ? slug : "App";
@@ -45,6 +45,7 @@ Toast resultToast(install::JobKind kind, bool failed, const std::string& name, c
 	else if (t.verb == Verb::Updated && !version.empty()) t.detail = install::versionLabel(version); // the same rule as the Update label
 	// A Delete reports the app folder it left behind in `dir` (files the app saved were kept): say so, once, so "deleted" is not a surprise on the card.
 	else if (t.verb == Verb::Deleted && !dir.empty()) t.detail = "Kept your files in " + (device.empty() ? std::string("sd") : device) + ":/apps/" + dir;
+	if (!replaced.empty() && (t.verb == Verb::Installed || t.verb == Verb::Updated)) t.detail = replaced; // the replacement is the news
 	return t;
 }
 
@@ -110,10 +111,10 @@ void Toasts::push(Toast t) {
 }
 
 bool Toasts::addResult(install::JobId id, install::JobKind kind, bool failed, const std::string& name, const std::string& version,
-                       const std::string& device, const std::string& slug, const std::string& dir) {
+                       const std::string& device, const std::string& slug, const std::string& dir, const std::string& replaced) {
 	if (!seen_.insert(id).second) return false;
 	if (seen_.size() > 512) seen_.erase(seen_.begin()); // ids only grow; the oldest can never come back
-	push(resultToast(kind, failed, name, version, device, slug, dir));
+	push(resultToast(kind, failed, name, version, device, slug, dir, replaced));
 	return true;
 }
 

@@ -46,13 +46,22 @@
 //   writeFile     other -> path        other = <staging>/root/<path>. A staged file outside apps/<dir> goes in; `preexisting`
 //                                      says something was there, and then a parkFile of the same path comes earlier
 //   mkdir         path                 a directory is created; `created` says it did not exist
+//   parkOldDir    path -> other        other = <staging>/old/<path>. REPLACE (Increment 19): an app dir of ANOTHER app that this install replaces
+//                                      and that the new archive does not ship is moved aside whole; it is deleted with the staging dir when the
+//                                      commit is done. (A replaced dir the archive DOES ship is an ordinary parkDir + renameDir with no restoreFile
+//                                      after it: nothing of the old app is carried over.) Update-kind journals only, and a parkRecord must be in the list.
+//   parkRecord    path -> other        other = <staging>/old/<path>. REPLACE: the replaced app's record apps/OpenShop/installed/<oldslug>.json
+//                                      (and its ".bak" / ".tmp", which are removed) is moved aside, so after the commit nothing claims the old app.
+//                                      path is NOT the journal's slug. Update-kind journals only.
 //   writeManifest path, other          other = <staging>/manifest.json, path = the manifest path. Roll-forward COPIES the staged
 //                                      manifest to installed/<slug>.json (user decision 2026-11-27: the finished manifest is on
 //                                      disk before the first rename, so a cut after the renames can always be rolled forward).
 //                                      Always exactly one, always the last op.
 // writeFile, parkFile and restoreFile take FILE-shaped paths: at least two segments ("boot.elf" in the device root is refused).
 // writeFile is for paths outside apps/ only (app dirs arrive whole with renameDir). mkdir may be a single segment ("config").
-// An Install journal has no parkDir and no restoreFile (a new app dir has nothing to carry over).
+// An Install journal has no parkDir, no restoreFile, no parkOldDir and no parkRecord (a new app dir has nothing to carry over). A REPLACE
+// (Increment 19) is written as an update-kind journal: parkOldDir / parkFile / parkRecord ops of the replaced apps come FIRST, then the new
+// app's own ops. No new format version: a journal with these ops is only ever written by this build, and an older build treats it as unusable (left alone).
 // See FileUtil.h for the rule when a cut falls between parkDir and renameDir.
 //
 // UNTRUSTED: recovery acts on this file, so any problem makes the whole journal Corrupt: bad JSON, caps, wrong types (every
@@ -84,7 +93,7 @@ constexpr size_t kMaxJournalValues = 6 * kMaxJournalOps + 1024;
 
 enum class JournalPhase { Start, Commit };
 enum class JournalKind { Install, Update };
-enum class OpType { RenameDir, ParkDir, ParkFile, RestoreFile, WriteFile, Mkdir, WriteManifest };
+enum class OpType { RenameDir, ParkDir, ParkFile, RestoreFile, WriteFile, Mkdir, WriteManifest, ParkOldDir, ParkRecord };
 
 struct JournalOp {
 	OpType type = OpType::RenameDir;

@@ -466,6 +466,15 @@ std::vector<std::string> dirOwners(const ManifestIndex& index, std::string_view 
 	addAliasHits(out, index, dir, exceptSlug);
 	return out;
 }
+std::vector<std::string> dirListers(const ManifestIndex& index, std::string_view dir, std::string_view exceptSlug) {
+	return lookup(index.dirs, dir, exceptSlug);
+}
+bool claimedNameMatches(std::string_view claimedName, std::string_view wantedName) {
+	const std::string c = claimKey("apps/" + std::string(claimedName)), w = claimKey("apps/" + std::string(wantedName));
+	if (c == w) return true;
+	std::string base;
+	return aliasBase(c.substr(5), base) && aliasMatches(base, w.substr(5));
+}
 std::vector<std::string> manifestsClaiming(const ManifestIndex& index, std::string_view path, std::string_view exceptSlug) {
 	std::vector<std::string> out = lookup(index.paths, path, exceptSlug);
 	auto merge = [&](const std::vector<std::string>& more) {

@@ -240,6 +240,103 @@ static void testPlannerBasics() {
 	CHECK(!hp.skipped.empty());
 }
 
+// ---- REPLACE (Increment 19): the planner that decides whether ANOTHER app may be removed completely ---------------------------------------------
+static void testReplacePlanner() {
+	auto oldApp = [&] {
+		Manifest m = rawManifest("wiimc", "sd");
+		m.dirs.push_back(dirOf("apps/WiiMC", true, false, {"apps/WiiMC/boot.dol"}, {"apps/WiiMC/lib"}));
+		m.dirs.push_back(dirOf("apps/WiiMC2", true, false, {"apps/WiiMC2/boot.dol"}));
+		m.files.push_back({"config/wiimc/w.ini", false});
+		m.files.push_back({"config/wiimc/pre.ini", true}); // was there before: stays, and never blocks
+		m.createdDirs.push_back({"config/wiimc", true});
+		validateManifest(m);
+		return m;
+	};
+	const auto fsAll = [](const std::string&) { return PathKind::Dir; };
+	const FsView fsFiles = [](const std::string& p) { return p.find('.') != std::string::npos ? PathKind::File : PathKind::Dir; };
+	ManifestIndex none;
+	Ownership own{true, &none, ""};
+	// the normal case: both folders as whole trees, the outside file, the empty folder the record created
+	{
+		const ReplaceOldPlan p = planReplaceOld(oldApp(), own, fsFiles);
+		CHECK(p.ok() && p.dirs == (std::vector<std::string>{"apps/WiiMC", "apps/WiiMC2"}) && p.files == std::vector<std::string>{"config/wiimc/w.ini"});
+		CHECK(p.emptyDirs == std::vector<std::string>{"config/wiimc"});
+	}
+	// ownership unknown: nothing at all
+	{
+		Ownership unknown{false, &none, ""};
+		const ReplaceOldPlan p = planReplaceOld(oldApp(), unknown, fsFiles);
+		CHECK(!p.ok() && p.block == ReplaceBlock::Unreadable && p.dirs.empty() && p.files.empty());
+	}
+	// a THIRD app's record claims one of the folders (any spelling), a file inside it, or a file outside apps/: refused, nothing is planned
+	for (int what = 0; what < 4; what++) {
+		Manifest third = rawManifest("third", "sd");
+		if (what == 0) third.dirs.push_back(dirOf("apps/WIIMC2", true, false, {"apps/WIIMC2/x"}));
+		if (what == 1) third.dirs.push_back(dirOf("apps/Other", true, false, {"apps/wiimc/plugin.dol"})); // lists a file INSIDE the old folder
+		if (what == 2) third.files.push_back({"config/WiiMC/W.ini", false});
+		if (what == 3) third.dirs.push_back(dirOf("apps/Wi\xc3\xa9mc", true, false)); // over-claims: names that differ only in non-ASCII count as one
+		validateManifest(third);
+		const ManifestIndex idx = buildManifestIndex({third});
+		Ownership o{true, &idx, ""};
+		const ReplaceOldPlan p = planReplaceOld(oldApp(), o, fsFiles);
+		if (what == 3) CHECK(p.ok()); // "Wimc" differs from "WiiMC" in ASCII: no claim (the over-claim only collapses non-ASCII characters)
+		else CHECK(!p.ok() && p.block == ReplaceBlock::Shared && p.dirs.empty() && p.files.empty() && p.emptyDirs.empty() && !p.path.empty());
+	}
+	// the app's own record in the index is a THIRD app only when it is not the old app: the caller leaves the old one out, and so does this check
+	{
+		Manifest self = oldApp();
+		const ManifestIndex idx = buildManifestIndex({self});
+		Ownership withSelf{true, &idx, "wiimc"};
+		CHECK(planReplaceOld(oldApp(), withSelf, fsFiles).ok()); // exceptSlug skips it
+	}
+	// a folder that is not one "Everything" may remove, a link, a file in its place, an unreadable folder, an invalid path: refused
+	auto one = [&](ManifestDir d, const std::string& slug = "wiimc") { Manifest m = rawManifest(slug, "sd"); m.dirs.push_back(std::move(d)); validateManifest(m); return m; };
+	CHECK(planReplaceOld(one(dirOf("apps/wiimc", false, false, {"apps/wiimc/boot.dol"})), own, fsFiles).block == ReplaceBlock::NotWhole); // created:false, adopted:false
+	CHECK(planReplaceOld(one(dirOf("apps/other", true, false, {}), "wiimc"), own, fsFiles).block == ReplaceBlock::NotWhole); // other name, no staged file
+	CHECK(planReplaceOld(one(dirOf("apps/other", true, false, {"apps/other/boot.dol"}), "wiimc"), own, [](const std::string& p) { return p == "apps/other" ? PathKind::Dir : PathKind::Absent; })
+	          .block == ReplaceBlock::NotWhole); // other name, and its listed file is gone: nothing proves it is the app's
+	CHECK(planReplaceOld(one(dirOf("apps/wiimc", true, false)), own, [](const std::string&) { return PathKind::Link; }).block == ReplaceBlock::NotWhole);
+	CHECK(planReplaceOld(one(dirOf("apps/wiimc", true, false)), own, [](const std::string&) { return PathKind::File; }).block == ReplaceBlock::NotWhole);
+	CHECK(planReplaceOld(one(dirOf("apps/wiimc", true, false)), own, [](const std::string&) { return PathKind::Error; }).block == ReplaceBlock::NotWhole);
+	CHECK(planReplaceOld(one(dirOf("apps/OpenShop", true, false)), own, fsAll).block == ReplaceBlock::NotWhole); // never OpenShop's own folder
+	CHECK(planReplaceOld(one(dirOf("apps/wiimc/sub", true, false)), own, fsAll).block == ReplaceBlock::NotWhole); // not "apps/<one segment>"
+	// a folder that is already gone is not listed (nothing to move), and does not block
+	{
+		const ReplaceOldPlan p = planReplaceOld(one(dirOf("apps/wiimc", true, false)), own, [](const std::string&) { return PathKind::Absent; });
+		CHECK(p.ok() && p.dirs.empty() && p.goneDirs == std::vector<std::string>{"apps/wiimc"});
+	}
+	// ... whatever the record says about it (a folder not named like the app, whose listed files are gone with it, is still just gone), unless another app's record names it
+	{
+		const ReplaceOldPlan p = planReplaceOld(one(dirOf("apps/other", true, false, {"apps/other/boot.dol"}), "wiimc"), own, [](const std::string&) { return PathKind::Absent; });
+		CHECK(p.ok() && p.dirs.empty() && p.goneDirs == std::vector<std::string>{"apps/other"});
+		Manifest third = rawManifest("third", "sd");
+		third.dirs.push_back(dirOf("apps/other", true, false, {"apps/other/x"}));
+		validateManifest(third);
+		const ManifestIndex claimed = buildManifestIndex({third});
+		Ownership own2{true, &claimed, ""};
+		const ReplaceOldPlan q = planReplaceOld(one(dirOf("apps/other", true, false, {"apps/other/boot.dol"}), "wiimc"), own2, [](const std::string&) { return PathKind::Absent; });
+		CHECK(q.block == ReplaceBlock::Shared && q.goneDirs.empty());
+	}
+	// an outside file the executor's guard would refuse blocks the whole replace
+	{
+		Manifest m = oldApp();
+		const ReplaceOldPlan p = planReplaceOld(m, own, fsFiles, [](const std::string& f) { return f != "config/wiimc/w.ini"; });
+		CHECK(p.block == ReplaceBlock::NotWhole && p.path == "config/wiimc/w.ini" && p.dirs.empty());
+		CHECK(planReplaceOld(m, own, fsFiles, [&](const std::string& f) { return !deleteGuardFor("sd:", f, DeleteOpKind::File).empty(); }).ok());
+		Manifest bad = oldApp();
+		bad.files.push_back({"apps/OpenShop/installed/other.json", false}); // a hostile record naming OpenShop's own files
+		CHECK(planReplaceOld(bad, own, fsFiles, [&](const std::string& f) { return !deleteGuardFor("sd:", f, DeleteOpKind::File).empty(); }).block == ReplaceBlock::NotWhole);
+	}
+	// the planner does not change its argument and recomputes the valid flags: a lie in the record changes nothing
+	{
+		Manifest m = oldApp();
+		m.dirs[0].valid = true;
+		m.dirs.push_back(dirOf("apps/../etc", true, false));
+		m.dirs.back().valid = true; // a hostile "valid"
+		CHECK(planReplaceOld(m, own, fsFiles).block == ReplaceBlock::NotWhole);
+	}
+}
+
 static void testPlannerEligibility() {
 	ManifestIndex none;
 	Ownership own{true, &none, ""};
@@ -2313,6 +2410,7 @@ static void testDamagedProperty() {
 int main() {
 	testPlannerBasics();
 	testPlannerEligibility();
+	testReplacePlanner();
 	testPlannerShared();
 	testPlannerHostile();
 	testInstalledOnly();

@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <map>
+#include <set>
 
 #include <SDL_mutex.h>
 #include <SDL_timer.h>
@@ -23,6 +25,8 @@
 #include "install/Md5Sink.h"
 #include "install/RecordIo.h"
 #include "install/Rules.h"
+#include "install/Uninstall.h"
+#include "install/UninstallPlan.h"
 #include "install/ZipExtract.h"
 #include "net/NetState.h"
 #include "net/Worker.h"
@@ -410,12 +414,257 @@ Answer waitForAnswer(const Installer::Config& c, RunCtx& ctx, ConfirmRequest req
 	}
 }
 
+// ---- REPLACE (Increment 19) ----------------------------------------------------------------------------------------------------------------
+// What an install that needs another installed app's folder does at job time. The user was asked before the job was queued (JobSpec::replaces), but
+// the dialog is never trusted: everything is derived again here from the card, and ANY surprise ends the job with nothing changed.
+
+// Nothing found at all (the archive's folders are nobody else's) leaves `needed` false.
+struct ReplacePrep {
+	bool needed = false;
+	std::optional<TaskOutcome> failure;              // set: end the job with this, nothing was changed
+	std::vector<CommitInput::Replaced> replaced;     // what Commit moves aside
+	std::vector<ReplaceTarget> targets;              // the same apps by slug and name, for the result
+	std::vector<std::string> emptyDirs;              // outside folders the old records created: removed after the commit when empty (best effort)
+	std::set<std::string> shipped;                   // foldKeyUnicode("apps/<dir>") of the archive's folders that belong to a replaced app
+};
+
+std::string replaceNameOf(const std::vector<ReplaceTarget>& agreed, const std::vector<ReplaceTarget>& known, const std::string& slug) {
+	for (const std::vector<ReplaceTarget>* list : {&agreed, &known})
+		for (const ReplaceTarget& t : *list)
+			if (foldKey(t.slug) == foldKey(slug) && !t.name.empty()) return t.name;
+	return slug;
+}
+
+// Which other installed apps' records claim the archive's app folders: by app (foldKey(slug) -> slug and the archive's folder names it claims), the folders
+// themselves (real spelling) and the first claimant of each folder (for the message).
+struct Claims {
+	std::map<std::string, ReplaceOwner> byApp;     // the apps whose record LISTS a folder of the archive as one of its dirs: the owners, the only apps that can be replaced
+	std::map<std::string, ReplaceOwner> fileOnly;  // apps that claim a folder of the archive only through a file inside it or a short alias, and do not list it: refused
+	std::vector<std::string> dirs;
+	std::map<std::string, std::string> firstOwner; // foldKeyUnicode("apps/<dir>") -> slug
+};
+
+Claims claimsOn(const ManifestIndex& ix, const ZipPlan& plan, const std::string& ownSlug) {
+	Claims cl;
+	for (const ZipPlan::AppDir& ad : plan.appDirs) {
+		const std::vector<std::string> who = manifestsClaiming(ix, "apps/" + ad.name, ownSlug);
+		if (who.empty()) continue;
+		const std::vector<std::string> lists = dirListers(ix, "apps/" + ad.name, ownSlug);
+		cl.dirs.push_back(ad.name);
+		cl.firstOwner[foldKeyUnicode("apps/" + ad.name)] = who.front();
+		for (const std::string& s : who) {
+			const bool owns = std::any_of(lists.begin(), lists.end(), [&](const std::string& l) { return foldKey(l) == foldKey(s); });
+			ReplaceOwner& o = (owns ? cl.byApp : cl.fileOnly)[foldKey(s)];
+			o.slug = s;
+			o.shared.push_back(ad.name);
+		}
+	}
+	return cl;
+}
+
+// `owners` indexes every record found at the start of the job (before the download's archive was opened): it only decides whether anything is claimed at all.
+// Then the records are listed AGAIN, so what is decided is what the card says now. Every claimant the user did not agree to replace (JobSpec::replaces: the
+// question before queueing may have missed it, or the owner only appeared since) is asked about HERE, by the job, after the download and its checks and before a
+// byte is extracted or anything removed (Cancel and No end the job with nothing changed, like every other question). After an answer everything is read again.
+// Disk reads only, besides the question.
+ReplacePrep prepareReplace(const Installer::Config& c, const JobSpec& spec, RunCtx& ctx, Device device, const ZipPlan& plan, const ManifestIndex& owners,
+                           bool anyUnreadable) {
+	ReplacePrep rp;
+	const std::string& root = spec.targetRoot;
+	{
+		const Claims first = claimsOn(owners, plan, spec.slug);
+		if (first.byApp.empty() && first.fileOnly.empty()) return rp;
+	}
+	rp.needed = true;
+	auto stop = [&](TaskOutcome o) {
+		rp.failure = std::move(o);
+		return rp;
+	};
+	if (anyUnreadable) {
+		LOG("install %s: some app records cannot be read, so what other apps share is unknown; nothing is replaced", spec.slug.c_str());
+		return stop(failed(InstallError::RecordsUnreadable, device));
+	}
+	std::vector<ReplaceTarget> agreed = spec.replaces; // the apps the user agreed to replace (before queueing, then at job time)
+	std::set<std::string> agreedKeys;
+	for (const ReplaceTarget& t : agreed) agreedKeys.insert(foldKey(t.slug));
+	ManifestList fresh;
+	Claims cl;
+	for (int round = 0;; round++) {
+		if (ctx.cell.cancelled()) return stop({JobState::Cancelled, {}});
+		fresh = listManifests(root, spec.device, c.fileOps);
+		if (fresh.truncated || !fresh.corrupt.empty() || !fresh.listed) {
+			LOG("install %s: the records changed or cannot all be read now (%zu unreadable%s); nothing is replaced", spec.slug.c_str(), fresh.corrupt.size(),
+			    fresh.truncated ? ", too many" : "");
+			return stop(failed(InstallError::RecordsUnreadable, device));
+		}
+		cl = claimsOn(buildManifestIndex(fresh.manifests), plan, spec.slug);
+		if (!cl.fileOnly.empty()) { // an app that only keeps a file in a folder this archive ships cannot be replaced for it: the user deletes it first (nothing is asked)
+			std::vector<ReplaceOwner> who;
+			for (auto& [k, o] : cl.fileOnly) {
+				ReplaceOwner ro = o;
+				ro.name = replaceNameOf(agreed, spec.names, o.slug);
+				who.push_back(std::move(ro));
+			}
+			LOG("install %s: %s also keeps files in a folder of this archive without owning it; nothing is replaced", spec.slug.c_str(), who.front().slug.c_str());
+			return stop({JobState::Failed, replaceFileOnlyText(who, deviceId(device)), false, {}, installErrorSummary(InstallError::ReplaceFileOnly)});
+		}
+		if (cl.byApp.empty()) { // the claimants went away while we waited: nothing to replace after all
+			LOG("install %s: no other app's record claims its folders any more; nothing to replace", spec.slug.c_str());
+			rp.needed = false;
+			return rp;
+		}
+		bool missing = false;
+		for (const auto& [k, o] : cl.byApp) missing = missing || !agreedKeys.count(k);
+		if (!missing) break;
+		if (round > 0) { // a claim appeared while the user was answering: not what was asked
+			LOG("install %s: apps/ is claimed by an app the user was not asked about; nothing is changed", spec.slug.c_str());
+			return stop(failed(InstallError::FolderOwned));
+		}
+		// Ask about EVERY claimant (the ones agreed before queueing too), ONE question per app, in order (user decision 2026-12-18). The old app's other folders are
+		// removed too but not listed. A question is never shown trimmed: when any of them would not fit the dialog, nothing is asked and nothing is changed.
+		std::vector<ConfirmRequest> asks;
+		for (auto& [k, o] : cl.byApp) {
+			ReplaceOwner ro = o;
+			ro.name = replaceNameOf(agreed, spec.names, o.slug);
+			ConfirmRequest ask;
+			ask.replaceApps.push_back(std::move(ro));
+			asks.push_back(std::move(ask));
+		}
+		for (size_t i = 0; i < asks.size(); i++) {
+			asks[i].replacePos = i;
+			asks[i].replaceCount = asks.size();
+			if (!replaceTextFits(replaceConfirmText(spec.name, asks[i].replaceApps[0], device, deviceId(device), true, i, asks.size()))) {
+				LOG("install %s: the question about %s would not fit the dialog in full; nothing is asked and nothing is changed", spec.slug.c_str(), asks[i].replaceApps[0].slug.c_str());
+				return stop(failed(InstallError::ReplaceTooLong, device));
+			}
+		}
+		LOG("install %s: %zu installed app(s) use the folders of this archive and were not asked about at queue time; asking the user now, once per app", spec.slug.c_str(), asks.size());
+		for (ConfirmRequest& ask : asks) {
+			switch (waitForAnswer(c, ctx, std::move(ask))) {
+			case Answer::Cancelled: return stop({JobState::Cancelled, {}});
+			case Answer::No:
+				LOG("install %s: the user declined to replace; nothing was changed", spec.slug.c_str());
+				return stop({JobState::Cancelled, {}}); // the apps after this one are not asked
+			case Answer::Yes: break;
+			}
+		}
+		LOG("install %s: the user agreed to replace them", spec.slug.c_str());
+		ctx.cell.setStage(Stage::Extracting);
+		for (const auto& [k, o] : cl.byApp)
+			if (agreedKeys.insert(k).second) agreed.push_back({o.slug, replaceNameOf(agreed, spec.names, o.slug)});
+	}
+	LOG("install %s: %zu folder(s) of the archive belong to %zu other installed app(s); checking that they may be replaced", spec.slug.c_str(), cl.dirs.size(),
+	    cl.byApp.size());
+	std::vector<const Manifest*> olds;
+	std::vector<Manifest> others; // every record except the old apps' and this app's own: the third apps
+	for (const Manifest& m : fresh.manifests) {
+		if (foldKey(m.slug) == foldKey(spec.slug)) continue;
+		if (cl.byApp.count(foldKey(m.slug))) olds.push_back(&m);
+		else others.push_back(m);
+	}
+	const ManifestIndex third = buildManifestIndex(others);
+	std::vector<Manifest>().swap(others);
+	// This app's OWN record (an update) is not among `third`, so the planner cannot see it. If it and an app being replaced both list a folder or an outside file, removing
+	// the old app completely would take this app's own files with it: refused, nothing changed.
+	for (const Manifest& m : fresh.manifests) {
+		if (foldKey(m.slug) != foldKey(spec.slug)) continue;
+		const ManifestIndex mine = buildManifestIndex({m});
+		for (const Manifest* o : olds) {
+			std::string where;
+			for (const ManifestDir& d : o->dirs)
+				if (where.empty() && !manifestsClaiming(mine, d.path).empty()) where = d.path;
+			for (const ManifestFile& f : o->files)
+				if (where.empty() && !f.preexisting && !manifestsReferencing(mine, f.path).empty()) where = f.path;
+			if (where.empty()) continue;
+			LOG("install %s: its own record and %s both list %s; removing %s completely would take this app's files; nothing is changed", spec.slug.c_str(), o->slug.c_str(),
+			    where.c_str(), o->slug.c_str());
+			return stop(failed(InstallError::ReplaceShared, device, replaceNameOf(agreed, spec.names, o->slug)));
+		}
+	}
+	Ownership own;
+	own.known = true;
+	own.others = &third;
+	// What is at a record's path, the way FAT sees it: "apps/Foo" on record and "apps/foo" on the card are the same folder, so it is not "gone". An exact lookup
+	// first (one stat); only when that finds nothing is each folder along the path listed (once per folder) and the names compared folded.
+	std::map<std::string, std::vector<std::string>> listings;
+	const FsView fsv = [&](const std::string& rel) {
+		FileStat st;
+		Presence p = presenceOf(root + "/" + rel, c.fileOps, &st);
+		if (p == Presence::Absent) {
+			std::string real; // the path as the card spells it so far
+			size_t at = 0;
+			bool found = true;
+			while (found && at <= rel.size()) {
+				size_t end = rel.find('/', at);
+				if (end == std::string::npos) end = rel.size();
+				const std::string seg = rel.substr(at, end - at);
+				found = false;
+				auto it = listings.find(real);
+				if (it == listings.end()) {
+					std::vector<std::string> names;
+					if (!listDir(real.empty() ? root : root + "/" + real, names, c.fileOps)) names.clear();
+					it = listings.emplace(real, std::move(names)).first;
+				}
+				for (const std::string& n : it->second)
+					if (foldKeyUnicode(n) == foldKeyUnicode(seg)) {
+						real += (real.empty() ? "" : "/") + n;
+						found = true;
+						break;
+					}
+				at = end + 1;
+			}
+			if (found) p = presenceOf(root + "/" + real, c.fileOps, &st);
+		}
+		switch (p) {
+		case Presence::Absent: return PathKind::Absent;
+		case Presence::Error: return PathKind::Error;
+		case Presence::Present: break;
+		}
+		return st.isLink ? PathKind::Link : st.isDir ? PathKind::Dir : PathKind::File;
+	};
+	const auto canRemove = [&](const std::string& rel) { return !deleteGuardFor(root, rel, DeleteOpKind::File).empty(); };
+	std::set<std::string> covered; // folders of the archive that the plans below remove, or that the old record lists and are already gone
+	for (const Manifest* m : olds) {
+		const std::string name = replaceNameOf(agreed, spec.names, m->slug);
+		const ReplaceOldPlan pl = planReplaceOld(*m, own, fsv, canRemove);
+		if (!pl.ok()) {
+			LOG("install %s: %s cannot be removed completely (%s at %s); nothing is changed", spec.slug.c_str(), m->slug.c_str(),
+			    pl.block == ReplaceBlock::Unreadable ? "records unknown" : pl.block == ReplaceBlock::Shared ? "shared" : "not a plain folder", pl.path.c_str());
+			if (pl.block == ReplaceBlock::Unreadable) return stop(failed(InstallError::RecordsUnreadable, device));
+			return stop(failed(pl.block == ReplaceBlock::Shared ? InstallError::ReplaceShared : InstallError::ReplaceBlocked, device, name));
+		}
+		for (const std::string& d : pl.dirs) covered.insert(foldKeyUnicode(d));
+		for (const std::string& d : pl.goneDirs) covered.insert(foldKeyUnicode(d)); // a shipped folder the user already deleted by hand: only the record is parked
+		CommitInput::Replaced r;
+		r.slug = m->slug;
+		r.dirs = pl.dirs;
+		r.files = pl.files;
+		rp.replaced.push_back(std::move(r));
+		rp.targets.push_back({m->slug, name});
+		for (const std::string& e : pl.emptyDirs) rp.emptyDirs.push_back(e);
+		LOG("install %s: %s will be removed completely: %zu folder(s) (%zu already gone), %zu file(s) outside apps/", spec.slug.c_str(), m->slug.c_str(),
+		    pl.dirs.size(), pl.goneDirs.size(), pl.files.size());
+	}
+	// Every folder of the archive that another record claims must be one of those whole trees: a claim that only lists a file INSIDE a folder, or an
+	// alias, is not a folder the old app may be removed from, and the new app's folder would mix with its files.
+	for (const std::string& d : cl.dirs) {
+		const std::string key = foldKeyUnicode("apps/" + d);
+		if (!covered.count(key)) {
+			LOG("install %s: apps/%s is claimed by another record but is not one of the folders being removed; nothing is changed", spec.slug.c_str(), d.c_str());
+			return stop(failed(InstallError::ReplaceBlocked, device, replaceNameOf(agreed, spec.names, cl.firstOwner[key])));
+		}
+		rp.shipped.insert(key);
+	}
+	return rp;
+}
+
 // Everything after a verified download: validate (ZipExtract::open), the space re-check against the zip's own declared total, stepped
 // extraction on this worker with cancel checks, then the commit hand-over. `guard` is released ONLY at the hand-over.
 //
 // QUESTIONS (Increment 10): an undeclared top-level folder (one the shop's `subdirectories` hint does not list), or an app folder that is
 // already on the card and is not this app's (no manifest of this app, name != slug), pauses the job in AwaitingConfirmation before a
-// single byte is extracted (waitForAnswer); No ends it Cancelled with nothing changed.
+// single byte is extracted (waitForAnswer); No ends it Cancelled with nothing changed. Another installed app's record that owns a folder of the
+// archive (Increment 19, prepareReplace) is asked about the same way (ConfirmRequest::replaceApps), on its own, when the user was not asked at queue time.
 //
 // UPDATE: decided from the card, not from the job kind. An old manifest of this slug (Increment 11's Update, or a plain re-install), or an
 // existing apps/<dir> of the archive that is not recorded anywhere but is named like the slug (user decision 2026-11-25), takes
@@ -462,7 +711,7 @@ TaskOutcome extractAndCommit(const Installer::Config& c, const JobSpec& spec, Ru
 			break;
 		}
 	}
-	// ONE index for the whole validation: ownsDir is asked once per app folder of the archive, and each answer is a lookup.
+	// ONE index of the records for the whole job (prepareReplace asks it once per app folder of the archive, and each answer is a lookup).
 	auto owners = std::make_shared<const ManifestIndex>(buildManifestIndex(all.manifests));
 	std::vector<Manifest>().swap(all.manifests); // the records are only needed as the index from here on (and `old`)
 	if (ctx.cell.cancelled()) return {JobState::Cancelled, {}};
@@ -486,10 +735,7 @@ TaskOutcome extractAndCommit(const Installer::Config& c, const JobSpec& spec, Ru
 	}
 #endif
 	zo.uncompressedSize = spec.uncompressedSize; // informational: logged, never a limit
-	{
-		const std::string slug = spec.slug;
-		zo.ownsDir = [owners, slug](const std::string& folded) { return manifestsClaiming(*owners, "apps/" + folded, slug).empty(); };
-	}
+	// (A folder another installed app's record claims is not refused here: prepareReplace, below, asks the user and checks it all against fresh records.)
 	zo.cancel = [&ctx] { return ctx.cell.cancelled(); }; // polled by open() every few entries: Cancel works during a big validation
 	zo.removeRoots = c.removeRoots;
 	zo.fileOps = c.fileOps;
@@ -510,6 +756,10 @@ TaskOutcome extractAndCommit(const Installer::Config& c, const JobSpec& spec, Ru
 	    spec.slug.c_str(), plan.entryCount, plan.appDirs.size(), plan.otherFolders.size(), (unsigned long long)plan.declaredTotal,
 	    plan.skippedRootFiles, plan.skippedMacosx, plan.skippedMacosx == 1 ? "y" : "ies");
 
+	// Another installed app's folder: checked now, against fresh records, before anything is asked or extracted (Increment 19).
+	ReplacePrep rep = prepareReplace(c, spec, ctx, device, plan, *owners, !all.corrupt.empty());
+	if (rep.failure) return *rep.failure;
+
 	// What the user must answer before a byte is extracted (Increment 10): undeclared top-level folders, and app folders that are already
 	// on the device and are not this app's.
 	ConfirmRequest ask;
@@ -529,6 +779,7 @@ TaskOutcome extractAndCommit(const Installer::Config& c, const JobSpec& spec, Ru
 		for (const std::string& n : existing)
 			if (pathroot::equalsNoCase(n, ad.name)) { there = true; break; }
 		if (!there) continue;
+		if (rep.shipped.count(foldKeyUnicode("apps/" + ad.name))) continue; // another app's folder the user agreed to replace: the commit moves it aside whole
 		bool recorded = false;
 		if (haveOld)
 			for (const ManifestDir& d : old.dirs)
@@ -634,6 +885,7 @@ TaskOutcome extractAndCommit(const Installer::Config& c, const JobSpec& spec, Ru
 	in.update = update;
 	in.oldManifest = haveOld ? &old : nullptr;
 	in.plan = plan;
+	in.replaced = rep.replaced;
 	in.removeRoots = c.removeRoots;
 	in.fileOps = c.fileOps;
 #if OPENSHOP_INSTALLER_TESTHOOKS
@@ -656,6 +908,33 @@ TaskOutcome extractAndCommit(const Installer::Config& c, const JobSpec& spec, Ru
 	LOG("install %s: installed (%d commit steps)%s", spec.slug.c_str(), cr.ops, cr.stagingRemoved ? "" : "; the staging dir is left for the Cleanup job");
 	TaskOutcome done;
 	done.dir = cr.dir;
+	if (rep.needed) {
+		// The old apps are gone (parked in the staging dir the commit has just removed, or left for the Cleanup job). Folders their records created outside
+		// apps/ go too when they are empty: best effort and not journaled (a cut leaves an empty folder, which is harmless).
+		// A folder the NEW app's record lists, or that holds a file it lists, is the new app's now and is never touched (it is not empty anyway unless the
+		// archive shipped it empty). Without the new record there is nothing to compare with: nothing is removed.
+		std::set<std::string> keep;
+		const ManifestLoad nm = loadManifest(root, spec.slug, spec.device, c.fileOps);
+		if (nm.status == LoadStatus::Ok) {
+			auto keepWithParents = [&](std::string p) {
+				for (;;) {
+					keep.insert(foldKeyUnicode(p));
+					const size_t s = p.rfind('/');
+					if (s == std::string::npos) break;
+					p.resize(s);
+				}
+			};
+			for (const ManifestFile& f : nm.manifest.files) keepWithParents(f.path);
+			for (const ManifestPath& p : nm.manifest.createdDirs) keepWithParents(p.path);
+		}
+		for (const std::string& d : rep.emptyDirs) {
+			const std::string guardDir = deleteGuardFor(root, d, DeleteOpKind::EmptyDir);
+			if (nm.status != LoadStatus::Ok || keep.count(foldKeyUnicode(d)) || guardDir.empty()) continue;
+			removeTree(root + "/" + d, guardDir, c.removeRoots, c.fileOps, nullptr, RemoveKind::EmptyDir);
+		}
+		done.replaced = rep.targets;
+		LOG("install %s: replaced %zu app(s)", spec.slug.c_str(), rep.targets.size());
+	}
 	return done;
 }
 

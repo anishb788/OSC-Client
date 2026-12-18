@@ -5,6 +5,18 @@
 #include <cstdlib>
 
 namespace {
+// "yes", "no" or a comma list of them ("yes,no": the 1st Replace question gets yes, the 2nd no; the last one answers every question after it). Anything else = "" (off).
+std::string cleanReplaceAnswer(const std::string& v) {
+	size_t at = 0;
+	for (;;) {
+		const size_t c = v.find(',', at);
+		const std::string t = v.substr(at, c == std::string::npos ? c : c - at);
+		if (t != "yes" && t != "no") return std::string();
+		if (c == std::string::npos) return v;
+		at = c + 1;
+	}
+}
+
 std::string trim(const std::string& s) {
 	size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
 	return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
@@ -117,6 +129,7 @@ void DevOptions::parseFile(const std::string& text, DevOptions& o) {
 		else if (key == "devjobfail") o.devJobFail = truthy(val);
 		else if (key == "devjobfailfirst") o.devJobFailFirst = truthy(val);
 		else if (key == "devjobask") o.devJobAsk = truthy(val);
+		else if (key == "replaceanswer") o.replaceAnswer = cleanReplaceAnswer(val);
 		else if (key == "devjobcommit") o.devJobCommit = truthy(val);
 		else if (key == "devjobslug") o.devJobSlug = val;
 		else if (key == "devjobfailkind") o.devJobFailKind = val;
@@ -185,6 +198,7 @@ DevOptions DevOptions::load(const std::string& dataDir) {
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBFAIL"); v && *v) o.devJobFail = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBFAILFIRST"); v && *v) o.devJobFailFirst = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBASK"); v && *v) o.devJobAsk = truthy(v);
+	if (const char* v = std::getenv("OPENSHOP_REPLACE_ANSWER"); v && *v) o.replaceAnswer = cleanReplaceAnswer(trim(v));
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBCOMMIT"); v && *v) o.devJobCommit = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBSLUG"); v && *v) o.devJobSlug = trim(v);
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBFAILKIND"); v && *v) o.devJobFailKind = trim(v);
@@ -238,6 +252,7 @@ std::string DevOptions::describe() const {
 	                          (devJobSlug.empty() ? "" : " devjobslug=" + devJobSlug) +
 	                          (devJobFailKind.empty() ? "" : " devjobfailkind=" + devJobFailKind)
 	                    : std::string()) +
+	       (replaceAnswer.empty() ? std::string() : " replaceanswer=" + replaceAnswer) +
 	       (devToast.empty() ? std::string() : " devtoast=" + devToast) +
 	       (installSlug.empty() ? std::string() : " install=" + installSlug) + (testBadMd5 ? " badmd5=1" : "") +
 	       (undeclared.empty() ? std::string() : " undeclared=" + undeclared) + (staleMd5.empty() ? std::string() : " stalemd5=" + staleMd5) + (deleteSlug.empty() ? std::string() : " delete=" + deleteSlug) + (updateAll ? " updateall=1" : "") +
@@ -287,6 +302,7 @@ std::string DevOptions::active() const {
 	if (devJobs > 0 && !devJobSlug.empty()) add("devjobslug=" + devJobSlug);
 	if (!installSlug.empty()) add("install=" + installSlug);
 	if (devJobs > 0 && !devJobFailKind.empty()) add("devjobfailkind=" + devJobFailKind);
+	if (!replaceAnswer.empty()) add("replaceanswer=" + replaceAnswer);
 	if (!devToast.empty()) add("devtoast=" + devToast);
 	if (!undeclared.empty()) add("undeclared=" + undeclared);
 	if (!staleMd5.empty()) add("stalemd5=" + staleMd5);

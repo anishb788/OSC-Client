@@ -5,6 +5,24 @@
 
 namespace install {
 
+std::string replacedLine(const std::vector<ReplaceTarget>& replaced) {
+	auto nm = [](const ReplaceTarget& r) {
+		std::string s = r.name.empty() ? r.slug : r.name;
+		for (char& ch : s)
+			if (static_cast<unsigned char>(ch) < 0x20 || ch == 0x7f) ch = '?';
+		if (s.size() > 24) {
+			size_t cut = 21;
+			while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) cut--;
+			s = s.substr(0, cut) + "...";
+		}
+		return s;
+	};
+	if (replaced.empty()) return {};
+	if (replaced.size() == 1) return "Replaced " + nm(replaced[0]);
+	if (replaced.size() == 2) return "Replaced " + nm(replaced[0]) + " and " + nm(replaced[1]);
+	return "Replaced " + std::to_string(replaced.size()) + " apps";
+}
+
 const char* kindName(JobKind k) {
 	switch (k) {
 	case JobKind::Install: return "Install";
@@ -116,7 +134,7 @@ void JobQueue::pushHistory(JobEntry e) {
 }
 
 bool JobQueue::finish(JobId id, JobState outcome, const std::string& error, bool cardMaybeChanged, const std::string& dir,
-                      const std::string& summary, const std::string& version, uint64_t archiveSize) {
+                      const std::string& summary, const std::string& version, uint64_t archiveSize, const std::vector<ReplaceTarget>& replaced) {
 	auto it = std::find_if(line_.begin(), line_.end(), [id](const JobEntry& e) { return e.id == id; });
 	if (it == line_.end()) return false;
 	JobEntry e = std::move(*it);
@@ -128,6 +146,7 @@ bool JobQueue::finish(JobId id, JobState outcome, const std::string& error, bool
 	e.summary = outcome == JobState::Failed ? summary : std::string();
 	e.cardMaybeChanged = outcome == JobState::Failed && cardMaybeChanged;
 	e.dir = outcome == JobState::Done ? dir : std::string();
+	e.replaced = outcome == JobState::Done ? replaced : std::vector<ReplaceTarget>();
 	if (outcome == JobState::Done) { // a stale-catalog refresh: what was installed is what the shop said at that moment (TaskOutcome::version)
 		if (!version.empty()) e.spec.version = version;
 		if (archiveSize != 0) e.spec.archiveSize = archiveSize;

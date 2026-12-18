@@ -311,6 +311,24 @@ bool forwardOp(const std::string& root, const Journal& j, const JournalOp& op, c
 		if (st != Presence::Present) return bad("the staged replacement folder is gone");
 		return parkDir(P, O, ops) || bad("cannot move the old folder aside");
 	}
+	case OpType::ParkOldDir:
+		if (!pE) return true; // parked already (or never there)
+		if (oE) return bad("both the old folder and its parked copy exist");
+		return parkDir(P, O, ops) || bad("cannot move the old folder aside");
+	case OpType::ParkRecord: {
+		// The replaced app's record: the ".json" moves to staging, and its ".bak" / ".tmp" are removed (the loader reads a lone ".bak" as the
+		// record, which would leave a claim on an app that is gone). A record that exists only as ".bak" is the record: that one is parked.
+		if (pE && oE) return bad("both the record and its parked copy exist");
+		if (pE) {
+			if (!moveEntry(ops, P, O)) return bad("cannot move the old record aside");
+		} else if (!oE) {
+			const Presence b = presenceOf(P + ".bak", ops);
+			if (b == Presence::Error) return bad("cannot tell whether the old record has a backup");
+			if (b == Presence::Present && !moveEntry(ops, P + ".bak", O)) return bad("cannot move the old record's backup aside");
+		}
+		if (!rec::removeRecord(P, ops)) return bad("cannot remove what is left of the old record");
+		return true;
+	}
 	case OpType::ParkFile:
 		if (!pE || oE) return true;
 		return moveEntry(ops, P, O) || bad("cannot move the old file aside");
@@ -392,7 +410,11 @@ bool backwardOp(const std::string& root, const std::vector<std::string>& parked,
 		if (!pE && oE) return moveEntry(ops, O, P) || bad("cannot put the old file back");
 		return true;
 	case OpType::ParkDir:
+	case OpType::ParkOldDir:
 		if (!pE && oE) return restoreParked(O, P, ops) || bad("cannot put the old folder back");
+		return true;
+	case OpType::ParkRecord:
+		if (!pE && oE) return moveEntry(ops, O, P) || bad("cannot put the old record back");
 		return true;
 	case OpType::WriteManifest: break;
 	}
@@ -502,7 +524,78 @@ bool stagedManifestOk(const std::string& root, const Journal& j, const FileOps& 
 	return p.ok && foldKey(p.manifest.slug) == foldKey(j.slug) && p.manifest.device == j.device;
 }
 
+// ---- the replace ops must not take anything a replace would not (Increment 19 review N1) ----
+// parkDir only rolls forward while its staged replacement is there. parkOldDir and parkRecord have no such partner, so a damaged or crafted journal could
+// park ANY apps/<dir> or record (Cleanup deletes what is parked). Before any op runs, every parkOldDir / parkRecord that still has something to move must
+// pair with a record the old app really had: a parkOldDir with the NEXT parkRecord of the list (the order the commit writes: folders, files, record), and
+// that record, read from where it is now (in place, its backup, or already parked), must list the folder; a parkRecord's record must list at least one
+// folder that the staged (new) manifest lists too, which is the only reason an app is ever replaced. Anything else is refused: nothing is changed.
+std::optional<Manifest> readParkedRecord(const std::string& root, const JournalOp& recOp, const std::string& device, const FileOps& ops) {
+	static const std::string kDir = "apps/OpenShop/installed/";
+	if (recOp.path.size() <= kDir.size() + 5 || recOp.path.compare(0, kDir.size(), kDir) != 0) return std::nullopt;
+	const std::string slug = recOp.path.substr(kDir.size(), recOp.path.size() - kDir.size() - 5); // minus ".json"
+	const ManifestLoad ml = loadManifest(root, slug, device, ops); // the record, or its lone ".bak"
+	if (ml.status == LoadStatus::Ok) return ml.manifest;
+	if (ml.status == LoadStatus::Corrupt) return std::nullopt;
+	const rec::Read rd = rec::readRecord(joinRoot(root, recOp.other), kMaxManifestBytes, ops); // already parked
+	if (rd.result != rec::ReadResult::Ok) return std::nullopt;
+	const ManifestParse pp = parseManifest(rd.text);
+	if (!pp.ok || foldKey(pp.manifest.slug) != foldKey(slug) || pp.manifest.device != device) return std::nullopt;
+	return pp.manifest;
+}
+
+bool replaceOpsPlausible(const std::string& root, const Journal& j, const FileOps& ops, std::string& err) {
+	std::optional<Manifest> staged;
+	auto stagedDirs = [&]() -> const Manifest* {
+		if (!staged) {
+			const rec::Read rd = rec::readRecord(joinRoot(root, stagedManifestPath(j.stagingDir)), kMaxManifestBytes, ops);
+			const ManifestParse p = rd.result == rec::ReadResult::Ok ? parseManifest(rd.text) : ManifestParse{};
+			if (!p.ok) return nullptr;
+			staged = p.manifest;
+		}
+		return &*staged;
+	};
+	for (size_t i = 0; i < j.ops.size(); i++) {
+		const JournalOp& op = j.ops[i];
+		if (op.type != OpType::ParkOldDir && op.type != OpType::ParkRecord) continue;
+		const std::string P = joinRoot(root, op.path), O = joinRoot(root, op.other);
+		auto fail = [&](const char* why) {
+			err = std::string(opName(op.type)) + " " + op.path + ": " + why;
+			return false;
+		};
+		const Presence pp = presenceOf(P, ops), po = presenceOf(O, ops);
+		if (pp == Presence::Error || po == Presence::Error) return fail("cannot tell what is there");
+		bool pending = pp == Presence::Present && po != Presence::Present;
+		if (op.type == OpType::ParkRecord && pp != Presence::Present && po != Presence::Present) {
+			const Presence b = presenceOf(P + ".bak", ops);
+			if (b == Presence::Error) return fail("cannot tell whether the old record has a backup");
+			pending = b == Presence::Present;
+		}
+		if (!pending) continue; // done already, or never there: nothing would be moved
+		size_t k = i;
+		if (op.type == OpType::ParkOldDir)
+			for (k = i + 1; k < j.ops.size() && j.ops[k].type != OpType::ParkRecord; k++) {}
+		if (k >= j.ops.size()) return fail("no parkRecord follows it");
+		const std::optional<Manifest> old = readParkedRecord(root, j.ops[k], j.device, ops);
+		if (!old) return fail("the replaced app's record cannot be read, so what it owns is unknown");
+		if (op.type == OpType::ParkOldDir) {
+			bool listed = false;
+			for (const ManifestDir& d : old->dirs) listed = listed || foldKeyUnicode(d.path) == foldKeyUnicode(op.path);
+			if (!listed) return fail("the replaced app's record does not list this folder");
+			continue;
+		}
+		const Manifest* nm = stagedDirs();
+		if (!nm) return fail("the staged manifest cannot be read");
+		bool shares = false;
+		for (const ManifestDir& d : old->dirs)
+			for (const ManifestDir& n : nm->dirs) shares = shares || foldKeyUnicode(d.path) == foldKeyUnicode(n.path);
+		if (!shares) return fail("the replaced app's record shares no folder with the new app");
+	}
+	return true;
+}
+
 bool rollForward(const std::string& root, const Journal& j, const FileOps& ops, std::string& err) {
+	if (!replaceOpsPlausible(root, j, ops, err)) return false;
 	for (const JournalOp& op : j.ops)
 		if (!forwardOp(root, j, op, ops, err)) return false;
 	return true;
@@ -561,7 +654,7 @@ CommitResult commit(const CommitInput& in) {
 	Journal j;
 	j.phase = JournalPhase::Commit;
 	j.jobId = in.jobId;
-	j.kind = in.update ? JournalKind::Update : JournalKind::Install;
+	j.kind = in.update || !in.replaced.empty() ? JournalKind::Update : JournalKind::Install;
 	j.slug = in.slug;
 	j.device = in.device;
 	j.stagingDir = stageRel;
@@ -597,6 +690,14 @@ CommitResult commit(const CommitInput& in) {
 	std::sort(sortedApps.begin(), sortedApps.end());
 	std::set<std::string> createdAppDirs; // fold keys of the app dirs this commit creates
 	std::set<std::string> seenDirs;
+	std::set<std::string> replacedDirKeys, replacedShipped; // fold keys of "apps/<dir>" of the apps this commit removes; those of them the new archive ships
+	for (const CommitInput::Replaced& ra : in.replaced) {
+		if (!isValidSlug(ra.slug) || foldKey(ra.slug) == foldKey(in.slug)) return fail(CommitError::BadInput, "bad replaced app");
+		for (const std::string& d : ra.dirs) {
+			if (!isAppDirPath(d)) return fail(CommitError::Unsafe, "bad replaced folder " + d);
+			replacedDirKeys.insert(foldKeyUnicode(d));
+		}
+	}
 	for (const ZipPlan::AppDir& ad : in.plan.appDirs) {
 		const std::string D = ad.name;
 		if (!isAppDirPath("apps/" + D)) return fail(CommitError::Unsafe, "bad app folder name " + D);
@@ -612,21 +713,25 @@ CommitResult commit(const CommitInput& in) {
 				if (pathroot::equalsNoCase(n, D)) { real = n; break; }
 		const bool existing = real.has_value();
 		std::string T = D;
+		bool replacing = false; // the folder belongs to an app this commit removes: moved aside whole, nothing carried over
 		if (existing) {
 			T = *real;
 			if (!isRealDirAt(ops, joinRoot(in.root, "apps/" + T))) return fail(CommitError::Conflict, "apps/" + T + " is not a folder");
-			if (!in.update) return fail(CommitError::Exists, "apps/" + T + " already exists");
+			replacing = replacedDirKeys.count(foldKeyUnicode("apps/" + T)) != 0;
+			if (replacing) replacedShipped.insert(foldKeyUnicode("apps/" + T));
+			else if (!in.update) return fail(CommitError::Exists, "apps/" + T + " already exists");
 			if (T != D && !renameStagedCase(ops, stRoot + "/apps", D, T))
 				return fail(CommitError::Io, "cannot rename the staged folder to " + T);
 		}
 		const std::string rel = "apps/" + T;
-		if (!existing) createdAppDirs.insert(foldKeyUnicode(rel));
+		if (!existing || replacing) createdAppDirs.insert(foldKeyUnicode(rel));
+		if (replacing) keptFrom.push_back(rel); // nothing of the old app is on the device afterwards: the merged manifest must not call it preexisting
 
 		// The carry-over first: it decides which old entries are kept under another name, and that decides what `exists` says.
 		std::vector<std::string> carried;
 		std::map<std::string, std::string> sourceOf; // carried path (relative to the app dir) -> old path (relative to the app dir)
 		ListedCache newListings; // the new tree's folders the carry-over listed: walkTree below reuses them (one listing, not two)
-		if (existing) {
+		if (existing && !replacing) {
 			const std::string oldAbs = joinRoot(in.root, rel), newAbs = stRoot + "/" + rel;
 			const CarryResult cr = carryOver(
 			    [&](const std::string& d, std::vector<DirEntry>& out) { return listEntries(ops, d.empty() ? oldAbs : oldAbs + "/" + d, out); },
@@ -664,10 +769,10 @@ CommitResult commit(const CommitInput& in) {
 
 		ManifestDir md;
 		md.path = rel;
-		md.created = !existing;
+		md.created = !existing || replacing;
 		for (const Entry& e : tree) {
 			if (!e.isDir) md.files.push_back({rel + "/" + e.rel, true});
-			else if (!existing || !exists(rel + "/" + e.rel)) md.createdSubdirs.push_back({rel + "/" + e.rel, true});
+			else if (!existing || replacing || !exists(rel + "/" + e.rel)) md.createdSubdirs.push_back({rel + "/" + e.rel, true});
 		}
 		neu.dirs.push_back(std::move(md));
 
@@ -691,6 +796,48 @@ CommitResult commit(const CommitInput& in) {
 			rf.other = stagedOldPath(stageRel, rel + "/" + (it != sourceOf.end() ? it->second : p));
 			j.ops.push_back(std::move(rf));
 		}
+		if (j.ops.size() > kMaxJournalOps)
+			return fail(CommitError::TooMany, "too many files to update (more than " + std::to_string(kMaxJournalOps) + " steps)");
+	}
+
+	// ---- the apps this commit replaces: moved aside whole, first in the list (Increment 19) ----
+	// Folders the new archive ships were handled above (parkDir + renameDir). The others are moved aside here, then the files the old record
+	// lists outside apps/, then its record: a cut anywhere is finished or undone with the rest by recovery, never left half way.
+	std::set<std::string> parkedByReplace; // fold keys of the outside files parked here (the new archive's own plan must not park them again)
+	{
+		std::vector<JournalOp> rops;
+		for (const CommitInput::Replaced& ra : in.replaced) {
+			for (const std::string& d : ra.dirs) {
+				if (replacedShipped.count(foldKeyUnicode(d))) continue;
+				std::optional<std::string> real;
+				for (const std::string& n : sortedApps)
+					if (foldKeyUnicode("apps/" + n) == foldKeyUnicode(d)) { real = n; break; }
+				if (!real) continue; // the folder is gone already: only its record is left to remove
+				if (!isRealDirAt(ops, joinRoot(in.root, "apps/" + *real))) return fail(CommitError::Conflict, "apps/" + *real + " is not a folder");
+				JournalOp po;
+				po.type = OpType::ParkOldDir;
+				po.path = "apps/" + *real;
+				po.other = stagedOldPath(stageRel, po.path);
+				rops.push_back(std::move(po));
+			}
+			for (const std::string& f : ra.files) {
+				if (!isTargetFilePath(f)) return fail(CommitError::Unsafe, "bad replaced file " + f);
+				const Presence fp = device.probe(f);
+				if (fp == Presence::Error) return fail(CommitError::Io, "cannot stat " + f);
+				if (fp != Presence::Present || !parkedByReplace.insert(foldKeyUnicode(f)).second) continue;
+				JournalOp pf;
+				pf.type = OpType::ParkFile;
+				pf.path = f;
+				pf.other = stagedOldPath(stageRel, f);
+				rops.push_back(std::move(pf));
+			}
+			JournalOp pr;
+			pr.type = OpType::ParkRecord;
+			pr.path = manifestRelPath(ra.slug);
+			pr.other = stagedOldPath(stageRel, pr.path);
+			rops.push_back(std::move(pr));
+		}
+		j.ops.insert(j.ops.begin(), rops.begin(), rops.end());
 		if (j.ops.size() > kMaxJournalOps)
 			return fail(CommitError::TooMany, "too many files to update (more than " + std::to_string(kMaxJournalOps) + " steps)");
 	}
@@ -741,7 +888,7 @@ CommitResult commit(const CommitInput& in) {
 				continue;
 			}
 			if (dst.exists && dst.isDir) return fail(CommitError::Conflict, e.rel + " is a folder on the device");
-			if (dst.exists) {
+			if (dst.exists && !parkedByReplace.count(foldKeyUnicode(e.rel))) {
 				JournalOp pk;
 				pk.type = OpType::ParkFile;
 				pk.path = e.rel;

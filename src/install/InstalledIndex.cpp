@@ -2,9 +2,11 @@
 #include "install/InstalledIndex.h"
 
 #include <algorithm>
+#include <set>
 #include <unordered_set>
 
 #include "core/Log.h"
+#include "core/PathRoot.h"
 #include "install/Jobs.h"
 #include "install/Journal.h"
 #include "install/RecordIo.h"
@@ -422,6 +424,71 @@ void InstalledIndex::jobDeleted(const std::string& slug, const std::string& rema
 	rematch(refs);
 }
 
+std::vector<std::string> replaceWantedDirs(const std::vector<std::string>& subdirectories, const std::string& slug) {
+	std::vector<std::string> out;
+	std::set<std::string> seen;
+	auto add = [&](const std::string& n) {
+		if (!n.empty() && seen.insert(claimKey(n)).second) out.push_back(n);
+	};
+	for (const std::string& h : subdirectories) {
+		size_t b = 0;
+		while (b < h.size() && (h[b] == '/' || h[b] == '\\')) b++;
+		const std::string rest = h.substr(b);
+		if (rest.size() < 5 || !pathroot::equalsNoCase(rest.substr(0, 4), "apps") || (rest[4] != '/' && rest[4] != '\\')) continue;
+		const size_t e = rest.find_first_of("/\\", 5);
+		const std::string name = rest.substr(5, e == std::string::npos ? e : e - 5);
+		if (isAppDirPath("apps/" + name)) add(name);
+	}
+	if (!slug.empty()) add(slug);
+	return out;
+}
+
+std::vector<ReplaceOwner> replaceOwnersOf(const InstalledIndex& ix, const std::string& newSlug, const std::vector<std::string>& wanted,
+                                          const std::function<std::string(const InstalledApp&)>& nameOf) {
+	std::vector<ReplaceOwner> out;
+	if (!ix.ready() || wanted.empty()) return out;
+	std::set<std::string> want;
+	for (const std::string& w : wanted) want.insert(claimKey("apps/" + w));
+	for (const InstalledApp& a : ix.apps()) {
+		if (!a.hasManifest() || !a.facts.known || foldKey(a.manifestSlug) == foldKey(newSlug)) continue;
+		ReplaceOwner o;
+		o.slug = a.manifestSlug;
+		for (const std::string& d : a.facts.dirs) (want.count(claimKey("apps/" + d)) ? o.shared : o.others).push_back(d);
+		if (o.shared.empty()) continue;
+		o.name = nameOf ? nameOf(a) : std::string();
+		if (o.name.empty()) o.name = !a.name.empty() ? a.name : !a.dir.empty() ? a.dir : a.manifestSlug;
+		out.push_back(std::move(o));
+	}
+	std::sort(out.begin(), out.end(), [](const ReplaceOwner& x, const ReplaceOwner& y) { return foldKey(x.name) < foldKey(y.name) || (foldKey(x.name) == foldKey(y.name) && x.slug < y.slug); });
+	return out;
+}
+
+std::vector<ReplaceOwner> replaceFileOnlyOf(const InstalledIndex& ix, const std::string& newSlug, const std::vector<std::string>& wanted,
+                                            const std::function<std::string(const InstalledApp&)>& nameOf) {
+	std::vector<ReplaceOwner> out;
+	if (!ix.ready() || wanted.empty()) return out;
+	for (const InstalledApp& a : ix.apps()) {
+		if (!a.hasManifest() || !a.facts.known || foldKey(a.manifestSlug) == foldKey(newSlug)) continue;
+		ReplaceOwner o;
+		for (const std::string& w : wanted) {
+			bool owns = false;
+			for (const std::string& d : a.facts.dirs) owns = owns || claimKey("apps/" + d) == claimKey("apps/" + w);
+			if (owns) continue; // an owner: replaceOwnersOf's
+			bool keeps = false;
+			for (const std::string& d : a.facts.dirs) keeps = keeps || claimedNameMatches(d, w); // a short alias of the folder
+			for (const std::string& d : a.facts.claimedFolders) keeps = keeps || claimedNameMatches(d, w);
+			if (keeps) o.shared.push_back(w);
+		}
+		if (o.shared.empty()) continue;
+		o.slug = a.manifestSlug;
+		o.name = nameOf ? nameOf(a) : std::string();
+		if (o.name.empty()) o.name = !a.name.empty() ? a.name : !a.dir.empty() ? a.dir : a.manifestSlug;
+		out.push_back(std::move(o));
+	}
+	std::sort(out.begin(), out.end(), [](const ReplaceOwner& x, const ReplaceOwner& y) { return foldKey(x.name) < foldKey(y.name) || (foldKey(x.name) == foldKey(y.name) && x.slug < y.slug); });
+	return out;
+}
+
 JobId applyFinishedJobs(InstalledIndex& ix, const JobSnapshot& snap, JobId lastSeen, const std::string& appsDeviceId, const CatalogRefs& refs, int* applied) {
 	JobId newest = lastSeen;
 	for (auto it = snap.history.rbegin(); it != snap.history.rend(); ++it) {
@@ -432,6 +499,12 @@ JobId applyFinishedJobs(InstalledIndex& ix, const JobSnapshot& snap, JobId lastS
 		if (!v.device.empty() && v.device != appsDeviceId) continue; // a job of another device: not shown
 		if (v.kind == JobKind::Install || v.kind == JobKind::Update) {
 			if (v.slug.empty() || v.slug.rfind("devjob", 0) == 0) continue;
+			// Apps this job removed to use their folders (Increment 19) are gone first, then the new one appears (it may sit in the same folder).
+			for (const ReplaceTarget& rt : v.replaced) {
+				ix.jobDeleted(rt.slug, std::string(), std::string(), refs);
+				if (applied) (*applied)++;
+				LOG("index: %s was replaced by %s", rt.slug.c_str(), v.slug.c_str());
+			}
 			ix.jobInstalled(v.slug, v.dir, v.version, refs);
 			if (applied) (*applied)++;
 			LOG("index: %s %s, now %s in apps/%s%s", v.slug.c_str(), v.kind == JobKind::Update ? "updated" : "installed", v.version.c_str(), v.dir.c_str(),

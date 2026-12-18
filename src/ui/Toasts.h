@@ -49,9 +49,10 @@ struct Toast {
 
 // The toast for one finished user job. `device` is "sd" / "usb" ("" reads as "sd"). Install and the dev Sleep job say "installed" and
 // show "<device>:/apps/<dir>" (dir = the folder the install really wrote, from the manifest; "<device>:/apps" when it is unknown); Update shows "v<version>"; Delete just
-// "<name> deleted". A failure is "<name> couldn't be installed|updated|deleted" with "see Downloads".
+// "<name> deleted". An Install or Update that removed other apps to use their folders (Increment 19) says so in the detail instead: `replaced` is
+// install::replacedLine ("Replaced WiiMC"). A failure is "<name> couldn't be installed|updated|deleted" with "see Downloads".
 Toast resultToast(install::JobKind kind, bool failed, const std::string& name, const std::string& version, const std::string& device,
-                  const std::string& slug, const std::string& dir = {});
+                  const std::string& slug, const std::string& dir = {}, const std::string& replaced = {});
 Toast noticeToast(const std::string& title, const std::string& detail);
 // The one summary for `results` (all with verb != Notice): "3 apps installed" / "see Downloads", "4 apps finished", "2 apps couldn't be
 // installed", "3 finished, 1 failed".
@@ -63,7 +64,7 @@ public:
 	void push(Toast t);
 	// For a Done or Failed job of the user's. False (and nothing queued) when this job id was already announced.
 	bool addResult(install::JobId id, install::JobKind kind, bool failed, const std::string& name, const std::string& version,
-	               const std::string& device, const std::string& slug, const std::string& dir = {});
+	               const std::string& device, const std::string& slug, const std::string& dir = {}, const std::string& replaced = {});
 	// Marks a job as announced without showing anything (nothing queued, no sound): what App does for results that arrive while the Downloads screen,
 	// which lists them itself, is on top (Increment 13 review M3). False when it was announced already.
 	bool markSeen(install::JobId id) { return seen_.insert(id).second; }

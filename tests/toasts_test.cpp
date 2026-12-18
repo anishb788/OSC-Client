@@ -298,6 +298,30 @@ void testDedupe() {
 	for (install::JobId i = 1; i <= 40 && !sl.showing(); i++) { sl.addResult(i, JobKind::Install, false, "A", "", "sd", "a"); run(sl, 0.2f); waitSec += 0.2f; }
 	CHECK(sl.showing() && waitSec <= kSettleMaxSec + 0.3f);
 }
+// Increment 19: an install that replaced another app names the replacement in its toast (fed from the job's result), and says nothing extra otherwise.
+void testReplacedToast() {
+	Toast r = resultToast(JobKind::Install, false, "WiiMC-SS", "", "sd", "wiimc-ss", "wiimc", "Replaced WiiMC");
+	CHECK(r.title == "WiiMC-SS installed" && r.detail == "Replaced WiiMC" && r.tone == Tone::Success && r.ok == 1);
+	CHECK(resultToast(JobKind::Update, false, "WiiMC-SS", "2.0", "sd", "wiimc-ss", "wiimc", "Replaced WiiMC").detail == "Replaced WiiMC");
+	CHECK(resultToast(JobKind::Install, false, "X", "", "sd", "x", "x", "").detail == "sd:/apps/x"); // nothing replaced: unchanged
+	CHECK(resultToast(JobKind::Install, true, "WiiMC-SS", "", "sd", "wiimc-ss", "wiimc", "Replaced WiiMC").detail == "see Downloads"); // a failure replaced nothing
+	for (const char* bad : {"secure", "verif", "tamper", "safe", "https", "encrypt"}) CHECK(!has(r.title + " " + r.detail, bad));
+	install::JobSnapshot snap;
+	install::JobView v;
+	v.id = 9;
+	v.slug = "wiimc-ss";
+	v.name = "WiiMC-SS";
+	v.state = install::JobState::Done;
+	v.kind = JobKind::Install;
+	v.device = "sd";
+	v.dir = "wiimc";
+	v.replaced = {{"wiimc", "WiiMC"}};
+	snap.history = {v};
+	Toasts t;
+	CHECK(feedJobResults(t, snap, false, "sd").size() == 1);
+	untilShown(t);
+	CHECK(t.showing() && t.current().title == "WiiMC-SS installed" && t.current().detail == "Replaced WiiMC");
+}
 // Increment 13 review M3 / L6: results that arrive while the Downloads screen is on top are marked announced (no toast, no sound); the others become toasts once.
 void testDownloadsSuppression() {
 	install::JobSnapshot snap;
@@ -342,6 +366,7 @@ void testDownloadsSuppression() {
 
 int main() {
 	testDownloadsSuppression();
+	testReplacedToast();
 	testWording();
 	testSummaries();
 	testTimingAndOrder();

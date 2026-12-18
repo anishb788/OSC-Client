@@ -78,6 +78,8 @@ struct TaskOutcome {
 	// so JobView, the toasts and the index (applyFinishedJobs) all name the version that is really on the card.
 	std::string version = {};
 	uint64_t archiveSize = 0;
+	// Done only (Increment 19): the installed apps this job removed completely to use their folders. JobView, the toasts and the index name them.
+	std::vector<ReplaceTarget> replaced = {};
 };
 
 // What a runner may use. Worker thread only.
@@ -102,6 +104,7 @@ struct JobView {
 	JobState state = JobState::Queued;
 	std::string slug, name, version;
 	std::string dir;        // Done: the real folder under apps/ ("" when unknown); the toasts name it
+	std::vector<ReplaceTarget> replaced; // Done (Increment 19): the apps this job removed completely to make room; the toasts, Downloads and the index name them
 	std::string deleteDir;  // Delete jobs: the folder the user asked about (JobSpec::deleteDir): how the index finds the entry of a delete that has no slug
 	std::string device;     // "sd" | "usb" the job acts on ("" for the dev Sleep jobs); the toasts name it
 	Stage stageId = Stage::Waiting; // the raw stage a running job reports (Waiting while Queued or finished)

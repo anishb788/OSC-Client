@@ -338,13 +338,37 @@ struct Scenario {
 	const char* slug;
 };
 static CommitInput installIn(Dev& d, const Manifest*) { return installInput(d); }
+
+// ---- REPLACE (Increment 19) ----------------------------------------------------------------------------------------------------
+// "wiimc" (apps/WiiMC and apps/WiiMC2, config/wiimc/w.ini, the user's saves in both folders) is installed for real; so is an unrelated "third" app. The new app
+// "wiimcss" ships apps/wiimc (the old folder, other spelling), a config/wiimc/w.ini of its own (the old app's file: parked by the replace, then replaced),
+// and extra/n/z. The replace removes the old app completely: both folders with the saves, its file outside apps/, its record.
+static void setupReplace(Dev& d) {
+	ZipPlan p1 = stage(d.sd, 1, {{"apps/WiiMC/boot.dol", "oldmc"}, {"apps/WiiMC/lib/a", "a"}, {"apps/WiiMC2/boot.dol", "mc2"}, {"config/wiimc/w.ini", "oldini"},
+	                             {"config/wiimc/only-old.ini", "oo"}});
+	writeStartJournal(d.sd, "sd", 1, JournalKind::Install, "wiimc");
+	CHECK(commit(mkInput(d, d.sd, 1, "wiimc", false, p1, "1.0")).ok);
+	ZipPlan p2 = stage(d.sd, 2, {{"apps/Third/boot.dol", "third"}, {"apps/Third/t.cfg", "t"}});
+	writeStartJournal(d.sd, "sd", 2, JournalKind::Install, "third");
+	CHECK(commit(mkInput(d, d.sd, 2, "third", false, p2, "3.0")).ok);
+	put(d.sd + "/apps/WiiMC/saves/s.sav", "save");
+	put(d.sd + "/apps/WiiMC2/data/d.sav", "save2");
+	writeStartJournal(d.sd, "sd", 5, JournalKind::Install, "wiimcss");
+}
+static CommitInput replaceInput(Dev& d, const Manifest*) {
+	ZipPlan p = stage(d.sd, 5, {{"apps/wiimc/boot.dol", "newss"}, {"apps/wiimc/lib/b", "b"}, {"config/wiimc/w.ini", "newini"}, {"extra/n/z", "z"}});
+	CommitInput in = mkInput(d, d.sd, 5, "wiimcss", false, p, "1.0");
+	in.replaced.push_back({"wiimc", {"apps/WiiMC", "apps/WiiMC2"}, {"config/wiimc/w.ini", "config/wiimc/only-old.ini"}});
+	return in;
+}
 static const Scenario kScenarios[] = {{"install", setupInstall, installIn, false, 5, "bar"},
                                       {"update", setupUpdate, updateInput, true, 2, "foo"},
                                       {"install-preexisting", setupInstallPre, installIn, false, 5, "bar"},
                                       {"install-case", setupInstallCase, installIn, false, 5, "bar"},
                                       {"update-keep", setupKeep, keepInput, true, 2, "foo"},
                                       {"update-boot-dol-to-elf", setupBootDolToElf, bootDolToElfInput, true, 2, "foo"},
-                                      {"update-boot-elf-to-dol", setupBootElfToDol, bootElfToDolInput, true, 2, "foo"}};
+                                      {"update-boot-elf-to-dol", setupBootElfToDol, bootElfToDolInput, true, 2, "foo"},
+                                      {"replace-other-app", setupReplace, replaceInput, false, 5, "wiimcss"}};
 
 static void loadOld(Dev& d, Manifest& m, bool& have) {
 	ManifestLoad ml = loadManifest(d.sd, "foo", "sd");
@@ -491,6 +515,181 @@ static void testNewInstall() {
 	CHECK((cd == std::vector<std::string>{"extra", "extra/n"}));
 	// the preexisting file was parked, then removed with the staging
 	CHECK(get(d.sd + "/config/other.ini") == "o");
+}
+
+// REPLACE (Increment 19): the old app's folders, saves, outside file and record go with the commit; the third app is untouched; a failing op puts everything back.
+static std::string g_replaceRoot, g_replaceJournal;
+static void onReplacePhase(const char* phase) {
+	if (!std::strcmp(phase, "journal")) g_replaceJournal = get(g_replaceRoot + "/apps/OpenShop/installed/.journal");
+}
+static void testReplaceOtherApp() {
+	{
+		Dev d;
+		setupReplace(d);
+		CommitInput in = replaceInput(d, nullptr);
+		g_replaceRoot = d.sd;
+		g_replaceJournal.clear();
+		in.onPhase = &onReplacePhase;
+		const CommitResult r = commit(in);
+		CHECK(r.ok && r.stagingRemoved && r.dir == "WiiMC");
+		// the journal: update kind, the old app's moves FIRST (folder it does not share, its file outside apps/, its record), then the shared folder's park + rename
+		CHECK(g_replaceJournal.find("\"kind\":\"update\"") != std::string::npos);
+		const size_t pOld = g_replaceJournal.find("\"op\":\"parkOldDir\",\"path\":\"apps/WiiMC2\""), pFile = g_replaceJournal.find("\"op\":\"parkFile\",\"path\":\"config/wiimc/w.ini\""),
+		             pRec = g_replaceJournal.find("\"op\":\"parkRecord\",\"path\":\"apps/OpenShop/installed/wiimc.json\""),
+		             pDir = g_replaceJournal.find("\"op\":\"parkDir\",\"path\":\"apps/WiiMC\"");
+		CHECK(pOld != std::string::npos && pFile != std::string::npos && pRec != std::string::npos && pDir != std::string::npos);
+		CHECK(pOld < pFile && pFile < pRec && pRec < pDir);
+		CHECK(g_replaceJournal.find("restoreFile") == std::string::npos); // nothing of the old app is carried over
+		// the device
+		CHECK(get(d.sd + "/apps/WiiMC/boot.dol") == "newss" && get(d.sd + "/apps/WiiMC/lib/b") == "b");
+		CHECK(!there(d.sd + "/apps/WiiMC/lib/a") && !there(d.sd + "/apps/WiiMC/saves/s.sav") && !there(d.sd + "/apps/WiiMC/saves")); // the old app's saves are gone
+		CHECK(!there(d.sd + "/apps/WiiMC2"));
+		CHECK(!there(d.sd + "/apps/wiimc")); // one folder, one spelling
+		CHECK(!there(d.sd + "/apps/OpenShop/installed/wiimc.json") && !there(d.sd + "/apps/OpenShop/installed/wiimc.json.bak"));
+		CHECK(get(d.sd + "/config/wiimc/w.ini") == "newini" && !there(d.sd + "/config/wiimc/only-old.ini") && get(d.sd + "/extra/n/z") == "z");
+		CHECK(get(d.sd + "/apps/Third/boot.dol") == "third" && loadManifest(d.sd, "third", "sd").status == LoadStatus::Ok);
+		const ManifestLoad ml = loadManifest(d.sd, "wiimcss", "sd");
+		CHECK(ml.status == LoadStatus::Ok && ml.manifest.dirs.size() == 1 && ml.manifest.dirs[0].path == "apps/WiiMC" && ml.manifest.dirs[0].created);
+		CHECK(hasFile(ml.manifest, "apps/WiiMC/boot.dol") && hasFile(ml.manifest, "extra/n/z"));
+		bool iniPre = false;
+		for (const ManifestFile& f : ml.manifest.files) if (f.path == "config/wiimc/w.ini") iniPre = f.preexisting; // it was there when the commit looked: kept by a later Delete
+		CHECK(iniPre);
+		CHECK(settled(d, d.sd));
+	}
+	// a failing op at any rename puts the old app back whole (record, saves, both folders, its file outside apps/)
+	int rolled = 0;
+	for (int n = 0; n < 60; n++) {
+		Dev d;
+		setupReplace(d);
+		Snap before = snap(d.sd);
+		before.erase("apps/OpenShop/installed/.journal"); // the start journal is replaced by the commit's, then removed
+		CommitInput in = replaceInput(d, nullptr);
+		in.fileOps.rename = hFailOnce;
+		g_count = 0; g_cut = n;
+		const CommitResult r = commit(in);
+		if (r.ok || !r.rolledBack) continue;
+		rolled++;
+		const Snap after = snap(d.sd);
+		if (after != before) diff(before, after);
+		CHECK(after == before);
+		CHECK(get(d.sd + "/apps/WiiMC/saves/s.sav") == "save" && get(d.sd + "/apps/WiiMC2/data/d.sav") == "save2" && loadManifest(d.sd, "wiimc", "sd").status == LoadStatus::Ok);
+		CHECK(settled(d, d.sd));
+	}
+	CHECK(rolled >= 8);
+	// a replaced folder that is already gone: only its record is moved aside; one that is a FILE is refused at planning time, nothing changed
+	{
+		Dev d;
+		setupReplace(d);
+		std::error_code ec;
+		fs::remove_all(d.sd + "/apps/WiiMC2", ec);
+		CommitInput in = replaceInput(d, nullptr);
+		CHECK(commit(in).ok && !there(d.sd + "/apps/OpenShop/installed/wiimc.json"));
+	}
+	{
+		Dev d;
+		setupReplace(d);
+		std::error_code ec;
+		fs::remove_all(d.sd + "/apps/WiiMC2", ec);
+		put(d.sd + "/apps/WiiMC2", "a file");
+		const Snap before = snap(d.sd);
+		const CommitResult r = commit(replaceInput(d, nullptr));
+		CHECK(!r.ok && r.error == CommitError::Conflict);
+		Snap after = snap(d.sd);
+		after.erase("apps/OpenShop/installed/.journal");
+		Snap b = before;
+		b.erase("apps/OpenShop/installed/.journal");
+		CHECK(after == b);
+	}
+	// bad input: the app replacing itself, an invalid replaced folder
+	{
+		Dev d;
+		setupReplace(d);
+		CommitInput in = replaceInput(d, nullptr);
+		in.replaced[0].slug = "wiimcss";
+		CHECK(commit(in).error == CommitError::BadInput);
+		in = replaceInput(d, nullptr);
+		in.replaced[0].dirs.push_back("apps/OpenShop");
+		CHECK(commit(in).error == CommitError::Unsafe);
+		CHECK(get(d.sd + "/apps/WiiMC/boot.dol") == "oldmc");
+	}
+	// without the replace the shipped folder is still refused (the old rule is unchanged)
+	{
+		Dev d;
+		setupReplace(d);
+		CommitInput in = replaceInput(d, nullptr);
+		in.replaced.clear();
+		CHECK(commit(in).error == CommitError::Exists);
+		CHECK(get(d.sd + "/apps/WiiMC/saves/s.sav") == "save");
+	}
+}
+
+// Review N1: a damaged or crafted journal must not be able to park an app folder or a record that the replace would not. Each case below is a journal that
+// passes the shape rules (validateJournal) and still must be refused by the roll-forward, with nothing on the card changed; the last one is the legitimate shape.
+static void testReplaceRollForwardGuard() {
+	struct Case {
+		const char* name;
+		std::vector<std::pair<OpType, std::string>> ops; // type, path (the `other` is derived)
+		bool ok;
+	};
+	const std::string rec = "apps/OpenShop/installed/";
+	const std::vector<Case> cases = {
+	    {"a folder of ANOTHER app against the replaced app's record", {{OpType::ParkOldDir, "apps/Third"}, {OpType::ParkRecord, rec + "wiimc.json"}}, false},
+	    {"a folder nobody's record lists", {{OpType::ParkOldDir, "apps/Unrelated"}, {OpType::ParkRecord, rec + "wiimc.json"}}, false},
+	    {"a record of an app that shares no folder with the new one", {{OpType::ParkOldDir, "apps/Third"}, {OpType::ParkRecord, rec + "third.json"}}, false},
+	    {"a record alone, of an unrelated app", {{OpType::ParkRecord, rec + "third.json"}}, false},
+	    {"a record that is not there at all", {{OpType::ParkRecord, rec + "ghost.json"}}, true}, // nothing to move: harmless
+	    {"the replaced app's own folder and record", {{OpType::ParkOldDir, "apps/WiiMC2"}, {OpType::ParkRecord, rec + "wiimc.json"}}, true},
+	};
+	for (const Case& c : cases) {
+		Dev d;
+		setupReplace(d);
+		put(d.sd + "/apps/Unrelated/boot.dol", "not in any record");
+		// the staged new app's manifest (what Commit writes before the journal): it lists apps/WiiMC, which the old app's record lists too
+		const std::string stageRel = stagingRelPath(5);
+		Manifest nm;
+		nm.slug = "wiimcss";
+		nm.device = "sd";
+		nm.version = "1.0";
+		ManifestDir nd;
+		nd.path = "apps/WiiMC";
+		nd.created = true;
+		nm.dirs.push_back(nd);
+		put(d.sd + "/" + stagedManifestPath(stageRel), manifestToJson(nm));
+		Journal j;
+		j.phase = JournalPhase::Commit;
+		j.jobId = 5;
+		j.kind = JournalKind::Update;
+		j.slug = "wiimcss";
+		j.device = "sd";
+		j.stagingDir = stageRel;
+		for (const auto& [t, path] : c.ops) {
+			JournalOp op;
+			op.type = t;
+			op.path = path;
+			op.other = stagedOldPath(stageRel, path);
+			j.ops.push_back(op);
+		}
+		JournalOp wm;
+		wm.type = OpType::WriteManifest;
+		wm.path = manifestRelPath("wiimcss");
+		wm.other = stagedManifestPath(stageRel);
+		j.ops.push_back(wm);
+		if (!validateJournal(j).empty()) std::printf("  %s: %s\n", c.name, validateJournal(j).c_str());
+		CHECK(validateJournal(j).empty()); // the shape rules alone let it through
+		CHECK(stagedManifestOk(d.sd, j, FileOps{}));
+		const Snap before = snap(d.sd);
+		std::string err;
+		const bool ok = rollForward(d.sd, j, FileOps{}, err);
+		if (ok != c.ok) std::printf("  %s: rollForward %s (%s)\n", c.name, ok ? "ran" : "refused", err.c_str());
+		CHECK(ok == c.ok);
+		if (!c.ok) {
+			CHECK(snap(d.sd) == before); // refused up front: not one thing moved
+			CHECK(get(d.sd + "/apps/Third/boot.dol") == "third" && get(d.sd + "/apps/WiiMC2/data/d.sav") == "save2");
+			CHECK(loadManifest(d.sd, "third", "sd").status == LoadStatus::Ok && loadManifest(d.sd, "wiimc", "sd").status == LoadStatus::Ok);
+		} else if (c.ops.size() == 2) {
+			CHECK(!there(d.sd + "/apps/WiiMC2") && !there(d.sd + "/" + rec + "wiimc.json") && there(d.sd + "/" + stagedOldPath(stageRel, "apps/WiiMC2") + "/data/d.sav"));
+		}
+	}
 }
 
 static void testExistsRefused() {
@@ -1699,6 +1898,8 @@ int main(int argc, char** argv) {
 	std::printf("new install\n");
 	testNewInstall();
 	testExistsRefused();
+	testReplaceOtherApp();
+	testReplaceRollForwardGuard();
 	std::printf("update\n");
 	testUpdateCarryOver();
 	testBootSwap();
@@ -1741,5 +1942,7 @@ int main(int argc, char** argv) {
 	testCrashDuringRecovery(kScenarios[0], 2, true); // the roll-back path, cut and re-run
 	testCrashDuringRecovery(kScenarios[1], 7, true);
 	testCrashDuringRecovery(kScenarios[4], 7);
+	testCrashDuringRecovery(kScenarios[7], 3);       // the replace: recovery itself cut at every call, then re-run
+	testCrashDuringRecovery(kScenarios[7], 5, true); // and its roll-back path
 	return checkReport("commit_test");
 }

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "install/Messages.h"
 
+#include "gfx/Wrap.h"
+#include "install/Rules.h" // foldKey
+
 #include <algorithm>
 #include <vector>
 
@@ -23,8 +26,8 @@ std::string freeMegabytes(uint64_t bytes) {
 
 namespace {
 // An untrusted (already validated) archive name, made safe to show: C0, DEL and C1 (U+0080..U+009F, "C2 80".."C2 9F") controls
-// become '?', invisible direction / zero-width characters are removed, and the result is cut to 60 bytes with "..." without ever ending inside a UTF-8 sequence.
-std::string shown(const std::string& n) {
+// become '?', invisible direction / zero-width characters are removed, and (unless `cut60` is false: the replace question names everything in full) the result is cut to 60 bytes with "..." without ever ending inside a UTF-8 sequence.
+std::string shown(const std::string& n, bool cut60 = true) {
 	std::string s;
 	for (size_t i = 0; i < n.size(); i++) {
 		const unsigned char c = static_cast<unsigned char>(n[i]);
@@ -40,7 +43,7 @@ std::string shown(const std::string& n) {
 			i++;
 		} else s += static_cast<char>(c);
 	}
-	if (s.size() > 60) {
+	if (cut60 && s.size() > 60) {
 		size_t cut = 57;
 		while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) cut--; // s[cut] continues a character: drop the whole character
 		s = s.substr(0, cut) + "...";
@@ -71,7 +74,17 @@ std::string installErrorText(InstallError e, Device device, uint64_t needed, uin
 	case InstallError::FolderExists:
 		return name.empty() ? "A folder with this app's name already exists on " + dev + "."
 		                    : "A folder " + shown(name) + " already exists on " + dev + ".";
-	case InstallError::FolderOwned: return "This app would replace a folder that belongs to another app you installed.";
+	case InstallError::FolderOwned:
+		return "Another app you installed uses a folder this app needs, and that changed while OpenShop was checking. Nothing was changed. Press Download again to be asked.";
+	case InstallError::ReplaceShared:
+		return (name.empty() ? std::string("The app that uses this folder") : shown(name)) +
+		       " can't be removed completely, because another app you installed also uses a folder or file of it. Nothing was changed.";
+	case InstallError::ReplaceBlocked:
+		return (name.empty() ? std::string("The app that uses this folder") : shown(name)) +
+		       " can't be removed completely, because a folder or file of it isn't one OpenShop created and may remove, or couldn't be read. Nothing was changed.";
+	case InstallError::ReplaceFileOnly:
+		return (name.empty() ? std::string("Another app") : shown(name)) + " also keeps files in a folder this app needs. Delete it first, then try again. Nothing was changed.";
+	case InstallError::ReplaceTooLong: return replaceTooLongText();
 	case InstallError::UndeclaredFolders:
 		return name.empty() ? "This app wants to add folders the shop didn't list, so it can't be installed yet."
 		                    : listsSeveral(name)
@@ -101,6 +114,10 @@ std::string installErrorSummary(InstallError e) {
 	case InstallError::UnsupportedArchive: return "contents not accepted";
 	case InstallError::FolderExists: return "a folder with this name exists";
 	case InstallError::FolderOwned: return "another app uses this folder";
+	case InstallError::ReplaceShared: return "old app is shared with another app";
+	case InstallError::ReplaceBlocked: return "old app can't be removed completely";
+	case InstallError::ReplaceFileOnly: return "another app keeps files in the folder";
+	case InstallError::ReplaceTooLong: return "the replace question is too long to show";
 	case InstallError::UndeclaredFolders: return "it adds folders the shop didn't list";
 	case InstallError::RecordsUnreadable: return "records can't be read";
 	case InstallError::TooManyFiles: return "too many files";
@@ -168,6 +185,13 @@ std::string folderTitle(const char* verb, const std::string& dir) {
 	const std::string named = std::string(verb) + " the existing " + shown(dir) + " folder?";
 	return named.size() <= 35 ? named : std::string(verb) + " the existing folder?";
 }
+// EVERY name in full with `prefix` in front, never cut and never "and N more" (the replace question must say all that is removed).
+std::string listAll(const std::vector<std::string>& v, const std::string& prefix) {
+	std::string s;
+	for (size_t i = 0; i < v.size(); i++) s += (i ? ", " : "") + prefix + shown(v[i], false);
+	return s;
+}
+
 // Up to three names (each cut to 24 bytes, `prefix` in front), then "and N more": "a, b, c and 2 more". The list never grows with the archive.
 std::string listNames(const std::vector<std::string>& v, const std::string& prefix) {
 	constexpr size_t kMaxNames = 3;
@@ -192,6 +216,7 @@ ConfirmText flagConfirmText(uint32_t flags, const std::string& name, Device devi
 }
 
 ConfirmText folderConfirmText(const ConfirmRequest& req, const std::string& name, Device device, const std::string& deviceIdText) {
+	if (!req.replaceApps.empty()) return replaceConfirmText(name, req.replaceApps[0], device, deviceIdText, true, req.replacePos, req.replaceCount); // the job-time replace question (Increment 19), asked on its own
 	ConfirmText t;
 	const std::string app = titleName(name);
 	const std::string card = device == Device::None ? "card" : deviceName(device);
@@ -225,6 +250,112 @@ ConfirmText folderConfirmText(const ConfirmRequest& req, const std::string& name
 	t.footnote = installsToLine(device);
 	t.confirmLabel = nRep ? "Replace" : "Continue";
 	return t;
+}
+
+// ---- Replace (Increment 19) ----
+namespace {
+// A width that is never LESS than the real one (the dialog's Medium font, hinted, kerning ignored): the advance of each ASCII character at 15 pt measured
+// from the font's glyph metrics (TTF_GlyphMetrics, hinted light; not TTF_SizeUTF8, which gives the ink width of a single glyph) (+ 1 px of slack per 4 characters and 3 px flat, rounded up), 16 px for any other character; scaled for other sizes. ConfirmText that "fits" by this measure
+// fits when drawn (tests compare it with the real Text::width).
+constexpr unsigned char kAdv15[95] = {4, 5, 6, 10, 9, 13, 11, 4, 6, 6, 8, 11, 5, 7, 5, 7, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 6, 6, 10, 11, 10, 9, 12, 10, 9, 9, 10, 9, 9, 10,
+                                      10, 5, 8, 9, 9, 12, 10, 11, 9, 11, 9, 8, 10, 10, 10, 13, 9, 9, 9, 7, 7, 7, 9, 9, 4, 8, 9, 7, 9, 8, 8, 9, 9, 5, 5, 8, 5, 12, 9, 8, 9, 9, 7, 8, 8, 9, 8, 12, 8, 8, 8, 8, 5, 8, 10};
+} // namespace
+int replaceWidthUpperBound(std::string_view s, int pt) {
+	int w = 0;
+	size_t chars = 0;
+	for (size_t i = 0; i < s.size(); i = textwrap::charEnd(s, i), chars++) {
+		const unsigned char c = (unsigned char)s[i];
+		w += c >= 32 && c < 127 ? kAdv15[c - 32] : 16;
+	}
+	w += (int)(chars / 4) + 3;
+	return (w * pt + 14) / 15;
+}
+namespace {
+// The lines `message` (paragraphs separated by "\n\n") takes at `pt` in a body `maxW` wide, with no line limit.
+size_t linesNeeded(const std::string& message, int pt, int maxW) {
+	size_t total = 0, at = 0;
+	for (;;) {
+		const size_t br = message.find("\n\n", at);
+		const std::string part = message.substr(at, br == std::string::npos ? br : br - at);
+		if (!part.empty()) {
+			textwrap::Wrapper w([pt](std::string_view t) { return replaceWidthUpperBound(t, pt); }, part, maxW, 0);
+			w.step();
+			total += w.lines().size();
+		}
+		if (br == std::string::npos) break;
+		at = br + 2;
+	}
+	return total;
+}
+} // namespace
+
+ConfirmText replaceConfirmText(const std::string& newName, const ReplaceOwner& o, Device device, const std::string& deviceIdText, bool downloaded, size_t index, size_t count) {
+	ConfirmText t;
+	// The title line is short, so the title may cut a name; the body always names both apps in full.
+	const std::string app = shown(newName, false), old = shown(o.name, false);
+	const std::string pre = deviceIdText + ":/apps/";
+	t.title = "Replace " + titleName(o.name) + "?";
+	// Only the folder(s) the two apps share are named; the rest of the old app's folders go too (the second paragraph says so) but are not listed.
+	const std::string p1 = app + " uses the same " + (o.shared.size() == 1 ? "folder" : "folders") + " as " + old + " (" + listAll(o.shared, pre) + ").";
+	if (downloaded)
+		t.message = p1 + "\n\n" + app + " has been downloaded and checked. If you replace " + old + ", it will be removed completely, including any saves or settings in its folders, and " +
+		            app + " will be installed. If you cancel, nothing is removed.";
+	else
+		t.message = p1 + "\n\nAfter " + app + " has been downloaded and checked, " + old + " will be removed completely, including any saves or settings in its folders, and " +
+		            app + " will be installed. If the download fails, nothing is removed.";
+	t.footnote = installsToLine(device) + (count > 1 ? " (" + std::to_string(index + 1) + " of " + std::to_string(count) + ")" : std::string());
+	t.confirmLabel = "Replace";
+	return t;
+}
+
+bool replaceTextFits(const ConfirmText& t) {
+	return linesNeeded(t.message, kReplaceBodyPt, kReplaceBodyW) <= (size_t)kReplaceBodyLines && linesNeeded(t.footnote, 15, kReplaceBodyW) <= 1;
+}
+
+ReplaceStep nextReplaceStep(const std::string& newName, const std::vector<ReplaceOwner>& owners, const std::vector<std::string>& confirmed, Device device, const std::string& deviceIdText) {
+	ReplaceStep st;
+	st.next = owners.size();
+	for (size_t i = 0; i < owners.size() && st.next == owners.size(); i++)
+		if (std::none_of(confirmed.begin(), confirmed.end(), [&](const std::string& c) { return foldKey(c) == foldKey(owners[i].slug); })) st.next = i;
+	if (st.next == owners.size()) return st; // Proceed
+	// A question is never shown trimmed: every popup still to come must fit in full, or nothing is asked.
+	for (size_t i = st.next; i < owners.size(); i++)
+		// Both wordings: the job later shows the "downloaded" one, which is longer, and must not find it too long after the download.
+		if (!replaceTextFits(replaceConfirmText(newName, owners[i], device, deviceIdText, false, i, owners.size())) ||
+		    !replaceTextFits(replaceConfirmText(newName, owners[i], device, deviceIdText, true, i, owners.size()))) {
+			st.action = ReplaceStep::Action::TooLong;
+			return st;
+		}
+	st.action = ReplaceStep::Action::Ask;
+	st.text = replaceConfirmText(newName, owners[st.next], device, deviceIdText, false, st.next, owners.size());
+	return st;
+}
+
+std::string replaceTooLongText() {
+	return "OpenShop can't show everything that replacing another app would remove, because a name is too long. Nothing was changed. Delete the other app first, then try again.";
+}
+
+std::string replaceFileOnlyText(const std::vector<ReplaceOwner>& claimants, const std::string& deviceIdText) {
+	const std::string pre = deviceIdText + ":/apps/";
+	std::string s, names;
+	for (size_t i = 0; i < claimants.size(); i++) {
+		const std::string n = shown(claimants[i].name, false);
+		s += (i ? " " : "") + n + " also keeps files in " + listAll(claimants[i].shared, pre) + ".";
+		names += (i == 0 ? "" : i + 1 == claimants.size() ? " and " : ", ") + n;
+	}
+	s += std::string(" Delete ") + (claimants.size() == 1 ? names : "them") + " first, then try again. Nothing was changed.";
+	if (linesNeeded(s, 17, kReplaceBodyW) <= 6) return s; // as the notice dialog (17 pt, 6 lines) shows it
+	// One message, said without the names when they would not fit.
+	return (claimants.size() == 1 ? std::string("Another app also keeps files in a folder this app needs. Delete it")
+	                              : std::to_string(claimants.size()) + " apps also keep files in folders this app needs. Delete them") +
+	       " first, then try again. Nothing was changed.";
+}
+
+std::string replaceSkipText(const std::vector<ReplaceOwner>& owners) {
+	std::string names;
+	for (size_t i = 0; i < std::min<size_t>(owners.size(), 3); i++) names += (i ? ", " : "") + titleName(owners[i].name);
+	if (owners.size() > 3) names += " and " + std::to_string(owners.size() - 3) + " more";
+	return "It would replace " + names + ". Open the app and press Update to be asked first.";
 }
 
 // ---- Delete (Increment 12) ----

@@ -60,7 +60,9 @@
 // Cleanup job cannot run and a cancel or the shutdown simply ends the wait (guard scrubs staging and the journal). Yes continues
 // (confirmUndeclared(), the update path), No ends the job as Cancelled with everything scrubbed. A folder is "not this app's" when
 // no readable manifest of this app lists it and its name is not the slug; a record this runner could not read counts against the
-// folder too (owner cannot be ruled out), so it asks instead of adopting.
+// folder too (owner cannot be ruled out), so it asks instead of adopting. Increment 19: the same channel carries the REPLACE question (ConfirmRequest::replaceApps),
+// asked on its own after the download and its checks when another installed app's record owns a folder of the archive and the user was not asked before queueing
+// (Update all included): Yes adds those apps to the job's replace set, No / Cancel ends the job with nothing changed.
 //
 // NET WORKER REFUSAL: Worker::submit() returning 0 (not started or stopping) fails the job at once with InstallError::Unavailable: no
 // retry, and the shared NetState is not touched (it is not a network result).

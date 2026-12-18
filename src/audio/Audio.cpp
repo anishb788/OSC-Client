@@ -14,6 +14,7 @@
 
 #include "core/AudioInfo.h"
 #include "core/Log.h"
+#include "core/PerfPhase.h"
 #include "core/ThreadPriority.h"
 
 namespace audio {
@@ -71,7 +72,10 @@ std::vector<Sint16> chime(float gain) {
 // Applies the combined state: music plays only when the user wants it and nothing suspends it.
 void applyMusicState() {
 	if (!gMusic) return;
+	// The Mix_ calls take SDL's audio device lock, which the audio thread holds while its callback runs: perf=1 times the wait (a main-thread stall candidate).
+	perfphase::LockWait wait("Mix_ pause/resume call (audio lock + call)");
 	if (gMusicOn && !gSuspended) Mix_ResumeMusic(); else Mix_PauseMusic();
+	wait.acquired();
 }
 
 // Converts mono S16 at kSynthRate into the mixer's format.
@@ -391,7 +395,11 @@ void shutdown() {
 }
 
 void play(Sfx s) {
-	if (Mix_Chunk* c = gOpen ? gSfx[(int)s] : nullptr) Mix_PlayChannel(-1, c, 0);
+	if (Mix_Chunk* c = gOpen ? gSfx[(int)s] : nullptr) {
+		perfphase::LockWait wait("Mix_PlayChannel call (audio lock + call)"); // Mix_PlayChannel takes the audio device lock (see applyMusicState)
+		Mix_PlayChannel(-1, c, 0);
+		wait.acquired();
+	}
 }
 
 bool hasMusic() { return gMusic != nullptr; }

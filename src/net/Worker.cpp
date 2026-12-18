@@ -9,6 +9,7 @@
 #include <SDL_version.h>
 
 #include "core/Log.h"
+#include "core/PerfPhase.h"
 #include "core/ThreadPriority.h"
 #include "net/HttpPosix.h"
 #include "net/HttpWii.h"
@@ -25,7 +26,12 @@ constexpr int kClasses = 4;
 constexpr int kActiveLimit[kClasses] = {1, 1, 1, 2};   // indexed by JobClass
 
 struct Lock {
-	explicit Lock(SDL_mutex* m) : m_(m) { SDL_LockMutex(m_); }
+	// `label`: the main thread's wait for this lock is timed under that name in perf=1 (PerfPhase.h; a worker thread is never measured).
+	explicit Lock(SDL_mutex* m, const char* label = nullptr) : m_(m) {
+		perfphase::LockWait wait(label ? label : "");
+		SDL_LockMutex(m_);
+		if (label) wait.acquired();
+	}
 	~Lock() { SDL_UnlockMutex(m_); }
 	Lock(const Lock&) = delete;
 	Lock& operator=(const Lock&) = delete;
@@ -146,7 +152,7 @@ JobId Worker::submit(JobClass cls, std::string tag, std::unique_ptr<Job> job) {
 	e->tag = std::move(tag);
 	e->job = std::move(job);
 	{
-		Lock l(mutex_);
+		Lock l(mutex_, "net worker submit");
 		if (stopping_ || !thread_) return 0;
 		e->id = nextId_++;
 		e->seq = nextSeq_++;
@@ -157,7 +163,7 @@ JobId Worker::submit(JobClass cls, std::string tag, std::unique_ptr<Job> job) {
 }
 
 bool Worker::cancel(JobId id) {
-	Lock l(mutex_);
+	Lock l(mutex_, "net worker cancel");
 	for (auto& e : entries_) {
 		if (e->id == id) {
 			e->cancel.store(true, std::memory_order_relaxed);
@@ -168,12 +174,12 @@ bool Worker::cancel(JobId id) {
 }
 
 void Worker::cancelAll() {
-	Lock l(mutex_);
+	Lock l(mutex_, "net worker cancel all");
 	for (auto& e : entries_) e->cancel.store(true, std::memory_order_relaxed);
 }
 
 size_t Worker::dropWhere(const std::function<bool(const JobInfo&)>& pred) {
-	Lock l(mutex_);
+	Lock l(mutex_, "net worker drop");
 	size_t n = 0;
 	for (auto& e : entries_) {
 		if (e->cancel.load(std::memory_order_relaxed)) continue;
@@ -187,7 +193,7 @@ size_t Worker::dropWhere(const std::function<bool(const JobInfo&)>& pred) {
 }
 
 bool Worker::progress(JobId id, uint64_t& received, int64_t& total) const {
-	Lock l(mutex_);
+	Lock l(mutex_, "net worker progress");
 	for (const auto& e : entries_) {
 		if (e->id == id) {
 			received = e->progress.received.load(std::memory_order_relaxed);
@@ -200,7 +206,7 @@ bool Worker::progress(JobId id, uint64_t& received, int64_t& total) const {
 }
 
 size_t Worker::pending() const {
-	Lock l(mutex_);
+	Lock l(mutex_, "net worker pending");
 	return entries_.size();
 }
 
@@ -212,7 +218,7 @@ void Worker::post(std::function<void()> fn) {
 size_t Worker::discardResults() {
 	std::vector<std::function<void()>> batch;
 	{
-		Lock l(mutex_);
+		Lock l(mutex_, "net worker results"); // perf=1: the main thread's wait for the worker's lock
 		batch.swap(results_);
 	}
 	// The closures die here, outside the lock (their destructors may take other locks), on the calling thread.
@@ -222,7 +228,7 @@ size_t Worker::discardResults() {
 size_t Worker::drainResults() {
 	std::vector<std::function<void()>> batch;
 	{
-		Lock l(mutex_);
+		Lock l(mutex_, "net worker results");
 		batch.swap(results_);
 	}
 	// Exceptions are enabled in both builds (no -fno-exceptions), so one bad closure must not drop the rest.

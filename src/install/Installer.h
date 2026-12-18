@@ -145,7 +145,8 @@ private:
 	std::shared_ptr<const Config> cfg_;
 };
 
-// Queue-time pre-flight (main thread): the same decision the job makes again when it starts. `device` is the apps device.
+// Queue-time pre-flight (main thread): the same decision the job makes again when it starts, minus rule 4 (free space; skipSpace,
+// the disk is only asked on the install worker when the job starts). `device` is the apps device.
 PreflightResult queueTimeCheck(const JobSpec& spec, Device device, uint32_t nowMs, const PreflightEnv& env = {});
 
 } // namespace install

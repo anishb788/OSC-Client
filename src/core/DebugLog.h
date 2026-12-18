@@ -18,6 +18,10 @@ void push(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void openFile(const std::string& path);
 // Main thread, once per frame: appends lines pushed since the last call to the file and flushes it.
 void pump();
+// Main thread (logmem=1, Increment 18 Part 4): while on, pump() keeps new lines in memory (up to 20000, then drops and counts) instead of writing the file, so the
+// logger touches no card during a measured run. Turning it off, writeHeld(), endSection(), closeFile() and flushNow() write what is held (one write, one flush).
+void setHold(bool on);
+void writeHeld();
 // Main thread: pumps, then closes the file.
 void closeFile();
 // Main thread: pumps, then fflush + fsync on the file(s), so every line pushed so far is on the card when this returns. For the exit steps (Increment 16:

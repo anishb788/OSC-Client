@@ -12,13 +12,19 @@
 
 #include "core/Log.h"
 #include "core/ThreadPriority.h"
+#include "core/PerfPhase.h"
 #include "core/StackProbe.h"
 
 namespace install {
 
 namespace {
 struct Lock {
-	explicit Lock(SDL_mutex* m) : m_(m) { SDL_LockMutex(m_); }
+	// `label`: the main thread's wait for this lock is timed under that name in perf=1 (PerfPhase.h; a worker thread is never measured).
+	explicit Lock(SDL_mutex* m, const char* label = nullptr) : m_(m) {
+		perfphase::LockWait wait(label ? label : "");
+		SDL_LockMutex(m_);
+		if (label) wait.acquired();
+	}
 	~Lock() { SDL_UnlockMutex(m_); }
 	Lock(const Lock&) = delete;
 	Lock& operator=(const Lock&) = delete;
@@ -130,7 +136,7 @@ bool InstallWorker::start(const Options& o) {
 
 bool InstallWorker::submit(Task t) {
 	if (!thread_ || !t) return false;
-	Lock l(st_->mutex);
+	Lock l(st_->mutex, "install worker submit");
 	if (st_->stopping) return false;
 	st_->tasks.push_back(std::move(t));
 	SDL_CondBroadcast(st_->cond);

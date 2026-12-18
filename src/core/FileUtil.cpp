@@ -12,6 +12,7 @@
 
 #include "core/Log.h"
 #include "core/PathRoot.h"
+#include "core/PerfPhase.h"
 
 namespace {
 bool statExists(const char* path) {
@@ -69,6 +70,7 @@ struct Fs {
 } // namespace
 
 bool commitFile(const std::string& tmp, const std::string& to, const FileOps& ops, bool keepBackup) {
+	perfphase::IoScope perfIo("commit", to); // perf=1: a file call on the main thread is named in the slow-frame line
 	int (*rename)(const char*, const char*) = ops.rename ? ops.rename : &std::rename;
 	int (*remove)(const char*) = ops.remove ? ops.remove : &realRemove;
 	auto exists = ops.exists ? ops.exists : statExists;
@@ -93,6 +95,7 @@ bool commitFile(const std::string& tmp, const std::string& to, const FileOps& op
 }
 
 bool writeFileAtomic(const std::string& path, const std::string& data, const FileOps& ops, bool keepBackup, bool syncData) {
+	perfphase::IoScope perfIo("write", path);
 	const std::string tmp = path + ".tmp";
 	std::FILE* f = std::fopen(tmp.c_str(), "wb");
 	if (!f) return false;
@@ -108,6 +111,7 @@ bool writeFileAtomic(const std::string& path, const std::string& data, const Fil
 }
 
 ReadStatus readFileCapped(const std::string& path, std::string& out, size_t maxBytes) {
+	perfphase::IoScope perfIo("read", path);
 	out.clear();
 	std::FILE* f = std::fopen(path.c_str(), "rb");
 	// Only a clean "not there" is Missing: callers delete or skip on it. Any other failure (EIO, EACCES, a card that went away)
@@ -133,6 +137,7 @@ ReadStatus readFileCapped(const std::string& path, std::string& out, size_t maxB
 }
 
 Presence presenceOf(const std::string& path, const FileOps& ops, FileStat* out) {
+	perfphase::IoScope perfIo("stat", path);
 	FileStat st;
 	const int rc = (ops.stat ? ops.stat : &realStat)(path.c_str(), &st);
 	if (out) *out = rc == 0 ? st : FileStat{};
@@ -141,6 +146,7 @@ Presence presenceOf(const std::string& path, const FileOps& ops, FileStat* out) 
 }
 
 bool makeDirs(const std::string& dir, const FileOps& ops) {
+	perfphase::IoScope perfIo("mkdirs", dir);
 	if (dir.empty()) return false;
 	const Fs fs(ops);
 	// Walk the path one component at a time; "sd:/apps/x" starts after the "sd:/" prefix, which is not creatable.
@@ -157,10 +163,12 @@ bool makeDirs(const std::string& dir, const FileOps& ops) {
 }
 
 bool listDir(const std::string& dir, std::vector<std::string>& names, const FileOps& ops) {
+	perfphase::IoScope perfIo("list", dir);
 	return ops.list ? ops.list(dir, names) : realList(dir, names);
 }
 
 bool listDirTyped(const std::string& dir, std::vector<DirItem>& items, const FileOps& ops) {
+	perfphase::IoScope perfIo("list", dir);
 	items.clear();
 	if (ops.list || ops.stat) { // injected calls: the caller wants those to answer, so no shortcut
 		std::vector<std::string> names;
@@ -185,6 +193,7 @@ bool listDirTyped(const std::string& dir, std::vector<DirItem>& items, const Fil
 }
 
 bool forEachEntry(const std::string& dir, const std::function<bool(const std::string&)>& visit, const FileOps& ops) {
+	perfphase::IoScope perfIo("list", dir);
 	if (ops.list) { // an injected listing returns everything at once; the visitor still stops early
 		std::vector<std::string> names;
 		if (!ops.list(dir, names)) return false;
@@ -227,6 +236,7 @@ std::optional<std::string> findCaseInsensitive(const std::string& dir, const std
 }
 
 std::optional<FreeSpace> freeSpaceInfo(const std::string& root) {
+	perfphase::IoScope perfIo("statvfs", root);
 	if (root.empty()) return std::nullopt;
 	// "sd:" needs its slash; a trailing slash is harmless elsewhere.
 	const std::string p = root.back() == '/' ? root : root + "/";

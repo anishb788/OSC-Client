@@ -971,6 +971,29 @@ static void testTextEvict() {
 	all = {{5, 300}, {5, 300}, {5, 300}, {99, 300}};
 	v = textevict::choose(all, 1200, budget, target, frame);
 	CHECK(v.size() == 2 && v[0] == 0 && v[1] == 1);
+
+	// The age sweep (Increment 18 Part 4): a string unused for more than 1800 frames (30 s) goes at any cache size; the sweep runs every 60 frames, and every frame once
+	// the cache holds the soft limit's worth. This is what keeps an idle screen that shows new strings (the debug build's on-screen log) bounded.
+	CHECK(!textevict::agedOut(5000 - 1800, 5000) && textevict::agedOut(5000 - 1801, 5000));
+	CHECK(!textevict::agedOut(5000, 5000) && !textevict::agedOut(4999, 5000));
+	// A detail page's strings are kept for a Home visit 5 s (300 frames) later: nothing is rebuilt (the first, 3 s, rule dropped them).
+	CHECK(!textevict::agedOut(1000, 1300) && !textevict::agedOut(1000, 1000 + 1800));
+	CHECK(textevict::sweepDue(60, 5, 400) && textevict::sweepDue(120, 399, 400) && !textevict::sweepDue(61, 5, 400) && !textevict::sweepDue(61, 399, 400));
+	CHECK(textevict::sweepDue(61, 400, 400) && textevict::sweepDue(61, 1000, 400));
+	// A simulated idle screen: one new string per 40 frames for 10 minutes. The cache with the sweep never holds more than the strings of the last 1800 frames
+	// (plus the sweep interval); the old rule (sweep only at 400 entries) kept all 900 strings made in these 10 minutes until the cache reached 400.
+	std::vector<uint32_t> made;   // lastUsed of each cached string
+	size_t peak = 0;
+	for (uint32_t fr = 1; fr <= 36000; fr++) {
+		if (fr % 40 == 0) made.push_back(fr - 1);
+		if (!made.empty() && textevict::sweepDue(fr, made.size(), 400)) {
+			size_t keep = 0;
+			for (uint32_t u : made) if (!textevict::agedOut(u, fr)) made[keep++] = u;
+			made.resize(keep);
+		}
+		peak = std::max(peak, made.size());
+	}
+	CHECK(peak <= (1800 + 60) / 40 + 1 && peak >= 40);   // bounded near 30 s of new strings (about 45), nowhere near the 900 made
 }
 
 // ------------------------------------------------------------------------------------------------ cache: stalls, cancel, caps

@@ -9,7 +9,7 @@
 //      (mock, offline, refresh) are on unless the value is "0", "false", "no" or "off"; fail, topbar, mockdelay
 //      and ratelimit take the values described next to their fields.
 //   2. <dataDir>/devstart (Wii, written by `./dev`; env vars don't reach Dolphin): one key=value
-//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, mockdrop, mockbump, ratelimit, cachettl, api, icons, autorefresh, autorefreshany, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, console, devjobs, devjobms, devjobfail, devjobask, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort, quitafter, closeafter, resetafter, poweroffafter, triggerat, commitdelayms, commitwaitms, stepms, audiobuf, exitwatch, exittest, exitprobehold. A line without '=' is a bare screen name
+//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, mockdrop, mockbump, ratelimit, cachettl, api, icons, autorefresh, autorefreshany, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, console, devjobs, devjobms, devjobfail, devjobask, devjobcommit, devjobslug, devjobfailkind, devtoast, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort, quitafter, closeafter, resetafter, poweroffafter, triggerat, commitdelayms, commitwaitms, stepms, audiobuf, logmem, exitwatch, exittest, exitprobehold. A line without '=' is a bare screen name
 //      (the old one-line format).
 struct DevOptions {
 	std::string screen; // "" = normal start; "detail:<slug>" opens that app's Detail screen (plain "detail" opens the featured app)
@@ -220,6 +220,10 @@ struct DevOptions {
 	// logpath=<file> (env OPENSHOP_LOG_PATH; DEBUGTOOLS builds only, Increment 18 Part 3): write the debug log to this file instead of <app folder>/debuglog.txt (the
 	// folder must exist), so the logs of several test copies of the app end up in one folder. Ignored in exit-test mode. "" = the default.
 	std::string logPath;
+	// logmem=1 (env OPENSHOP_LOG_MEM; DEBUGTOOLS builds only, Increment 18 Part 4): the debug log is kept in memory and written to the file only when a job window
+	// closes, at the exit steps and at exit, so the log itself does no card access during a measured run (perf=1 shows the "log pump" phase separately either way).
+	// If the app crashes first, the lines still held are lost. 0 = write every frame (the default).
+	bool logMem = false;
 	// exitwatch=1|2 (env OPENSHOP_EXIT_WATCH; DEBUGTOOLS Wii builds only, Increment 18): exit watchdog. The handover brackets libogc's reset functions with
 	// counters and starts a high-priority thread that records "t_ms stage passes" in sd:/apps/OpenShop/exitwatch.txt for 10 s. 1 = after the baseline record
 	// it writes only when the stage is still 0 after 1 s or the reset is still running 1 s after the baseline (then at every tick, 500 ms), so a normal

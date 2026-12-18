@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-// install::Preflight (M3 Increment 8): "may this install start?", asked at queue time on the main thread and again, authoritatively,
-// when the job starts. A pure decision (decide(), host-tested) plus the platform queries that feed it (preflight()).
+// install::Preflight (M3 Increment 8): "may this install start?", asked at queue time on the main thread (without the disk query, rule 4, which took ~900 ms on a real
+// card) and again, authoritatively and complete, when the job starts on the worker. A pure decision (decide(), host-tested) plus the platform queries that feed it (preflight()).
 //
 // THE RULES, in this order (the first that fails wins):
 //   1. the entry passes installRefusal() (re-derived from the copied JobSpec, so a Retry or a dev hook is checked like the UI's job);
@@ -35,6 +35,7 @@ struct PreflightInput {
 	Device device = Device::None;          // for the wording only
 	uint64_t archiveSize = 0, uncompressedSize = 0;
 	std::optional<uint64_t> freeBytes;     // nullopt: could not be read
+	bool skipSpace = false;                // rule 4 skipped: the queue-time check (the disk is only asked when the job starts)
 	net::NetState net = net::NetState::Unknown;
 };
 
@@ -56,6 +57,7 @@ struct PreflightEnv {
 	std::function<bool(const std::string&)> urlAllowed;              // default: oscapi::isAllowedDownloadUrl
 	std::function<std::optional<uint64_t>(const std::string&)> freeSpace; // default: FileUtil's freeSpace(root)
 	net::NetState net = net::NetState::Unknown;                      // the caller reads net::netState(now)
+	bool skipSpace = false;                                          // do not ask the disk and do not apply rule 4 (queueTimeCheck)
 };
 
 // The catalog's own gate for what the spec carries (slug, url, md5, sizes, package type, dirs hint).

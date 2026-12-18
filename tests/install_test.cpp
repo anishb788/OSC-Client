@@ -4267,6 +4267,10 @@ static void testDownloadsReview() {
 		pi.freeBytes = 1 << 20;
 		const PreflightResult pr = decide(pi);
 		CHECK(pr.fail == PreflightFail::NoSpace && pr.summary == "not enough space");
+		pi.skipSpace = true; // the queue-time check: no disk figure, no space rule
+		pi.freeBytes.reset();
+		CHECK(decide(pi).ok());
+		pi.skipSpace = false;
 		pi.freeBytes = 1ull << 40;
 		pi.net = net::NetState::Down;
 		CHECK(decide(pi).summary == "no internet connection");

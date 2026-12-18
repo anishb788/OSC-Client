@@ -119,13 +119,19 @@ private:
 	void drawRow(App& app, Ui& ui, Rect r, float hov, const AppEntry& a) {
 		drawCard(ui, r, hov, 12);
 		Rect g = r.inset(-2.5f * hov);
-		float ih = std::min(48.0f, g.h - 12);
+		// The icon's size comes from the row at rest too: the placeholder draws the app's name inside the icon box at a size and width taken from it, so a
+		// box that grows with the hover made a new text texture for that name on every frame of the hover animation (Increment 18 Part 4).
+		const float ih = std::min(48.0f, r.h - 12);
 		Rect icon{g.x + 10, g.cy() - ih / 2, ih * 128 / 48, ih};
 		drawAppIcon(ui, a, icon);
 
 		float tx = icon.right() + 16;
 		float rightW = 120;
-		float textW = g.right() - tx - rightW - 12;
+		// The width the text is cut to comes from the row at rest (r), NOT from the hover-grown g: while the pointer is on a row g grows by a few pixels over about ten
+		// frames, and a name that is too long for the row would be ellipsized at a new width every frame, so each frame made new text textures (30 KB each, about
+		// 2 ms each on the console) for the name and the description line. Perf=1 (PC, pointer swept over a list) listed those new strings.
+		const float restTx = r.x + 10 + ih * 128 / 48 + 16;
+		float textW = r.right() - restTx - rightW - 12;
 		// "Installed" / "Update available" chip after the name (Increment 11), when the index knows the app; the name gives way to it, and the chip
 		// always ends within the text column (tx + textW): a name too long to leave 60 px beside it keeps the whole column and the chip is left out.
 		// "Update available" only for `updatable` (installable, ownership known): the same rule as the Home count; any other matched app reads

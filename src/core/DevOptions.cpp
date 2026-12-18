@@ -141,6 +141,7 @@ void DevOptions::parseFile(const std::string& text, DevOptions& o) {
 		else if (key == "musicram") o.musicRam = truthy(val);
 		else if (key == "bgmpath") o.bgmPath = val;
 		else if (key == "logpath") o.logPath = val;
+		else if (key == "logmem") o.logMem = truthy(val);
 		else if (key == "exitwatch") o.exitWatch = parseExitWatch(val);
 		else if (key == "exittest") o.exitTest = truthy(val);
 		else if (key == "exitprobehold") o.exitProbeHold = std::clamp(parseNonNegative(val), 0, 60000);
@@ -208,6 +209,7 @@ DevOptions DevOptions::load(const std::string& dataDir) {
 	if (const char* v = std::getenv("OPENSHOP_MUSIC_RAM"); v && *v) o.musicRam = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_BGM_PATH"); v && *v) o.bgmPath = trim(v);
 	if (const char* v = std::getenv("OPENSHOP_LOG_PATH"); v && *v) o.logPath = trim(v);
+	if (const char* v = std::getenv("OPENSHOP_LOG_MEM"); v && *v) o.logMem = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_EXIT_WATCH"); v && *v) o.exitWatch = parseExitWatch(v);
 	if (const char* v = std::getenv("OPENSHOP_EXIT_TEST"); v && *v) o.exitTest = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_EXIT_PROBE_HOLD"); v && *v) o.exitProbeHold = std::clamp(parseNonNegative(v), 0, 60000);
@@ -304,6 +306,7 @@ std::string DevOptions::active() const {
 	if (!musicRam) add("musicram=0");
 	if (!bgmPath.empty()) add("bgmpath=" + bgmPath);
 	if (!logPath.empty()) add("logpath=" + logPath);
+	if (logMem) add("logmem=1");
 	if (exitWatch > 0) add("exitwatch=" + std::to_string(exitWatch));
 	if (exitTest) add("exittest=1");
 	if (exitProbeHold > 0) add("exitprobehold=" + std::to_string(exitProbeHold));

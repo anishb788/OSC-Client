@@ -31,11 +31,13 @@ PreflightResult decide(const PreflightInput& in) {
 	if (in.refusal != InstallRefusal::None) return fail(PreflightFail::Refused, refusalText(in.refusal, in.archiveSize), InstallError::CantInstall);
 	if (!in.urlAllowed) return fail(PreflightFail::UrlNotAllowed, installErrorText(InstallError::NotOurServer), InstallError::NotOurServer);
 	if (!in.hasAppsDevice) return fail(PreflightFail::NoAppsDevice, installErrorText(InstallError::NoAppsDevice), InstallError::NoAppsDevice);
-	if (!in.freeBytes) return fail(PreflightFail::DiskUnreadable, installErrorText(InstallError::DiskUnreadable, in.device), InstallError::DiskUnreadable);
-	r.needed = spaceNeeded(in.archiveSize, in.uncompressedSize);
-	r.have = *in.freeBytes;
-	if (r.have < r.needed)
-		return fail(PreflightFail::NoSpace, installErrorText(InstallError::NoSpace, in.device, r.needed, r.have), InstallError::NoSpace);
+	if (!in.skipSpace) {
+		if (!in.freeBytes) return fail(PreflightFail::DiskUnreadable, installErrorText(InstallError::DiskUnreadable, in.device), InstallError::DiskUnreadable);
+		r.needed = spaceNeeded(in.archiveSize, in.uncompressedSize);
+		r.have = *in.freeBytes;
+		if (r.have < r.needed)
+			return fail(PreflightFail::NoSpace, installErrorText(InstallError::NoSpace, in.device, r.needed, r.have), InstallError::NoSpace);
+	}
 	if (in.net == net::NetState::Down) return fail(PreflightFail::NetworkDown, installErrorText(InstallError::NetworkDown), InstallError::NetworkDown);
 	return r;
 }
@@ -61,8 +63,9 @@ PreflightResult preflight(const JobSpec& spec, Device device, const PreflightEnv
 	in.archiveSize = spec.archiveSize;
 	in.uncompressedSize = spec.uncompressedSize;
 	in.net = env.net;
+	in.skipSpace = env.skipSpace;
 	// Only a decision that reaches the space rule needs the disk: skip the query when something earlier fails anyway.
-	if (in.refusal == InstallRefusal::None && in.urlAllowed && in.hasAppsDevice)
+	if (!env.skipSpace && in.refusal == InstallRefusal::None && in.urlAllowed && in.hasAppsDevice)
 		in.freeBytes = env.freeSpace ? env.freeSpace(spec.targetRoot) : freeSpace(spec.targetRoot);
 	return decide(in);
 }

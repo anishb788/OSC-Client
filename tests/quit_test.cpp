@@ -333,6 +333,9 @@ static void testAudioInfo() {
 		CHECK(o.active().find("bgmpath=sd:/apps/OpenShop") != std::string::npos && o.active().find("logpath=sd:/osaudio-results/2-install.txt") != std::string::npos);
 		CHECK(parse("").bgmPath.empty() && parse("").logPath.empty());
 	}
+	// logmem= (Increment 18 Part 4): the debug log kept in memory during a measured run; off by default, and listed when on.
+	CHECK(!parse("").logMem && parse("logmem=1\n").logMem && !parse("logmem=0\n").logMem);
+	CHECK(parse("logmem=1\n").active().find("logmem=1") != std::string::npos && parse("").active().find("logmem") == std::string::npos);
 }
 
 int main() {

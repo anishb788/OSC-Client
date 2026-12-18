@@ -1567,12 +1567,17 @@ static void testSpecAndState() {
 	CHECK(a.installable() && refusalOf(s) == InstallRefusal::None);
 	const JobSpec bad = makeInstallSpec(a, "sd:", "sd", /*flipMd5=*/true);
 	CHECK(bad.md5 != a.archiveMd5 && bad.md5.size() == 32 && bad.md5.substr(1) == a.archiveMd5.substr(1));
-	// The queue-time check on the real entry: passes with enough space (injected), fails without.
+	// The queue-time check on the real entry never asks the card (statvfs took ~900 ms on a real Wii): the injected free-space query is not
+	// called, even when it would say "full"; the job's own check at its start refuses (testPreflightAtStart / testEnospc).
 	PreflightEnv env;
-	env.freeSpace = [](const std::string&) -> std::optional<uint64_t> { return spaceNeeded(78687769, 1798841); };
+	int asked = 0;
+	env.freeSpace = [&asked](const std::string&) -> std::optional<uint64_t> { asked++; return spaceNeeded(78687769, 1798841) - 1; };
 	CHECK(queueTimeCheck(s, Device::Sd, now(), env).ok());
-	env.freeSpace = [](const std::string&) -> std::optional<uint64_t> { return spaceNeeded(78687769, 1798841) - 1; };
-	CHECK(!queueTimeCheck(s, Device::Sd, now(), env).ok());
+	CHECK(asked == 0);
+	{ // the same query is used by the start check (preflight without skipSpace): there the card is asked and the refusal is NoSpace
+		const PreflightResult st = preflight(s, Device::Sd, env);
+		CHECK(asked == 1 && st.fail == PreflightFail::NoSpace);
+	}
 	// A foreign URL on the real allowlist is refused.
 	s.url = "http://example.org/api/contents/mame4wii/mame4wii.zip";
 	CHECK(!queueTimeCheck(s, Device::Sd, now(), env).ok());

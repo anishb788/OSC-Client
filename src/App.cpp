@@ -19,6 +19,7 @@
 #include "catalog/RefreshPolicy.h"
 #include "core/Log.h"
 #include "core/NameRules.h"
+#include "core/PerfPhase.h"
 #include "core/Version.h"
 #include "gfx/Theme.h"
 #include "install/ConfirmFlow.h"
@@ -156,8 +157,12 @@ bool App::init(int argc, char** argv) {
 		else logPathGaveUp = wanted;
 	}
 	debuglog::openFile(logPath);
+	perfphase::markMainThread();
+	perfphase::enable(opts.perf); // the per-phase frame timing of perf=1 is a debug-build tool; a release build never turns it on
+	if (opts.logMem) debuglog::setHold(true);
 	if (!logPathGaveUp.empty()) LOG("[debug] logpath=%s and its -2 to -99 names all exist; not overwriting any of them, logging to %s", logPathGaveUp.c_str(), logPath.c_str());
 	LOG("[debug] DEBUG BUILD (DEBUGTOOLS=1): every log line goes to the screen and to %s", logPath.c_str());
+	if (opts.logMem) LOG("[debug] logmem=1: the log file is written only when a job window closes and at exit (lines are kept in memory until then)");
 #endif
 	if (!gfx.init(platform::widescreen(), 2)) return false;
 	// Corner masks for every radius the UI reaches, hover growth, focus glow and shadow spread included (the largest
@@ -172,6 +177,7 @@ bool App::init(int argc, char** argv) {
 	if (opts.quitAfterMs >= 0 || opts.closeAfterMs >= 0 || opts.resetAfterMs >= 0 || opts.powerOffAfterMs >= 0)
 		LOG("Dev options: quitafter=, closeafter=, resetafter= and poweroffafter= only work in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 	if (!opts.logPath.empty()) LOG("Dev options: logpath= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
+	if (opts.logMem) LOG("Dev options: logmem= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 #endif
 	platform::initConsole(opts.console); // after the dev options: the console= override; logs what was detected
 	// The app stays usable without it, but submit() then returns 0 and nothing network-related can run.
@@ -1532,7 +1538,11 @@ void App::run() {
 		long frames = 0, over50 = 0, over100 = 0, slowLogged = 0;
 		double worstMs = 0, sumMs = 0;
 		size_t heapStart = 0, heapPeak = 0, textMax = 0, textKbMax = 0, iconMax = 0;
+		perfphase::Sums sums;       // per-phase totals over the window (DEBUGTOOLS builds)
+		perfphase::Tally slowBy;    // frames over 50 ms by the phase / file call / lock that took most of them
 	} jw;
+	perfphase::Sums blockSums;   // the same over the last 120 frames
+	long outsideSlowLogged = 0;  // slow frames outside a job window that were logged
 	Uint64 frameTop = last;
 
 	while (!quitRequested) {
@@ -1543,17 +1553,31 @@ void App::run() {
 		perfFrame += dt * 1000.0;
 		perfMax = std::max(perfMax, (double)dt * 1000.0);
 
-		platform::poll(in, dt, gfx.width());
+		perfphase::beginFrame(); // perf=1 in a DEBUGTOOLS build: the per-phase timing below (otherwise every call is one atomic load)
+		{
+			perfphase::Scope ps(perfphase::Poll);
+			platform::poll(in, dt, gfx.width());
+		}
 		// The window's close button (PC) and the exit key chain: with a job in line this asks first; with none it leaves at once, as before.
 		if (in.quit) exitRequested(quitflow::Source::WindowClose);
-		systemTick(); // Reset / Power flags (Wii callbacks) and the dev exit triggers
-		worker_.drainResults();
-		jobs_.update(); // applies what the install worker reported, starts the next job, rebuilds the snapshot (does nothing once leaving)
+		{
+			perfphase::Scope ps(perfphase::SysTick);
+			systemTick(); // Reset / Power flags (Wii callbacks) and the dev exit triggers
+		}
+		{
+			perfphase::Scope ps(perfphase::Results);
+			worker_.drainResults();
+		}
+		{
+			perfphase::Scope ps(perfphase::JobsUpdate);
+			jobs_.update(); // applies what the install worker reported, starts the next job, rebuilds the snapshot (does nothing once leaving)
+		}
 		if (quit_.pending()) {
 			// Leaving (Increment 16): no new work, no questions, no refresh; the frame keeps drawing while the install worker finishes what it
 			// must (a commit) and stops the rest. quitTick() opens the "Finishing up..." dialog when the wait takes a moment.
 			if (quitTick()) break;
 		} else {
+			perfphase::Scope ps(perfphase::Indexing);
 			pollFreshApps(); // the stale-catalog refresh's facts, before the index re-matches
 			indexTick();    // the installed-apps index: re-match, (re)start the scan, take its result, learn from finished jobs
 			pollJobToasts();
@@ -1562,8 +1586,12 @@ void App::run() {
 			if (opts.autoRefreshMs >= 0) autoRefreshTick();
 		}
 #ifdef OPENSHOP_DEBUGTOOLS
-		debuglog::pump();
+		{
+			perfphase::Scope ps(perfphase::LogPump);
+			debuglog::pump();
+		}
 #endif
+		perfphase::Scope uiScope(perfphase::UiBegin);
 		if (netTest_ && netTest_->tick(dt)) quitRequested = true;
 
 		// Transitions: fade to white, swap screens, fade back in.
@@ -1596,14 +1624,19 @@ void App::run() {
 		ui.inputEnabled = fadeDir == 0 && !quit_.pending(); // H2: while leaving, nothing under the "Finishing up..." dialog (or the frames before it) reacts
 		ui.setModalDepth(dialog ? 1 : 0);
 		ui.beginFrame(in, dt);
-		icons_->beginFrame(ui.time, loads.generation());
-		if (!iconsPruned_ && loads.generation() > 0 && !opts.mock) startIconPrune();
+		uiScope.end();
+		{
+			perfphase::Scope ps(perfphase::IconsBegin);
+			icons_->beginFrame(ui.time, loads.generation());
+			if (!iconsPruned_ && loads.generation() > 0 && !opts.mock) startIconPrune();
+		}
 
 		if (ui.inputEnabled && (in.pressed & BTN_ONE) && audio::hasMusic()) audio::toggleMusic();
 		if (ui.inputEnabled && !dialog && (in.pressed & BTN_HOME) && !stack.back()->handleHome(*this)) quitPrompt();
 		audio::setMusicSuspended(dialog && dialog->pausesMusic);
 
 		Uint64 drawStart = SDL_GetPerformanceCounter();
+		perfphase::Scope drawScope(perfphase::Draw);
 		gfx.beginFrame();
 		gfx.background();
 		stack.back()->draw(*this, ui); // input is handled while the screen draws, so a dialog it opens exists from here on
@@ -1628,11 +1661,17 @@ void App::run() {
 #endif
 		if (fade > 0) gfx.fillRect({0, 0, (float)gfx.width(), (float)gfx.height()}, theme::white.withAlpha(fade));
 		if (in.pointerValid) gfx.cursor(in.px, in.py);
+		drawScope.end();
 		Uint64 beforePresent = SDL_GetPerformanceCounter();
-		gfx.endFrame();
-
-		text.endFrame();
-		icons_->endFrame();
+		{
+			perfphase::Scope ps(perfphase::Present);
+			gfx.endFrame();
+		}
+		{
+			perfphase::Scope ps(perfphase::EndFrame);
+			text.endFrame();
+			icons_->endFrame();
+		}
 		if (opts.perf) {
 			Uint64 end = SDL_GetPerformanceCounter();
 			perfCpu += (double)(beforePresent - drawStart) * 1000.0 / freq;
@@ -1649,7 +1688,23 @@ void App::run() {
 				audio::logDiag("before job window");
 #endif
 			}
+			const perfphase::Frame& pf = perfphase::frame();
+			const bool phases = perfphase::enabled();
+			// What the install worker is doing now (state, its own stage label, commit): a long time in a trivial phase with no file or lock time next to it, while a
+			// job unpacks or commits, points at the worker's CPU work competing with the main thread (SDL thread priorities do nothing on the Wii).
+			auto jobStage = [&]() -> std::string {
+				for (const install::JobView& v : jobs_.snapshot().line)
+					if (v.state != install::JobState::Queued)
+						return std::string(install::stateName(v.state)) + (v.stage && v.stage[0] ? std::string(" / ") + v.stage : std::string()) + (v.inCommit ? " (commit)" : "") + (v.internal ? " (internal job)" : "");
+				return {};
+			};
+			const bool slowFrame = rawMs > 60 || pf.phaseMs[perfphase::PerfBlock] > 60; // the second: the previous frame's perf lines took that long
+			if (phases) blockSums.add(pf, rawMs);
 			if (jw.open) {
+				if (phases) {
+					jw.sums.add(pf, rawMs);
+					if (rawMs > 50) jw.slowBy.add(perfphase::dominant(pf));
+				}
 				jw.frames++;
 				jw.sumMs += rawMs;
 				jw.worstMs = std::max(jw.worstMs, rawMs);
@@ -1659,11 +1714,16 @@ void App::run() {
 				jw.textKbMax = std::max(jw.textKbMax, text.cacheBytes() / 1024);
 				jw.iconMax = std::max(jw.iconMax, icons_->stats().textures);
 				if (jw.frames % 8 == 0) jw.heapPeak = std::max(jw.heapPeak, platform::heapInUseBytes());
-				if (rawMs > 60 && jw.slowLogged < 20) {
+				if (slowFrame && jw.slowLogged < 20) {
 					jw.slowLogged++;
-					LOG("perf: slow frame %.1f ms in a job window: before draw %.1f ms, draw %.1f ms, present %.1f ms", rawMs,
-					    (double)(drawStart - frameTop) * 1000.0 / freq, (double)(beforePresent - drawStart) * 1000.0 / freq,
-					    (double)(end - beforePresent) * 1000.0 / freq);
+					if (phases)
+						LOG("%s", perfphase::clip(perfphase::slowFrameLine("in a job window", rawMs, (double)(drawStart - frameTop) * 1000.0 / freq,
+						                                                   (double)(beforePresent - drawStart) * 1000.0 / freq,
+						                                                   (double)(end - beforePresent) * 1000.0 / freq, pf, jobStage())).c_str());
+					else
+						LOG("perf: slow frame %.1f ms in a job window: before draw %.1f ms, draw %.1f ms, present %.1f ms", rawMs,
+						    (double)(drawStart - frameTop) * 1000.0 / freq, (double)(beforePresent - drawStart) * 1000.0 / freq,
+						    (double)(end - beforePresent) * 1000.0 / freq);
 				}
 				if (!jobOn) {
 					const size_t heapEnd = platform::heapInUseBytes();
@@ -1671,11 +1731,24 @@ void App::run() {
 					LOG("perf: job window closed after %u ms, %ld frames: frame avg %.1f ms, worst %.1f ms, over 50 ms %ld, over 100 ms %ld; heap in use start %zu KB, peak %zu KB (rise %ld KB), end %zu KB; text textures max %zu (%zu KB), icon textures max %zu",
 					    SDL_GetTicks() - jw.startMs, jw.frames, jw.sumMs / (double)jw.frames, jw.worstMs, jw.over50, jw.over100, jw.heapStart / 1024,
 					    jw.heapPeak / 1024, (long)(jw.heapPeak / 1024) - (long)(jw.heapStart / 1024), heapEnd / 1024, jw.textMax, jw.textKbMax, jw.iconMax);
+					if (phases) {
+						// Three lines, each under the debug log's 511 characters (one line with everything was cut off): the phases, the counters, the slow frames by cause.
+						LOG("%s", perfphase::clip(perfphase::windowPhasesLine(jw.sums)).c_str());
+						LOG("%s", perfphase::clip(perfphase::windowCountersLine(jw.sums)).c_str());
+						LOG("%s", perfphase::clip(perfphase::windowSlowLine(jw.slowBy)).c_str());
+					}
 					jw.open = false;
 #ifdef OPENSHOP_DEBUGTOOLS
 					audio::logDiag("job window");
+					debuglog::writeHeld(); // logmem=1: the held lines go to the card now, after the measured stretch (no-op otherwise)
 #endif
 				}
+			}
+			if (!jw.open && slowFrame && phases && outsideSlowLogged < 60) { // outside a window too: the catalog load, a screen change, the idle screen
+				outsideSlowLogged++;
+				LOG("%s", perfphase::clip(perfphase::slowFrameLine("(no job running)", rawMs, (double)(drawStart - frameTop) * 1000.0 / freq,
+				                                                   (double)(beforePresent - drawStart) * 1000.0 / freq,
+				                                                   (double)(end - beforePresent) * 1000.0 / freq, pf, jobStage())).c_str());
 			}
 			if (++perfFrames == 120) {
 				const IconCache::Stats is = icons_->stats();
@@ -1683,12 +1756,22 @@ void App::run() {
 				    perfFrame / 120, perfMax, perfCpu / 120, perfPresent / 120, gfx.masksCreated(), perfFrames, is.textures,
 				    is.textureBytes / 1024, text.cacheCount(), text.cacheBytes() / 1024);
 				LOG("perf: %s", platform::heapSummary().c_str());
+				if (phases) {
+					// Per-phase milliseconds per frame (average / worst frame) over these 120 frames, and which strings were turned into text textures (the cause when the count keeps rising on an idle screen).
+					LOG("%s", perfphase::clip(perfphase::blockPhasesLine(blockSums)).c_str());
+					LOG("%s", perfphase::clip(perfphase::blockCountersLine(blockSums)).c_str());
+					const std::string made = perfphase::takeTextSamples();
+					if (!made.empty()) LOG("perf: %s", made.c_str());
+					blockSums = perfphase::Sums{};
+				}
 				perfCpu = perfPresent = perfFrame = perfMax = 0;
 				perfFrames = 0;
 #ifdef OPENSHOP_DEBUGTOOLS
 				if (++audioDiagTick % 5 == 0) audio::logDiag("periodic"); // about every 10 s at 60 fps; the counters are plain atomics, the line is one log write
 #endif
 			}
+			// The log lines and heap probes above run after this frame's time was taken: hand their duration to the next frame as its "perf lines" phase.
+			perfphase::notePerfBlock((double)(SDL_GetPerformanceCounter() - end) * 1000.0 / freq);
 		}
 	}
 }

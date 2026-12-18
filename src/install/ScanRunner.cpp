@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "install/ScanRunner.h"
 
+#include "core/PerfPhase.h"
+
 #include <SDL_mutex.h>
 #include <SDL_timer.h>
 
@@ -19,7 +21,9 @@ void ScanMailbox::put(ScanResult&& r) {
 }
 
 bool ScanMailbox::take(ScanResult& out) {
+	perfphase::LockWait wait("scan mailbox");
 	SDL_LockMutex(m_);
+	wait.acquired();
 	const bool had = full_;
 	if (had) {
 		out = std::move(r_);

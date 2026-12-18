@@ -64,7 +64,9 @@ bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& s
 	int tw = ui.t.width(Font::Bold, fontSize, label);
 	float iconSize = icon ? fontSize * 1.15f : 0;
 	float gap = icon && !label.empty() ? (spec.leftAlign ? 10 : 8) : 0;
-	float total = std::min(iconSize + gap + tw, g.w - 24 - badgeW);
+	// Cut to the button at rest (r.w), not to the hover-grown g: the label would otherwise be ellipsized at a new width on each frame of the hover animation,
+	// every one a new text texture (Increment 18 Part 4).
+	float total = std::min(iconSize + gap + tw, r.w - 24 - badgeW);
 	float x = spec.leftAlign ? g.x + spec.padLeft : g.cx() - total / 2;
 	if (icon) {
 		ui.g.icon(*icon, {x, g.cy() - iconSize / 2 + dy, iconSize, iconSize}, spec.iconColor.value_or(fg));
@@ -99,6 +101,7 @@ bool progressCapsule(Ui& ui, Id id, Rect r, std::string_view label, float fracti
 		ui.g.glossyRoundRect({in.x + (in.w - segW) * t, in.y, segW, in.h}, in.h / 2, theme::glossProgress, 0.0f);
 	}
 	float right = g.right() - 14;
+	float labelW = r.w - 18 - 14; // the label's width from the capsule at rest, not the hover-grown g (see pillButton)
 	if (!chip.empty()) {
 		const int cs = std::max(12, fontSize - 3);
 		const float cw = std::max(46.0f, (float)ui.t.width(Font::Bold, cs, chip) + 16);
@@ -106,8 +109,9 @@ bool progressCapsule(Ui& ui, Id id, Rect r, std::string_view label, float fracti
 		ui.g.roundRectBorder(c, 14, 1.5f, Color{185, 199, 210}, theme::white);
 		ui.t.drawIn(Font::Bold, cs, chip, c, theme::accentDark, Align::Center);
 		right -= cw + 8;
+		labelW -= cw + 8;
 	}
-	ui.t.drawIn(Font::Bold, fontSize, label, {g.x + 18, g.y, std::max(0.0f, right - g.x - 18), g.h}, theme::glossProgress.text);
+	ui.t.drawIn(Font::Bold, fontSize, label, {g.x + 18, g.y, std::max(0.0f, labelW), g.h}, theme::glossProgress.text);
 	return clicked;
 }
 

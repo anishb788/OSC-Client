@@ -8,6 +8,7 @@
 #include <SDL_timer.h>
 
 #include "core/Log.h"
+#include "core/PerfPhase.h"
 #include "install/Journal.h"
 #include "install/Messages.h"
 #include "install/Recovery.h"
@@ -16,7 +17,12 @@ namespace install {
 
 namespace {
 struct Lock {
-	explicit Lock(SDL_mutex* m) : m_(m) { SDL_LockMutex(m_); }
+	// `label`: the main thread's wait for this lock is timed under that name in perf=1 (PerfPhase.h; a worker thread is never measured).
+	explicit Lock(SDL_mutex* m, const char* label = nullptr) : m_(m) {
+		perfphase::LockWait wait(label ? label : "");
+		SDL_LockMutex(m_);
+		if (label) wait.acquired();
+	}
 	~Lock() { SDL_UnlockMutex(m_); }
 	Lock(const Lock&) = delete;
 	Lock& operator=(const Lock&) = delete;
@@ -337,7 +343,7 @@ void Jobs::startHead() {
 void Jobs::applyResults() {
 	std::vector<Shared::Result> got;
 	{
-		Lock l(shared_->mutex);
+		Lock l(shared_->mutex, "jobs results");
 		got.swap(shared_->results);
 	}
 	for (const Shared::Result& r : got) {

@@ -853,11 +853,12 @@ JobSpec makeInstallSpec(const AppEntry& app, const std::string& root, const std:
 PreflightResult queueTimeCheck(const JobSpec& spec, Device device, uint32_t nowMs, const PreflightEnv& env) {
 	PreflightEnv e = env;
 	e.net = net::netState(nowMs); // Unknown passes; only a known-down network refuses here
-	// Main thread, once per click: it asks the card for its free space (statvfs). Increment 17 keeps that call at queue time (the job's own
-	// check at its start stays the authoritative one). Measured: 0 ms in Dolphin (2026-12-07). On hardware it is UNMEASURED: the reasoning is
-	// that FatFs's f_getfree reads the FSInfo free-cluster count when that is valid and scans the FAT only when it is not, but that has not
-	// been timed on a real SD card or USB drive. The time is logged ("queue-time check took N ms") so a slow card shows up in the hardware
-	// log; the plan's fallback is the cached start-up value.
+	// Main thread, once per click. It does NOT ask the card for its free space: statvfs on the SD card took 850-922 ms on a real Wii (hardware
+	// test 2026-12-18, a ~1 s freeze per click, release builds too). The space rule (4) is checked by the job itself when it starts
+	// (runInstall's preflight, on the install worker, authoritative as before): a card that is too full shows as a Failed job in Downloads with the
+	// same "not enough space" wording, before anything is downloaded or created. Everything else (refusal, URL, apps device, network) is
+	// pure and stays here.
+	e.skipSpace = true;
 	const auto t0 = std::chrono::steady_clock::now();
 	PreflightResult r = preflight(spec, device, e);
 	const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();

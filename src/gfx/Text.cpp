@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "core/Log.h"
+#include "core/PerfPhase.h"
 
 extern "C" {
 extern const unsigned char asset_font_medium[], asset_font_medium_end[];
@@ -15,7 +16,6 @@ extern const unsigned char asset_font_bold[], asset_font_bold_end[];
 namespace {
 constexpr int kMaxTextureW = 1024; // Wii GX limit
 constexpr size_t kCacheSoftLimit = 400;
-constexpr Uint32 kEvictAfterFrames = 180;
 
 bool isContinuation(unsigned char c) { return (c & 0xC0) == 0x80; }
 
@@ -70,6 +70,7 @@ const Text::Entry* Text::get(Font f, int size, std::string_view s) {
 
 	TTF_Font* fnt = font(f, size);
 	if (!fnt) return nullptr;
+	const double perfT0 = perfphase::active() ? perfphase::nowMs() : -1; // perf=1: what a text texture costs, and which strings keep being made
 	std::string str(s);
 	SDL_Surface* surf = TTF_RenderUTF8_Blended(fnt, str.c_str(), SDL_Color{255, 255, 255, 255});
 	if (!surf) return nullptr;
@@ -88,6 +89,11 @@ const Text::Entry* Text::get(Font f, int size, std::string_view s) {
 
 	cacheBytes_ += size_t(src.w) * size_t(src.h) * 4;
 	auto [ins, ok] = cache.emplace(Key{fs, std::string(s)}, Entry{tex, src.w, src.h, frame});
+	if (perfT0 >= 0) {
+		char style[16];
+		std::snprintf(style, sizeof style, "%c%d", f == Font::Bold ? 'B' : 'M', size);
+		perfphase::noteText(perfphase::nowMs() - perfT0, s, style);
+	}
 	return &ins->second;
 }
 
@@ -99,9 +105,9 @@ void Text::endFrame() {
 		SDL_DestroyTexture(it->second.tex);
 		return cache.erase(it);
 	};
-	if (cache.size() >= kCacheSoftLimit) {
+	if (!cache.empty() && textevict::sweepDue(frame, cache.size(), kCacheSoftLimit)) {
 		for (auto it = cache.begin(); it != cache.end();) {
-			if (frame - it->second.lastUsed > kEvictAfterFrames) it = drop(it);
+			if (textevict::agedOut(it->second.lastUsed, frame)) it = drop(it);
 			else ++it;
 		}
 	}

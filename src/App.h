@@ -187,8 +187,9 @@ public:
 	install::Jobs& jobs() { return jobs_; }
 	// Queues an Install job for `app` on the apps device (M3 Increment 8; the UI's Download button arrives in Increment 9). Copies the
 	// entry into a JobSpec, runs the queue-time pre-flight (the job runs it again when it starts) and adds the job. False with a
-	// UI-ready `why` when it was refused (can't be installed, no SD card or USB drive, not enough space, network known down, job
-	// system not running). `devBadMd5` is the OPENSHOP_TEST_BAD_MD5 hook. Main thread only.
+	// UI-ready `why` when it was refused (can't be installed, no SD card or USB drive, network known down, job system not running).
+	// Free space is NOT checked here (statvfs took ~900 ms on a real card): the job checks it when it starts, and a NoSpace refusal
+	// shows up as a Failed job in Downloads with the same wording. `devBadMd5` is the OPENSHOP_TEST_BAD_MD5 hook. Main thread only.
 	// (Increment 10) An app with WRITES_TO_NAND or DEPRECATED is not queued yet: ONE confirm dialog opens (Cancel focused) and true is
 	// returned; the job is queued only if the user confirms (from copied values: the app is looked up again by slug). A refusal found
 	// then is shown as a notice titled "Can't download <name>". False while another dialog is open.

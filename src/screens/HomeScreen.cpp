@@ -165,20 +165,23 @@ private:
 			ui.g.icon(ic, ir, theme::iconBlue);
 		};
 		// `wide` comes from the layout (homelayout::Layout::wideTiles), not from g: the hover growth must never flip it.
+		// The width the labels are cut to comes from the tile at rest (r), not from g, which grows while the pointer is on the tile: a label that does not fit
+		// would otherwise be ellipsized at a new width every frame, each one a new text texture (Increment 18 Part 4).
 		if (wide) {
 			Rect box{g.x + 16, g.cy() - 22, 44, 44};
 			drawIcon(box);
 			float tx = box.right() + 12;
-			ui.t.drawIn(Font::Bold, 18, label, {tx, g.cy() - 22, g.right() - tx - 10, 24}, theme::text);
-			ui.t.drawIn(Font::Medium, 14, count, {tx, g.cy() + 1, g.right() - tx - 10, 20}, theme::textMuted);
+			const float textW = r.right() - (r.x + 16 + 44 + 12) - 10;
+			ui.t.drawIn(Font::Bold, 18, label, {tx, g.cy() - 22, textW, 24}, theme::text);
+			ui.t.drawIn(Font::Medium, 14, count, {tx, g.cy() + 1, textW, 20}, theme::textMuted);
 		} else {
 			// Stacked: icon, name, count, centred vertically as a group, left-aligned at 14 px.
 			const float icoH = 38, nameH = 22, countH = 18, gap = 2;
 			float top = g.cy() - (icoH + gap + nameH + countH) / 2;
 			drawIcon({g.x + 14, top, 38, icoH});
 			float tx = g.x + 14, ty = top + icoH + gap;
-			ui.t.drawIn(Font::Bold, 17, label, {tx, ty, g.w - 24, nameH}, theme::text);
-			ui.t.drawIn(Font::Medium, 13, count, {tx, ty + nameH, g.w - 24, countH}, theme::textMuted);
+			ui.t.drawIn(Font::Bold, 17, label, {tx, ty, r.w - 24, nameH}, theme::text);
+			ui.t.drawIn(Font::Medium, 13, count, {tx, ty + nameH, r.w - 24, countH}, theme::textMuted);
 		}
 	}
 };

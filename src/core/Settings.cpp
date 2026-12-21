@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "core/Settings.h"
+
+#include <cstdio>
+#include <cstdlib>
+
+#include "core/Log.h"
+
+namespace {
+constexpr size_t kMaxBytes = 64 * 1024;
+
+std::optional<bool> readBool(const Ini& d, const char* key, bool def) {
+	auto v = d.get(key);
+	if (!v) return std::nullopt;
+	auto b = parseSettingBool(*v);
+	if (!b) LOG("Settings: %s=%s is not a valid on/off value, using the default (%s)", key, v->c_str(), def ? "on" : "off");
+	return b;
+}
+
+// "sd" or "usb" in any case, as the lower-case text to store; empty if it is neither.
+std::string deviceOf(const Ini& d) {
+	auto v = d.get("appsDevice");
+	if (!v) return "";
+	std::string t = ini::lower(ini::trim(*v));
+	return t == "sd" || t == "usb" ? t : "";
+}
+std::string legacyDevice(const std::string& text) { return deviceOf(Ini::parse(text)); }
+} // namespace
+
+std::optional<bool> parseSettingBool(const std::string& v) {
+	const std::string t = ini::lower(ini::trim(v));
+	if (t == "1" || t == "true" || t == "on" || t == "yes") return true;
+	if (t == "0" || t == "false" || t == "off" || t == "no") return false;
+	return std::nullopt;
+}
+
+Settings Settings::load(const std::string& dataDir, const FileOps& ops) {
+	Settings s;
+	s.ops_ = ops;
+	s.path_ = dataDir + "/settings.ini";
+	std::string text;
+	ReadStatus st = ops.read ? ops.read(s.path_.c_str(), text, kMaxBytes) : readFileCapped(s.path_, text, kMaxBytes);
+	if (st == ReadStatus::Missing) {
+		// A cut between the two renames of a save leaves no settings.ini but the old one as settings.ini.bak. A leftover .tmp is never trusted.
+		const std::string bak = s.path_ + ".bak";
+		const ReadStatus bs = ops.read ? ops.read(bak.c_str(), text, kMaxBytes) : readFileCapped(bak, text, kMaxBytes);
+		if (bs == ReadStatus::Ok) {
+			LOG("Settings: %s is missing; loaded the backup %s (the next save restores settings.ini)", s.path_.c_str(), bak.c_str());
+			st = ReadStatus::Ok;
+			s.restore_ = true;
+		} else {
+			text.clear();
+		}
+	}
+	if (st == ReadStatus::Missing) {
+		LOG("Settings: %s not found, using the defaults (nothing written)", s.path_.c_str());
+	} else if (st != ReadStatus::Ok) {
+		LOG("Settings: %s %s, using the defaults and leaving the file alone", s.path_.c_str(), st == ReadStatus::TooLarge ? "is too big" : "could not be read");
+		s.neverWrite_ = true;
+	} else {
+		s.doc_ = Ini::parse(text);
+		if (s.doc_.ignoredLines()) LOG("Settings: ignored %zu line(s) without a key=value in %s", s.doc_.ignoredLines(), s.path_.c_str());
+		if (auto v = s.doc_.get("version")) {
+			char* end = nullptr;
+			long n = std::strtol(v->c_str(), &end, 10);
+			if (v->empty() || *end != '\0' || n < 1 || n > 1000000) LOG("Settings: version=%s is not a version number, reading it as version %d", v->c_str(), kVersion);
+			else if (n > kVersion) {
+				LOG("Settings: the file is version %ld, newer than this app (%d); reading what is known and keeping the rest", n, kVersion);
+				s.version = (int)n;
+			} else s.version = (int)n;
+		}
+		if (auto b = readBool(s.doc_, "musicOn", true)) s.musicOn = *b;
+		LOG("Settings: loaded %s (version %d, musicOn=%s)", s.path_.c_str(), s.version, s.musicOn ? "on" : "off");
+	}
+	s.saved_ = s.doc_.serialize();
+
+	// The M3 file. Its value is copied only when settings.ini has none; the file goes away only after settings.ini holds it.
+	const std::string legacy = dataDir + "/appsdevice.ini";
+	std::string ltext;
+	const ReadStatus ls = ops.read ? ops.read(legacy.c_str(), ltext, 4096) : readFileCapped(legacy, ltext, 4096);
+	if (ls == ReadStatus::Ok || ls == ReadStatus::TooLarge) {
+		const std::string dev = ls == ReadStatus::Ok ? legacyDevice(ltext) : "";
+		const bool have = !deviceOf(s.doc_).empty(); // an appsDevice that is not sd/usb counts as absent
+		if (have || dev.empty()) {
+			LOG("Settings: %s %s; removing it", legacy.c_str(), have ? "is not needed (settings.ini has appsDevice)" : "holds no usable appsDevice");
+		} else {
+			s.doc_.set("appsDevice", dev);
+			LOG("Settings: moved appsDevice=%s from %s into settings.ini", dev.c_str(), legacy.c_str());
+			s.migrated_ = true;
+		}
+		bool removable = true;
+		if (s.migrated_) removable = s.save(); // settings.ini is current before the old file goes
+		if (removable) {
+			if ((ops.remove ? ops.remove(legacy.c_str()) : std::remove(legacy.c_str())) != 0) LOG("Settings: could not remove %s", legacy.c_str());
+		} else {
+			LOG("Settings: could not write settings.ini; keeping %s for the next start", legacy.c_str());
+		}
+	}
+	return s;
+}
+
+void Settings::applyFields(Ini& d) const {
+	// musicOn: written when it differs from what the file says (or the default when the file has no such key), so the spelling a user
+	// typed stays and an untouched launch writes nothing.
+	auto cur = readBool(d, "musicOn", true);
+	const bool now = cur.value_or(true);
+	if (now != musicOn) d.set("musicOn", musicOn ? "1" : "0");
+}
+
+bool Settings::save() {
+	if (neverWrite_) {
+		LOG("Settings: not saving; %s could not be read at start-up", path_.c_str());
+		return false;
+	}
+	Ini next = doc_;
+	applyFields(next);
+	std::string text = next.serialize();
+	if (text == saved_ && !restore_) {
+		doc_ = next;
+		return true; // nothing changed since the file was read or written
+	}
+	// A real change: make sure the file names its version (first line).
+	auto v = next.get("version");
+	if (!v || v->empty()) next.setFirst("version", std::to_string(kVersion));
+	text = next.serialize();
+	if (!writeFileAtomic(path_, text, ops_, false, true)) {
+		LOG("Settings: ERROR writing %s", path_.c_str());
+		doc_ = next; // keep the change in memory so the next save writes it
+		return false;
+	}
+	doc_ = next;
+	saved_ = text;
+	if (restore_) {
+		restore_ = false;
+		const std::string bak = path_ + ".bak";
+		if (ops_.remove) ops_.remove(bak.c_str()); else std::remove(bak.c_str()); // the stale backup has done its job
+	}
+	LOG("Settings: saved %s", path_.c_str());
+	return true;
+}

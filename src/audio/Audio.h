@@ -12,7 +12,9 @@ enum class Sfx { Hover, Select, Back, Page, Error, Home, Count };
 // the buffer stays at 1024.
 // `musicInRam` (the default): read the music file into memory first (at most 16 MB) and decode from there, so the audio thread never waits on the SD card
 // behind the install worker's card I/O, which was the cause of the crackle. A file that is too big or cannot be loaded this way plays from the card instead.
-void init(const std::string& dataDir, int bufferFrames = 0, bool musicInRam = true);
+// `musicOn` is the saved Music on/off choice (settings.ini). It is kept even when there is no music file, so musicEnabled() stays false
+// then, but the caller can keep the stored value (App saves it only if hasMusic()).
+void init(const std::string& dataDir, int bufferFrames = 0, bool musicInRam = true, bool musicOn = true);
 void shutdown();
 void play(Sfx s);
 

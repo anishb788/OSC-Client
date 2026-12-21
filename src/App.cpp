@@ -172,7 +172,8 @@ bool App::init(int argc, char** argv) {
 #ifndef OPENSHOP_DEBUGTOOLS
 	opts = DevOptions::load(platform::dataDir());
 #endif
-	audio::init(opts.bgmPath.empty() ? platform::dataDir() : opts.bgmPath, opts.audioBuf, opts.musicRam); // after the dev options: audiobuf= (Increment 17)
+	settings_ = Settings::load(platform::dataDir()); // also moves M3's appsdevice.ini into settings.ini
+	audio::init(opts.bgmPath.empty() ? platform::dataDir() : opts.bgmPath, opts.audioBuf, opts.musicRam, settings_.musicOn); // after the dev options: audiobuf= (Increment 17)
 #ifndef OPENSHOP_DEBUGTOOLS
 	if (opts.quitAfterMs >= 0 || opts.closeAfterMs >= 0 || opts.resetAfterMs >= 0 || opts.powerOffAfterMs >= 0)
 		LOG("Dev options: quitafter=, closeafter=, resetafter= and poweroffafter= only work in the DEBUGTOOLS build (./dev builds it by itself); ignored");
@@ -212,7 +213,7 @@ bool App::init(int argc, char** argv) {
 			if (!ov) LOG("Apps device: dev option appsdevice=%s is not sd or usb, ignored", opts.appsDevice.c_str());
 		}
 		appsDevice_.setBusy([this] { return jobs_.busy(); }); // any queued or running job but Cleanup (Increment 7)
-		appsDevice_.init(platform::dataDir() + "/appsdevice.ini", m, ov);
+		appsDevice_.init(settings_, m, ov, [this] { return saveSettings(); });
 		if (opts.appsDeviceSwap)
 			LOG("Apps device: appsdeviceswap=1 requested; it switches to the other device once, after the first scan (session only, not saved)");
 	}
@@ -381,6 +382,12 @@ void App::openDevStartScreen() {
 #define EXIT_STEP(...) do {} while (0)
 #endif
 
+bool App::saveSettings() {
+	// The HOME menu's pause is not the user's choice (musicEnabled() ignores it). Without a music file the stored choice stays as it was.
+	if (audio::hasMusic()) settings_.musicOn = audio::musicEnabled();
+	return settings_.save();
+}
+
 void App::shutdown() {
 	// Normally the pending-quit state (quitTick) has already waited for the install worker, in the main loop, so the window and the drawing kept
 	// going; then these calls find nothing left to wait for. They stay for the paths that end the main loop another way (the net self-test's quit,
@@ -403,6 +410,10 @@ void App::shutdown() {
 	LOG("[debug] worker stopped in %u ms; net shutdown: %s; exiting", SDL_GetTicks() - stopT0, netDown);
 #endif
 	const bool detached = jobs_.detachedWorker();
+	// Every way out ends here (HOME, window close, Reset, Power): after the workers, before the Wiimote and video teardown. With a given-up
+	// (detached) worker the card is not touched: that stuck job may still be using it.
+	if (detached) LOG("Settings: not saved on exit because a stuck job may still be using the card");
+	else saveSettings();
 	const quitflow::Kind leaveKind = quit_.pending() ? quit_.kind() : quitflow::Kind::Quit;
 	const quitflow::ExitPlan plan = quitflow::planExit(leaveKind, detached);
 	exitPlan_ = plan;

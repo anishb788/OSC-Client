@@ -945,7 +945,8 @@ static void testBusyGuard() {
 	m.sd = m.usb = true;
 	m.sdRoot = sd;
 	m.usbRoot = usb;
-	s.init(t.path + "/appsdevice.ini", m);
+	Settings store = Settings::load(t.path);
+	s.init(store, m);
 	s.setBusy([&j] { return j.busy(); });
 	CHECK(s.resolved() == Device::Sd);
 	j.queueCleanup(sd, "sd");
@@ -1055,7 +1056,8 @@ static void testScanJob() {
 	m.sd = m.usb = true;
 	m.sdRoot = sd;
 	m.usbRoot = usb;
-	s.init(t.path + "/appsdevice.ini", m);
+	Settings store = Settings::load(t.path);
+	s.init(store, m);
 	s.setBusy([&j] { return j.busy(); });
 
 	// a gate job first, so the Scan is observably queued behind it

@@ -13,6 +13,7 @@
 #include "catalog/LoadTracker.h"
 #include "core/DevOptions.h"
 #include "core/QuitFlow.h"
+#include "core/Settings.h"
 #include "gfx/Gfx.h"
 #include "gfx/IconCache.h"
 #include "gfx/Text.h"
@@ -135,6 +136,9 @@ public:
 	bool init(int argc, char** argv);
 	void run();
 	void shutdown();
+	// Copies the live choices into settings_ and writes settings.ini if anything changed (nothing to write: no file access).
+	// Runs on every way out, and when "Show apps on" changes. Returns false if a needed write failed.
+	bool saveSettings();
 	// After shutdown() returned (it does not when a worker was given up on): destroys the App with the debug log still open, as a logged step. See App.cpp.
 	static void destroy(std::unique_ptr<App>& app);
 	// The one handover to the loader: the colour probe (exit-test mode) or the exit watchdog (exitwatch=), closes the debug log, then powers off (End::PowerOff: the Wii parks, it never returns) or
@@ -303,6 +307,7 @@ private:
 	void comingSoon(const char* what);
 
 	Catalog catalog_;
+	Settings settings_; // settings.ini (M4 3a); declared before appsDevice_, which saves through it
 	install::AppsDeviceSetting appsDevice_;
 	// Declared before worker_: shutdown() stops it explicitly and first; the install worker does disk work only.
 	install::Jobs jobs_;

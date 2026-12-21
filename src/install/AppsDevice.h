@@ -3,14 +3,14 @@
 // The "Show apps on" device (M3 Increment 2b): which storage device's apps OpenShop shows and installs to. Plain C++ and
 // stdio only, so the host tests (install_test) link it with FileUtil.cpp and nothing else.
 //
-// STORAGE: M4 3a's core/Settings has not landed, so the saved choice is one line, "appsDevice=sd|usb", in
-// <dataDir>/appsdevice.ini (written with writeFileAtomic, and only when the value changes). When 3a lands its first
-// load moves the key into settings.ini and removes this file.
+// STORAGE (M4 Increment 3a): the saved choice is the line "appsDevice=sd|usb" in settings.ini, held by core/Settings (which also
+// moved M3's old <dataDir>/appsdevice.ini into it). This file reads the value from a Settings and saves through it as soon as
+// the choice changes.
 #include <functional>
 #include <optional>
 #include <string>
 
-#include "core/FileUtil.h"
+#include "core/Settings.h"
 
 namespace install {
 
@@ -37,13 +37,9 @@ struct Resolution {
 Resolution resolveAppsDevice(Device saved, bool sdMounted, bool usbMounted);
 
 // ---- storage ----------------------------------------------------------------------------------------------------------
-// A missing, unreadable or garbage value gives Sd (logged). Parsing: an optional UTF-8 BOM, LF or CRLF line ends, an
-// unterminated last line, keys and values trimmed and case-insensitive, other lines ignored; with a repeated appsDevice
-// key the LAST one wins (as M4 3a's Ini will).
-Device loadSavedDevice(const std::string& iniPath);
-// Writes "appsDevice=<id>\n" unless the file already holds that value. `wrote` (optional) says whether a write happened.
-// False only if a needed write failed.
-bool saveDeviceIfChanged(const std::string& iniPath, Device dev, bool* wrote = nullptr, const FileOps& ops = {});
+// The saved choice from the raw text of the appsDevice key. A missing or unknown value gives Sd (logged, nothing written);
+// "sd" / "usb" are matched ignoring case and blanks.
+Device savedDeviceFrom(const std::optional<std::string>& value);
 
 // ---- the setting ------------------------------------------------------------------------------------------------------
 class AppsDeviceSetting {
@@ -60,10 +56,12 @@ public:
 
 	// THREADING: set(), root() and every other member are main-thread only.
 
-	// Loads the saved value, resolves it and logs one line. `devOverride` (dev option appsdevice=) forces the session
+	// Takes the saved value from `store` ("appsDevice"), resolves it and logs one line. `store` must outlive this object. A change
+	// is stored with `store.setRaw` and then `save` (default: store.save()); App passes its own saveSettings so the other settings
+	// are written in the same file write. `devOverride` (dev option appsdevice=) forces the session
 	// device if that device is mounted; it is never saved.
-	void init(const std::string& iniPath, const Mounts& mounts, std::optional<Device> devOverride = std::nullopt,
-	          const FileOps& ops = {});
+	using SaveFn = std::function<bool()>;
+	void init(Settings& store, const Mounts& mounts, std::optional<Device> devOverride = std::nullopt, SaveFn save = {});
 
 	Device saved() const { return saved_; }       // the stored choice (Sd or Usb)
 	Device resolved() const { return resolved_; } // what is in use this session
@@ -91,12 +89,12 @@ public:
 	SetResult set(Device dev, std::string* reason = nullptr, bool persist = true);
 
 private:
-	std::string iniPath_;
+	Settings* store_ = nullptr;
+	SaveFn save_;
 	Mounts mounts_;
-	FileOps ops_;
 	BusyFn busy_;
 	Device saved_ = Device::Sd, resolved_ = Device::None;
-	Device persisted_ = Device::Sd; // what the file holds (Sd when missing or garbage); differs from saved_ after a failed save
+	Device persisted_ = Device::Sd; // what the store holds on disk (Sd when missing or garbage); differs from saved_ after a failed save
 	unsigned epoch_ = 0;
 	Fallback fallback_ = Fallback::None;
 	bool overridden_ = false;

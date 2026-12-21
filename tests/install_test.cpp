@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <deque>
 #include <filesystem>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -129,6 +130,13 @@ static std::string slurp(const std::string& p) {
 	return s;
 }
 
+// A Settings loaded from the settings.ini at `ini` (kept alive for the whole run, so an AppsDeviceSetting can point at it).
+static Settings& st(const std::string& ini, const FileOps& ops = {}) {
+	static std::deque<Settings> pool;
+	pool.push_back(Settings::load(ini.substr(0, ini.rfind('/')), ops));
+	return pool.back();
+}
+
 static void testResolver() {
 	auto r = [](Device saved, bool sd, bool usb) { return install::resolveAppsDevice(saved, sd, usb); };
 	CHECK(r(Device::Sd, true, true).device == Device::Sd && r(Device::Sd, true, true).fallback == Fallback::None);
@@ -145,44 +153,41 @@ static void testResolver() {
 }
 
 static void testAppsDeviceStorage() {
-	std::string dir = tmpDir(), ini = dir + "/appsdevice.ini";
-	CHECK(install::loadSavedDevice(ini) == Device::Sd); // missing
-	bool wrote = false;
-	CHECK(install::saveDeviceIfChanged(ini, Device::Usb, &wrote) && wrote);
-	CHECK(slurp(ini) == "appsDevice=usb\n");
-	CHECK(install::loadSavedDevice(ini) == Device::Usb);
-	// Unchanged: no write (an extra comment line survives).
-	writeFileAtomic(ini, "# keep\nappsDevice=usb\n");
-	CHECK(install::saveDeviceIfChanged(ini, Device::Usb, &wrote) && !wrote);
-	CHECK(slurp(ini) == "# keep\nappsDevice=usb\n");
-	CHECK(install::saveDeviceIfChanged(ini, Device::Sd, &wrote) && wrote);
-	CHECK(install::loadSavedDevice(ini) == Device::Sd);
-	writeFileAtomic(ini, "appsDevice=floppy\n");
-	CHECK(install::loadSavedDevice(ini) == Device::Sd);
-	writeFileAtomic(ini, "nonsense\n");
-	CHECK(install::loadSavedDevice(ini) == Device::Sd);
-	CHECK(!install::saveDeviceIfChanged(ini, Device::None, &wrote) && !wrote);
+	using install::savedDeviceFrom;
+	CHECK(savedDeviceFrom(std::nullopt) == Device::Sd);
+	CHECK(savedDeviceFrom("usb") == Device::Usb && savedDeviceFrom(" USB ") == Device::Usb && savedDeviceFrom("sd") == Device::Sd);
+	CHECK(savedDeviceFrom("floppy") == Device::Sd && savedDeviceFrom("") == Device::Sd);
+	// Through a real settings.ini: a change is stored and kept next to the other keys, an unchanged value writes nothing.
+	std::string dir = tmpDir(), ini = dir + "/settings.ini";
+	install::AppsDeviceSetting::Mounts both{true, true, "./sdcard", "./usbdrive"};
+	writeFileAtomic(ini, "# keep\nappsDevice=usb\nfoo=bar\n");
+	install::AppsDeviceSetting a;
+	a.init(st(ini), both);
+	CHECK(a.saved() == Device::Usb && a.set(Device::Usb) == install::AppsDeviceSetting::SetResult::Switched);
+	CHECK(slurp(ini) == "# keep\nappsDevice=usb\nfoo=bar\n");
+	CHECK(a.set(Device::Sd) == install::AppsDeviceSetting::SetResult::Switched);
+	CHECK(slurp(ini) == "version=1\n# keep\nappsDevice=sd\nfoo=bar\n");
 	removeTree(ini, dir, {"/tmp"});
 	removeDirIfEmpty(dir);
 }
 
 static void testAppsDeviceSetting() {
 	using S = install::AppsDeviceSetting;
-	std::string dir = tmpDir(), ini = dir + "/appsdevice.ini";
+	std::string dir = tmpDir(), ini = dir + "/settings.ini";
 	S::Mounts both{true, true, "./sdcard", "./usbdrive"}, sdOnly{true, false, "./sdcard", ""}, usbOnly{false, true, "", "./usbdrive"};
 
 	// Saved usb, no USB: SD this session, the saved value stays usb on disk.
 	writeFileAtomic(ini, "appsDevice=usb\n");
 	S a;
-	a.init(ini, sdOnly);
+	a.init(st(ini), sdOnly);
 	CHECK(a.resolved() == Device::Sd && a.saved() == Device::Usb && a.fallback() == Fallback::UsbMissing && a.root() == "./sdcard");
 	CHECK(slurp(ini) == "appsDevice=usb\n");
 	// No SD: the USB drive.
 	S b;
-	b.init(ini, usbOnly);
+	b.init(st(ini), usbOnly);
 	CHECK(b.resolved() == Device::Usb && b.root() == "./usbdrive");
 	S n;
-	n.init(ini, S::Mounts{});
+	n.init(st(ini), S::Mounts{});
 	CHECK(n.resolved() == Device::None && n.root().empty());
 	std::string why;
 	CHECK(n.set(Device::Sd, &why) == S::SetResult::Refused && why == "No SD card found");
@@ -190,28 +195,42 @@ static void testAppsDeviceSetting() {
 	// Override: forces usb when mounted, never saved; ignored when not mounted.
 	writeFileAtomic(ini, "appsDevice=sd\n");
 	S o;
-	o.init(ini, both, Device::Usb);
+	o.init(st(ini), both, Device::Usb);
 	CHECK(o.resolved() == Device::Usb && o.root() == "./usbdrive" && o.overridden() && o.saved() == Device::Sd);
 	CHECK(slurp(ini) == "appsDevice=sd\n");
 	S o2;
-	o2.init(ini, sdOnly, Device::Usb);
+	o2.init(st(ini), sdOnly, Device::Usb);
 	CHECK(o2.resolved() == Device::Sd && !o2.overridden() && slurp(ini) == "appsDevice=sd\n");
 
 	// set(): refused while busy (injected predicate), refused for an unmounted device, saves otherwise.
 	S c;
 	bool busy = true;
-	c.init(ini, both);
+	c.init(st(ini), both);
 	c.setBusy([&] { return busy; });
 	CHECK(c.set(Device::Usb, &why) == S::SetResult::Refused && why == "Finish or cancel downloads first");
 	CHECK(c.resolved() == Device::Sd && slurp(ini) == "appsDevice=sd\n");
 	busy = false;
 	CHECK(c.set(Device::Usb, &why) == S::SetResult::Switched && c.resolved() == Device::Usb && c.saved() == Device::Usb && c.root() == "./usbdrive");
-	CHECK(slurp(ini) == "appsDevice=usb\n");
+	CHECK(slurp(ini) == "version=1\nappsDevice=usb\n");
 	CHECK(c.set(Device::Usb) == S::SetResult::Switched); // same device: no write
 	S d;
-	d.init(ini, sdOnly); // usb saved, SD fallback
-	CHECK(d.set(Device::Usb, &why) == S::SetResult::Refused && why == "No USB drive found" && slurp(ini) == "appsDevice=usb\n");
-	CHECK(d.set(Device::Sd) == S::SetResult::Switched && d.fallback() == Fallback::None && slurp(ini) == "appsDevice=sd\n");
+	d.init(st(ini), sdOnly); // usb saved, SD fallback
+	CHECK(d.set(Device::Usb, &why) == S::SetResult::Refused && why == "No USB drive found" && slurp(ini) == "version=1\nappsDevice=usb\n");
+	CHECK(d.set(Device::Sd) == S::SetResult::Switched && d.fallback() == Fallback::None && slurp(ini) == "version=1\nappsDevice=sd\n");
+
+	// The injected save function is what set() calls, and a failing one gives SwitchedNotSaved; the same call retries the save.
+	static int saveCalls = 0;
+	static bool saveOk = false;
+	saveCalls = 0;
+	S f;
+	f.init(st(ini), both, std::nullopt, [] { ++saveCalls; return saveOk; });
+	CHECK(f.saved() == Device::Sd);
+	CHECK(f.set(Device::Usb) == S::SetResult::SwitchedNotSaved && saveCalls == 1);
+	CHECK(f.resolved() == Device::Usb && f.saved() == Device::Usb && slurp(ini) == "version=1\nappsDevice=sd\n"); // switched for the session, disk untouched
+	CHECK(f.set(Device::Usb) == S::SetResult::SwitchedNotSaved && saveCalls == 2); // not "nothing to do": it retries
+	saveOk = true;
+	CHECK(f.set(Device::Usb) == S::SetResult::Switched && saveCalls == 3);
+	CHECK(f.set(Device::Usb) == S::SetResult::Switched && saveCalls == 3); // now persisted: no further call
 	removeTree(ini, dir, {"/tmp"});
 	removeDirIfEmpty(dir);
 }
@@ -255,30 +274,30 @@ static void testAppsDeviceDevOptions() {
 
 static void testAppsDeviceMore() {
 	using S = install::AppsDeviceSetting;
-	std::string dir = tmpDir(), ini = dir + "/appsdevice.ini", why;
+	std::string dir = tmpDir(), ini = dir + "/settings.ini", why;
 	S::Mounts both{true, true, "./sdcard", "./usbdrive"}, sdOnly{true, false, "./sdcard", ""}, usbOnly{false, true, "", "./usbdrive"};
 
 	// Override edge cases.
 	writeFileAtomic(ini, "appsDevice=usb\n");
 	S a;
-	a.init(ini, both, Device::Sd);
+	a.init(st(ini), both, Device::Sd);
 	CHECK(a.resolved() == Device::Sd && a.fallback() == Fallback::None && a.overridden() && a.saved() == Device::Usb);
 	S b;
-	b.init(ini, usbOnly, Device::Sd); // override to an unmounted device (saved usb, only USB mounted: no fallback notice)
+	b.init(st(ini), usbOnly, Device::Sd); // override to an unmounted device (saved usb, only USB mounted: no fallback notice)
 	CHECK(b.resolved() == Device::Usb && b.fallback() == Fallback::None && !b.overridden());
 	S c;
-	c.init(ini, both, std::optional<Device>(Device::None)); // invalid override
+	c.init(st(ini), both, std::optional<Device>(Device::None)); // invalid override
 	CHECK(c.resolved() == Device::Usb && !c.overridden());
 	S c2;
-	c2.init(ini, both, std::optional<Device>(static_cast<Device>(77)));
+	c2.init(st(ini), both, std::optional<Device>(static_cast<Device>(77)));
 	CHECK(c2.resolved() == Device::Usb && !c2.overridden());
 	// Saved usb and only USB mounted: USB, and no fallback (NoSd is only for a saved sd).
 	S d;
-	d.init(ini, usbOnly);
+	d.init(st(ini), usbOnly);
 	CHECK(d.resolved() == Device::Usb && d.fallback() == Fallback::None && d.saved() == Device::Usb);
 	writeFileAtomic(ini, "appsDevice=sd\n");
 	S d2;
-	d2.init(ini, usbOnly);
+	d2.init(st(ini), usbOnly);
 	CHECK(d2.resolved() == Device::Usb && d2.fallback() == Fallback::NoSd && d2.saved() == Device::Sd);
 	writeFileAtomic(ini, "appsDevice=usb\n");
 	CHECK(slurp(ini) == "appsDevice=usb\n");
@@ -286,23 +305,23 @@ static void testAppsDeviceMore() {
 	// Garbage file, then set(Sd) (already the effective value) and set(Usb) (overwrites).
 	writeFileAtomic(ini, "garbage\n");
 	S g;
-	g.init(ini, both);
+	g.init(st(ini), both);
 	CHECK(g.saved() == Device::Sd && g.set(Device::Sd) == S::SetResult::Switched);
-	CHECK(g.set(Device::Usb) == S::SetResult::Switched && slurp(ini) == "appsDevice=usb\n");
+	CHECK(g.set(Device::Usb) == S::SetResult::Switched && slurp(ini) == "version=1\ngarbage\nappsDevice=usb\n");
 
 	// set(Sd) in the UsbMissing fallback overwrites the saved usb.
 	S f;
-	f.init(ini, sdOnly);
+	f.init(st(ini), sdOnly);
 	CHECK(f.fallback() == Fallback::UsbMissing && f.saved() == Device::Usb);
 	CHECK(f.set(Device::Sd) == S::SetResult::Switched && f.saved() == Device::Sd && f.fallback() == Fallback::None);
-	CHECK(slurp(ini) == "appsDevice=sd\n");
+	CHECK(slurp(ini) == "version=1\ngarbage\nappsDevice=sd\n");
 
 	// root() is by value, hasAppsDevice and the epoch.
 	S e;
-	e.init(ini, S::Mounts{});
+	e.init(st(ini), S::Mounts{});
 	CHECK(!e.hasAppsDevice() && e.root().empty());
 	S h;
-	h.init(ini, both);
+	h.init(st(ini), both);
 	unsigned ep = h.epoch();
 	CHECK(h.set(Device::Sd) == S::SetResult::Switched && h.epoch() == ep); // nothing changed
 	CHECK(h.set(Device::Usb) == S::SetResult::Switched && h.epoch() == ep + 1);
@@ -317,37 +336,33 @@ static void testAppsDeviceMore() {
 	FileOps bad;
 	bad.rename = [](const char*, const char*) { return -1; };
 	S k;
-	k.init(ini, both, std::nullopt, bad);
+	k.init(st(ini, bad), both);
 	CHECK(k.set(Device::Usb, &why) == S::SetResult::SwitchedNotSaved);
 	CHECK(k.resolved() == Device::Usb && k.saved() == Device::Usb && k.root() == "./usbdrive");
 	CHECK(slurp(ini) == "appsDevice=sd\n");
 	CHECK(k.set(Device::Usb) == S::SetResult::SwitchedNotSaved); // retried, still failing
 	S k2;
-	k2.init(ini, both); // the real file ops: simulate the retry succeeding
-	CHECK(k2.set(Device::Usb) == S::SetResult::Switched && slurp(ini) == "appsDevice=usb\n");
+	k2.init(st(ini), both); // the real file ops: simulate the retry succeeding
+	CHECK(k2.set(Device::Usb) == S::SetResult::Switched && slurp(ini) == "version=1\nappsDevice=usb\n");
 	// Same object: failure first, then working ops.
 	writeFileAtomic(ini, "appsDevice=sd\n");
 	static int fails = 100; // commitFile may retry the rename, so fail every call until told otherwise
 	FileOps flaky;
 	flaky.rename = [](const char* a2, const char* b2) { return fails-- > 0 ? -1 : ::rename(a2, b2); };
 	S m;
-	m.init(ini, both, std::nullopt, flaky);
+	m.init(st(ini, flaky), both);
 	CHECK(m.set(Device::Usb) == S::SetResult::SwitchedNotSaved && slurp(ini) == "appsDevice=sd\n");
 	fails = 0;
-	CHECK(m.set(Device::Usb) == S::SetResult::Switched && slurp(ini) == "appsDevice=usb\n");
+	CHECK(m.set(Device::Usb) == S::SetResult::Switched && slurp(ini) == "version=1\nappsDevice=usb\n");
 	CHECK(m.set(Device::Usb) == S::SetResult::Switched); // now really nothing to do
 
-	// Ini parsing: BOM, CRLF, duplicate keys (the last wins), an unterminated last line.
-	writeFileAtomic(ini, "\xEF\xBB\xBF" "appsDevice=usb\r\n");
-	CHECK(install::loadSavedDevice(ini) == Device::Usb);
-	writeFileAtomic(ini, "# c\r\nAppsDevice = USB \r\n");
-	CHECK(install::loadSavedDevice(ini) == Device::Usb);
-	writeFileAtomic(ini, "appsDevice=usb\nappsDevice=sd\n");
-	CHECK(install::loadSavedDevice(ini) == Device::Sd);
-	writeFileAtomic(ini, "appsDevice=sd\nappsDevice=usb\n");
-	CHECK(install::loadSavedDevice(ini) == Device::Usb);
-	writeFileAtomic(ini, "x=1\nappsDevice=usb"); // no final newline
-	CHECK(install::loadSavedDevice(ini) == Device::Usb);
+	// Ini parsing (core/Ini): BOM, CRLF, duplicate keys (the last wins), an unterminated last line.
+	auto fromFile = [&](const char* text) { writeFileAtomic(ini, text); install::AppsDeviceSetting x; x.init(st(ini), both); return x.saved(); };
+	CHECK(fromFile("\xEF\xBB\xBF" "appsDevice=usb\r\n") == Device::Usb);
+	CHECK(fromFile("# c\r\nAppsDevice = USB \r\n") == Device::Usb);
+	CHECK(fromFile("appsDevice=usb\nappsDevice=sd\n") == Device::Sd);
+	CHECK(fromFile("appsDevice=sd\nappsDevice=usb\n") == Device::Usb);
+	CHECK(fromFile("x=1\nappsDevice=usb") == Device::Usb); // no final newline
 	removeTree(ini, dir, {"/tmp"});
 	removeDirIfEmpty(dir);
 }
@@ -4386,10 +4401,10 @@ static void testIndexReviewFixes() {
 	// L8: AppsDeviceSetting::set(..., persist=false): a session-only switch writes nothing, leaves saved() alone, bumps the epoch once.
 	{
 		using S = AppsDeviceSetting;
-		const std::string dir = tmpDir(), ini = dir + "/appsdevice.ini";
+		const std::string dir = tmpDir(), ini = dir + "/settings.ini";
 		S::Mounts both{true, true, "./sdcard", "./usbdrive"};
 		S a;
-		a.init(ini, both); // no file yet
+		a.init(st(ini), both); // no file yet
 		CHECK(a.resolved() == Device::Sd && a.saved() == Device::Sd);
 		const unsigned e0 = a.epoch();
 		std::string why;
@@ -4403,11 +4418,11 @@ static void testIndexReviewFixes() {
 		CHECK(a.set(Device::Usb, &why, false) == S::SetResult::Switched && slurp(ini) == "appsDevice=sd\n" && a.saved() == Device::Sd);
 		// a refusal bumps nothing (unmounted device)
 		S sdOnly;
-		sdOnly.init(ini, S::Mounts{true, false, "./sdcard", ""});
+		sdOnly.init(st(ini), S::Mounts{true, false, "./sdcard", ""});
 		const unsigned e1 = sdOnly.epoch();
 		CHECK(sdOnly.set(Device::Usb, &why, false) == S::SetResult::Refused && sdOnly.epoch() == e1);
 		// a persisted switch afterwards still saves
-		CHECK(a.set(Device::Usb, &why, true) == S::SetResult::Switched && slurp(ini) == "appsDevice=usb\n" && a.saved() == Device::Usb);
+		CHECK(a.set(Device::Usb, &why, true) == S::SetResult::Switched && slurp(ini) == "version=1\nappsDevice=usb\n" && a.saved() == Device::Usb);
 		removeTree(ini, dir, {"/tmp"});
 		removeDirIfEmpty(dir);
 	}

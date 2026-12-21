@@ -75,8 +75,9 @@ MD5 the catalog gives; the MD5 detects a damaged or truncated download, it does 
 ### Where apps are installed ("Show apps on")
 
 One saved setting, **Show apps on**: *SD card* (the default) or *USB drive*. Installing, updating, deleting and the My apps list
-all work on that one device; there is no per-download choice. The choice is kept in `appsdevice.ini` next to the app (a row in
-Settings arrives with M4; until then the file, or `--appsdevice` in the dev options, is the way to change it). The rules at
+all work on that one device; there is no per-download choice. The choice is kept as the line `appsDevice=sd` or `appsDevice=usb` in `settings.ini` next to the app (a row in
+Settings arrives with M4; until then the file, or `--appsdevice` in the dev options, is the way to change it). An
+`appsdevice.ini` left by an earlier version is moved into `settings.ini` on the next start and removed. The rules at
 start-up:
 
 | Saved | SD card | USB drive | Used this session |
@@ -213,7 +214,7 @@ Everything lives in `sd:/apps/OpenShop/` (`sdcard/apps/OpenShop/` in Dolphin and
 ```
 boot.dol, meta.xml             the Homebrew Channel package (./dev package); an icon.png is optional and not yet provided
 LICENSE, THIRD_PARTY_NOTICES.txt, OFL.txt, SOURCE.txt   OpenShop's licence, the notices for the linked libraries and the font, and where the source is
-appsdevice.ini                 the saved "Show apps on" choice (sd or usb)
+settings.ini                   the saved choices: version, musicOn (the 1 / F2 music switch) and appsDevice ("Show apps on": sd or usb); written when you leave, never on a launch that changes nothing
 bgm.mp3 or bgm.ogg             optional background music (you provide it; 16 MB or smaller is loaded into memory, a larger file plays from the SD card and can crackle during downloads)
 cache/
   cache.json                   manifest: format, base URL, fetch time (the commit point of a cache write)

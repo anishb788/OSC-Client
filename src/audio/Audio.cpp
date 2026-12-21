@@ -22,6 +22,7 @@ namespace {
 bool gOpen = false;
 Mix_Music* gMusic = nullptr;
 bool gMusicOn = true;
+bool gMusicStarted = false; // Mix_PlayMusic has been called (a silent start leaves it false until music is switched on)
 bool gSuspended = false;
 Mix_Chunk* gSfx[(int)Sfx::Count] = {};
 std::vector<uint8_t> gMusicData; // The music file held in memory (the default), kept alive while SDL_mixer decodes from it
@@ -74,7 +75,12 @@ void applyMusicState() {
 	if (!gMusic) return;
 	// The Mix_ calls take SDL's audio device lock, which the audio thread holds while its callback runs: perf=1 times the wait (a main-thread stall candidate).
 	perfphase::LockWait wait("Mix_ pause/resume call (audio lock + call)");
-	if (gMusicOn && !gSuspended) Mix_ResumeMusic(); else Mix_PauseMusic();
+	if (gMusicOn && !gSuspended) {
+		if (!gMusicStarted) { Mix_PlayMusic(gMusic, -1); gMusicStarted = true; } // first switch-on after a silent start
+		else Mix_ResumeMusic();
+	} else if (gMusicStarted) {
+		Mix_PauseMusic();
+	}
 	wait.acquired();
 }
 
@@ -332,7 +338,8 @@ Mix_Music* loadMusic(const std::string& path, bool inRam) {
 }
 } // namespace
 
-void init(const std::string& dataDir, int bufferFrames, bool musicInRam) {
+void init(const std::string& dataDir, int bufferFrames, bool musicInRam, bool musicOn) {
+	gMusicOn = musicOn;
 	Mix_Init(MIX_INIT_MP3 | MIX_INIT_OGG);
 	const int chunk = bufferFrames > 0 ? bufferFrames : 1024;
 	LOG("Audio: mixer buffer requested: %d sample frames (%d ms at 48 kHz); the size of what the mixer callback produces per call", chunk, chunk * 1000 / 48000);
@@ -377,7 +384,12 @@ void init(const std::string& dataDir, int bufferFrames, bool musicInRam) {
 		if (gMusic) {
 			LOG("Background music: %s", path.c_str());
 			Mix_VolumeMusic(kMusicVolume);
-			Mix_PlayMusic(gMusic, -1);
+			if (gMusicOn) {
+				Mix_PlayMusic(gMusic, -1);
+				gMusicStarted = true;
+			} else {
+				LOG("Background music: saved choice is off, not started until music is switched on");
+			}
 			break;
 		}
 	}

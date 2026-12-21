@@ -8,28 +8,7 @@
 namespace install {
 
 namespace {
-std::string trimLower(const std::string& s) {
-	size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
-	std::string t = a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
-	for (char& c : t) c = (char)std::tolower((unsigned char)c);
-	return t;
-}
-
-// The value of the appsDevice key, nullopt if there is none.
-std::optional<std::string> findValue(const std::string& text) {
-	std::optional<std::string> found;
-	size_t pos = text.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0; // UTF-8 BOM
-	while (pos <= text.size()) {
-		size_t end = text.find('\n', pos);
-		if (end == std::string::npos) end = text.size();
-		std::string line = text.substr(pos, end - pos);
-		pos = end + 1;
-		size_t eq = line.find('=');
-		if (eq == std::string::npos) continue;
-		if (trimLower(line.substr(0, eq)) == "appsdevice") found = line.substr(eq + 1); // the last one wins
-	}
-	return found;
-}
+std::string trimLower(const std::string& s) { return ini::lower(ini::trim(s)); }
 } // namespace
 
 const char* deviceLabel(Device d) { return d == Device::Sd ? "SD card" : d == Device::Usb ? "USB drive" : "no device"; }
@@ -53,50 +32,15 @@ Resolution resolveAppsDevice(Device saved, bool sd, bool usb) {
 	return {Device::None, Fallback::None};
 }
 
-Device loadSavedDevice(const std::string& iniPath) {
-	std::string text;
-	ReadStatus st = readFileCapped(iniPath, text, 4096);
-	if (st == ReadStatus::Missing) {
-		LOG("Apps device storage: %s not found, using sd (nothing written)", iniPath.c_str());
-		return Device::Sd;
-	}
-	if (st != ReadStatus::Ok) {
-		LOG("Apps device storage: %s unreadable, using sd (nothing written)", iniPath.c_str());
-		return Device::Sd;
-	}
-	auto v = findValue(text);
-	auto d = v ? parseDeviceId(*v) : std::nullopt;
+Device savedDeviceFrom(const std::optional<std::string>& value) {
+	auto d = value ? parseDeviceId(*value) : std::nullopt;
 	if (!d) {
-		LOG("Apps device storage: %s has %s, using sd (nothing written)", iniPath.c_str(),
-		    v ? ("the unknown value '" + trimLower(*v) + "'").c_str() : "no appsDevice line");
+		LOG("Apps device storage: %s, using sd (nothing written)",
+		    value ? ("settings.ini has the unknown value '" + trimLower(*value) + "'").c_str() : "settings.ini has no appsDevice line");
 		return Device::Sd;
 	}
-	LOG("Apps device storage: loaded appsDevice=%s from %s", deviceId(*d), iniPath.c_str());
+	LOG("Apps device storage: loaded appsDevice=%s from settings.ini", deviceId(*d));
 	return *d;
-}
-
-bool saveDeviceIfChanged(const std::string& iniPath, Device dev, bool* wrote, const FileOps& ops) {
-	if (wrote) *wrote = false;
-	if (dev != Device::Sd && dev != Device::Usb) {
-		LOG("Apps device storage: refusing to save '%s' (nothing written)", deviceId(dev));
-		return false;
-	}
-	std::string text;
-	if (readFileCapped(iniPath, text, 4096) == ReadStatus::Ok) {
-		auto v = findValue(text);
-		auto cur = v ? parseDeviceId(*v) : std::nullopt;
-		if (cur && *cur == dev) {
-			LOG("Apps device storage: appsDevice=%s unchanged in %s (no write)", deviceId(dev), iniPath.c_str());
-			return true;
-		}
-	}
-	if (!writeFileAtomic(iniPath, std::string("appsDevice=") + deviceId(dev) + "\n", ops)) {
-		LOG("Apps device storage: ERROR writing appsDevice=%s to %s", deviceId(dev), iniPath.c_str());
-		return false;
-	}
-	if (wrote) *wrote = true;
-	LOG("Apps device storage: saved appsDevice=%s to %s (written)", deviceId(dev), iniPath.c_str());
-	return true;
 }
 
 void AppsDeviceSetting::apply(Device d) {
@@ -105,12 +49,11 @@ void AppsDeviceSetting::apply(Device d) {
 	root_ = d == Device::Sd ? mounts_.sdRoot : d == Device::Usb ? mounts_.usbRoot : std::string();
 }
 
-void AppsDeviceSetting::init(const std::string& iniPath, const Mounts& mounts, std::optional<Device> devOverride,
-                             const FileOps& ops) {
-	iniPath_ = iniPath;
+void AppsDeviceSetting::init(Settings& store, const Mounts& mounts, std::optional<Device> devOverride, SaveFn save) {
+	store_ = &store;
+	save_ = std::move(save);
 	mounts_ = mounts;
-	ops_ = ops;
-	saved_ = persisted_ = loadSavedDevice(iniPath);
+	saved_ = persisted_ = savedDeviceFrom(store.raw("appsDevice"));
 	Resolution r = resolveAppsDevice(saved_, mounts.sd, mounts.usb);
 	overridden_ = false;
 	std::string note;
@@ -155,7 +98,11 @@ AppsDeviceSetting::SetResult AppsDeviceSetting::set(Device dev, std::string* rea
 		LOG("Apps device: already %s (nothing to do)", deviceLabel(dev));
 		return SetResult::Switched;
 	}
-	bool saved = saveDeviceIfChanged(iniPath_, dev, nullptr, ops_);
+	bool saved = false;
+	if (store_) {
+		store_->setRaw("appsDevice", deviceId(dev));
+		saved = save_ ? save_() : store_->save();
+	}
 	if (saved) persisted_ = dev;
 	else LOG("Apps device: could not save the choice; using the %s for this session only", deviceLabel(dev));
 	saved_ = dev;

@@ -85,4 +85,16 @@ Layout layout(const std::vector<SettingRow>& rows, float W, float H, float scrol
 // already is. Clamped. An index out of range returns the clamped `scroll`.
 float scrollToReveal(const std::vector<SettingRow>& rows, float W, float H, float scroll, int index);
 
+// The Background music row (M4 Increment 4b). The state comes in through callbacks so the row is host-testable without the audio module:
+// `hasMusic` (a bgm file was found), `enabled` (the live on/off choice, true only while music exists) and `stored` (the saved choice, shown while there is
+// no file), and `toggle` (flips playback). With no music file the row stays visible, the switch is disabled and shows the stored choice, A plays the error
+// sound, and the subtitle is the hint kMusicHintNoFile. The text constants are the approved wording.
+inline constexpr const char* kMusicSubtitle = "Plays bgm.mp3 from the OpenShop folder. Press 1 anywhere to switch it.";
+inline constexpr const char* kMusicHintNoFile = "Put bgm.mp3 in the OpenShop folder to play music.";
+struct MusicHooks {
+	std::function<bool()> hasMusic, enabled, stored;
+	std::function<void()> toggle;
+};
+SettingRow makeMusicRow(MusicHooks h);
+
 } // namespace settingsrows

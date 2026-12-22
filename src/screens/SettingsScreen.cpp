@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The Settings screen (M4 Increment 4b), opened from the top bar's gear capsule (App::openSettings). The rows are plain data (ui/SettingsRows.h) laid
+// out by the pure layout code and drawn by settingRow, so a later setting (Help, Credits, the debug overlay, ...) is one more entry in rows_ and no
+// change to the drawing code. Today: Background music. The switch reads audio::musicEnabled() every frame and a click or A calls
+// audio::toggleMusic(), the same state the `1` / F2 button changes (that button is handled globally, never by the row). Leaving the screen
+// saves settings.ini through App::saveSettings(), which writes only when something changed.
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "App.h"
+#include "audio/Audio.h"
+#include "core/Version.h"
+#include "gfx/Theme.h"
+#include "ui/SettingsRows.h"
+#include "ui/Widgets.h"
+
+namespace {
+using namespace settingsrows;
+
+class SettingsScreen : public Screen {
+public:
+	explicit SettingsScreen(App& app) {
+		rows_.push_back(makeMusicRow({
+			[] { return audio::hasMusic(); },
+			[] { return audio::musicEnabled(); },
+			[&app] { return app.settings().musicOn; },
+			[] { audio::toggleMusic(); },
+		}));
+	}
+
+	void draw(App& app, Ui& ui) override {
+		const float W = (float)ui.g.width(), H = (float)ui.g.height();
+		drawTopBar(ui, "Settings"); // no subtitle and no capsules
+
+		// Rows, clipped to the band between the bars.
+		Layout lay = layout(rows_, W, H, shown_);
+		ui.g.pushClip({0, lay.viewTop, W, lay.viewBottom - lay.viewTop});
+		for (const Heading& h : lay.headings) sectionLabel(ui, h.x + 4, h.y + 4, sectionTitle(h.section));
+		const Rect band{0, lay.viewTop, W, lay.viewBottom - lay.viewTop}; // the pointer reaches a row only inside the band, not through a bar
+		int focusedNow = -1;
+		for (int idx : lay.order) {
+			const Id id = makeId(rows_[idx].id, kRowIdSalt);
+			if (settingRow(ui, id, lay.rect[idx], rows_[idx], band)) rows_[idx].activate();
+			if (ui.focused(id)) focusedNow = idx;
+		}
+		ui.g.popClip();
+		if (!lay.order.empty()) ui.setDefaultFocus(makeId(rows_[lay.order.front()].id, kRowIdSalt));
+
+		// Scrolling: the wheel moves it; a focus moved by the D-pad reveals its row (never when the pointer moved it, or the list would slide
+		// under a pointer at rest). With one row nothing scrolls, and the same code serves the longer lists to come.
+		if (ui.wheel()) target_ = std::clamp(target_ - 60.0f * (float)ui.wheel(), 0.0f, lay.maxScroll);
+		if (focusedNow >= 0 && focusedNow != focused_ && !ui.pointerMode()) target_ = scrollToReveal(rows_, W, H, target_, focusedNow);
+		focused_ = focusedNow;
+		shown_ = approach(shown_, target_, 18.0f, ui.dt);
+		if (std::abs(shown_ - target_) < 0.3f) shown_ = target_;
+
+		// Bottom bar: Back on the left, the version on the right.
+		drawBottomBar(ui);
+		if (backButton(ui)) {
+			app.saveSettings(); // writes only if something changed
+			app.pop();
+		}
+		ui.t.drawIn(Font::Medium, 14, versionText_,
+		            {W - theme::margin - kVersionBoxW, H - theme::bottomBarH + 12, kVersionBoxW, 40}, theme::textMuted, Align::Right);
+	}
+
+private:
+	static constexpr uint32_t kRowIdSalt = 0x5e77; // keeps these row ids apart from other screens' ids
+	static constexpr float kVersionBoxW = 200;  // right-aligned version text box in the bottom bar
+	std::vector<SettingRow> rows_;
+	std::string versionText_ = std::string("OpenShop ") + OPENSHOP_VERSION;
+	int focused_ = -1;
+	float shown_ = 0, target_ = 0;
+};
+} // namespace
+
+std::unique_ptr<Screen> makeSettingsScreen(App& app) { return std::make_unique<SettingsScreen>(app); }

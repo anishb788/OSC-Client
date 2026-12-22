@@ -207,9 +207,38 @@ void testTextWidth() {
 	// The width is what is left of the row: more room in a wider row.
 	CHECK(textWidth(614, Kind::Switch) > textWidth(460, Kind::Switch));
 }
+
+void testMusicRow() {
+	bool has = true, live = true, stored = false;
+	int toggles = 0;
+	const SettingRow r = makeMusicRow({[&] { return has; }, [&] { return live; }, [&] { return stored; }, [&] { toggles++; live = !live; }});
+	CHECK(r.id == "music" && r.title == "Background music" && r.kind == Kind::Switch && r.section == Section::Audio && r.icon == Icon::Note);
+	CHECK(r.isEnabled() && r.isOn() && r.subtitleText() == kMusicSubtitle);
+	r.activate();
+	CHECK(toggles == 1 && !r.isOn());
+	// No music file: disabled, shows the stored choice (not the live one), the hint, and the stored choice is untouched by reading.
+	has = false; live = false; stored = true;
+	CHECK(!r.isEnabled() && r.isOn() && r.subtitleText() == kMusicHintNoFile);
+	stored = false;
+	CHECK(!r.isOn());
+	// With no file the live state never shows, even when it reads on.
+	live = true;
+	CHECK(!r.isOn());
+	stored = true; live = false;
+	CHECK(r.isOn());
+	CHECK(std::string(kMusicHintNoFile) == "Put bgm.mp3 in the OpenShop folder to play music.");
+	// Missing callbacks never crash.
+	const SettingRow empty = makeMusicRow({});
+	CHECK(!empty.isEnabled() && !empty.isOn());
+	empty.activate();
+	// It sits with one other row: Audio before Info, and a single Audio row has no heading.
+	std::vector<SettingRow> rows{r};
+	CHECK(layout(rows, 854, 480).headings.empty());
+}
 } // namespace
 
 int main() {
+	testMusicRow();
 	testOneRow();
 	testThreeRows();
 	testInfoLastAndHeadings();

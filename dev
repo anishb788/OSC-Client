@@ -9,7 +9,7 @@
 #   ./dev clean               remove build output
 #
 #   run / watch / pc / watch-pc accept dev options, in any order, before any other arguments:
-#     --screen <home|search|list|detail|detail:<slug>|downloads|myapps|dialog|widgets>   start directly on that screen (detail opens the featured app; detail:<slug> opens that app, e.g. detail:Eject_DVD)
+#     --screen <home|search|list|detail|detail:<slug>|downloads|myapps|settings|dialog|widgets>   start directly on that screen (detail opens the featured app; detail:<slug> opens that app, e.g. detail:Eject_DVD)
 #     --mock                                      use the compiled-in mock catalog
 #     --offline                                   use the cache only, no network
 #     --refresh                                   ignore the cache TTL
@@ -110,7 +110,7 @@ SD_DIR="$ROOT/sdcard"
 DOLPHIN_DIR="$ROOT/.dolphin"
 DOLPHIN_SYNC_DIR="$DOLPHIN_DIR/sdcard"
 APP_DIR="$SD_DIR/apps/$TARGET"
-SCREENS=(home search list detail downloads myapps dialog widgets)
+SCREENS=(home search list detail downloads myapps settings dialog widgets)
 
 c_info=$'\e[1;36m'; c_ok=$'\e[1;32m'; c_err=$'\e[1;31m'; c_off=$'\e[0m'
 info() { echo "${c_info}==>${c_off} $*"; }

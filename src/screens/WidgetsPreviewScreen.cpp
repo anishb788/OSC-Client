@@ -37,7 +37,7 @@ public:
 		};
 		// Listed out of order on purpose: Info rows still sort last.
 		rows_.push_back(nav("help", Icon::Help, "Help", "How to use OpenShop", Section::Info));
-		rows_.push_back(sw("music", Icon::Note, "Background music", [] { return std::string("Plays bgm.mp3 from the OpenShop folder. Press 1 anywhere to switch it."); },
+		rows_.push_back(sw("music", Icon::Note, "Background music", [] { return std::string(settingsrows::kMusicSubtitle); },
 		                   Section::Audio, &musicOn_, true));
 		rows_.push_back(sw("off", Icon::Note, "Disabled switch", [] { return std::string("This row cannot be changed. A plays the error sound."); },
 		                   Section::Audio, &disabledOn_, false));

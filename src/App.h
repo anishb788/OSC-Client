@@ -139,6 +139,7 @@ public:
 	// Copies the live choices into settings_ and writes settings.ini if anything changed (nothing to write: no file access).
 	// Runs on every way out, and when "Show apps on" changes. Returns false if a needed write failed.
 	bool saveSettings();
+	const Settings& settings() const { return settings_; } // the stored choices (the Settings screen shows the saved music choice while there is no music file)
 	// After shutdown() returned (it does not when a worker was given up on): destroys the App with the debug log still open, as a logged step. See App.cpp.
 	static void destroy(std::unique_ptr<App>& app);
 	// The one handover to the loader: the colour probe (exit-test mode) or the exit watchdog (exitwatch=), closes the debug log, then powers off (End::PowerOff: the Wii parks, it never returns) or
@@ -261,7 +262,7 @@ public:
 	void topBar(Ui& ui, std::string_view title, std::string_view subtitle = {},
 	            std::initializer_list<TopBarAction> hide = {});
 	// Where the top-bar buttons lead. The Downloads capsule opens the Downloads screen (Increment 13; ignored while a transition runs or when it
-	// is already open); M4 replaces openSettings(), which shows a "coming soon" message until then. Refresh goes to refreshCatalog().
+	// is already open); The Settings capsule opens the Settings screen (openSettings; ignored while a transition runs or when it is already open). Refresh goes to refreshCatalog().
 	void openDownloads();
 	// The Downloads screen calls this on every frame it draws: the failures in the history are now seen, so the capsule's warn badge clears (Increment 13a).
 	// `upTo` = the newest Failed job id among the rows the screen DREW this frame (install::newestFailedInRange; 0 = none): failures on a page not drawn yet stay
@@ -304,7 +305,6 @@ private:
 	void openDevStartScreen();
 	void autoRefreshTick();
 	void startIconPrune();
-	void comingSoon(const char* what);
 
 	Catalog catalog_;
 	Settings settings_; // settings.ini (M4 3a); declared before appsDevice_, which saves through it
@@ -417,6 +417,8 @@ std::unique_ptr<Screen> makeDetailScreen(const AppEntry& app);
 std::unique_ptr<Screen> makeSearchScreen();
 // The Downloads screen (Increment 13): NOW / UP NEXT / FINISHED from Jobs::snapshot(). App::openDownloads() pushes it.
 std::unique_ptr<Screen> makeDownloadsScreen();
+// The Settings screen (M4 Increment 4b): App::openSettings() pushes it. Background music today; one entry per later setting.
+std::unique_ptr<Screen> makeSettingsScreen(App& app);
 // The My apps screen (Increments 14 and 14a): the apps on the apps device, Updates / All installed, Update all. App::openMyApps() pushes it.
 std::unique_ptr<Screen> makeMyAppsScreen();
 #ifdef OPENSHOP_DEBUGTOOLS

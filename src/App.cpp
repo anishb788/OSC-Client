@@ -365,11 +365,12 @@ void App::openDevStartScreen() {
 	}
 	else if (which == "downloads") stack.push_back(makeDownloadsScreen());
 	else if (which == "myapps") stack.push_back(makeMyAppsScreen());
+	else if (which == "settings") stack.push_back(makeSettingsScreen(*this));
 	else if (which == "dialog") quitPrompt();
 #ifdef OPENSHOP_DEBUGTOOLS
 	else if (which == "widgets") stack.push_back(makeWidgetsPreviewScreen());
 #endif
-	else LOG("Unknown start screen '%s' (home, search, list, detail, detail:<slug>, downloads, myapps, dialog; debug builds also widgets)", which.c_str());
+	else LOG("Unknown start screen '%s' (home, search, list, detail, detail:<slug>, downloads, myapps, settings, dialog; debug builds also widgets)", which.c_str());
 }
 
 // The exit steps (Increment 16, the red-screen hunt). In a DEBUGTOOLS build every step is logged BEFORE it runs and the line is on the card
@@ -1620,19 +1621,14 @@ void App::devExitTick() {
 #endif
 }
 
-void App::comingSoon(const char* what) {
-	Dialog d;
-	d.title = "Coming soon";
-	d.message = std::string(what) + " is not available yet.";
-	d.primaryIndex = 0;
-	showDialog(std::move(d));
-}
-
 void App::openDownloads() {
 	if (fadeDir == 1 || pendingPush || stack.empty() || stack.back()->isDownloads()) return; // a transition is running, or it is open already
 	push(makeDownloadsScreen());
 }
-void App::openSettings() { comingSoon("Settings"); }
+void App::openSettings() {
+	if (fadeDir == 1 || pendingPush || stack.empty()) return; // a transition is running
+	push(makeSettingsScreen(*this));
+}
 
 void App::openMyApps() {
 	if (fadeDir == 1 || pendingPush || stack.empty()) return; // a transition is running
@@ -1642,7 +1638,8 @@ void App::openMyApps() {
 void App::topBar(Ui& ui, std::string_view title, std::string_view subtitle,
                  std::initializer_list<TopBarAction> hide) {
 	TopBarButtons buttons;
-	buttons[TopBarAction::Refresh].visible = true; // Settings (M4) stays hidden until it exists
+	buttons[TopBarAction::Refresh].visible = true;
+	buttons[TopBarAction::Settings].visible = true;
 	// The Downloads capsule (Increment 13a): the plain icon when nothing is in line (it still opens the screen), otherwise the accent border, the
 	// 4 px strip of the running job and the count; a failure the user has not seen yet makes the badge warn-coloured ("!" when nothing runs).
 	{

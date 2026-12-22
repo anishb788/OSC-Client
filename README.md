@@ -97,7 +97,7 @@ On the Wii the app starts from whichever device the Homebrew Channel loaded it f
 ```
 ./dev watch              # Wii build in Dolphin, rebuilt and relaunched on every save
 ./dev watch-pc           # native Linux build, the fastest way to iterate on UI
-./dev run --screen detail   # start on a screen: home, search, list, detail, detail:<slug>, downloads, myapps, dialog
+./dev run --screen detail   # start on a screen: home, search, list, detail, detail:<slug>, downloads, myapps, settings, dialog
 ./dev pc --mock --offline --refresh   # dev options (see the header of ./dev)
 ./dev run --install TinyLoad --perf   # queue a real install of one app, with frame-time and heap logging
 ./dev package            # dist/OpenShop.zip for the Homebrew Channel (refuses a work tree with uncommitted changes)
@@ -115,7 +115,7 @@ reference):
 
 | Option | Effect |
 |---|---|
-| `--screen <home\|search\|list\|detail\|downloads\|myapps\|dialog>` | open that screen after the startup load (a Refresh always ends on Home) |
+| `--screen <home\|search\|list\|detail\|downloads\|myapps\|settings\|dialog>` | open that screen after the startup load (a Refresh always ends on Home) |
 | `--mock` | use the compiled-in mock catalog: no network, no SD cache, placeholder icons |
 | `--offline` | use the SD cache only, no network |
 | `--refresh` | ignore the cache TTL and fetch now |

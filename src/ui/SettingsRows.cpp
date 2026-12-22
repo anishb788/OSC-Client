@@ -19,6 +19,20 @@ const char* sectionTitle(Section s) {
 	return "";
 }
 
+SettingRow makeMusicRow(MusicHooks h) {
+	SettingRow r;
+	r.id = "music";
+	r.icon = Icon::Note;
+	r.title = "Background music";
+	r.section = Section::Audio;
+	r.kind = Kind::Switch;
+	r.subtitle = [h] { return std::string(h.hasMusic && h.hasMusic() ? kMusicSubtitle : kMusicHintNoFile); };
+	r.get = [h] { return h.hasMusic && h.hasMusic() ? (h.enabled && h.enabled()) : (h.stored && h.stored()); };
+	r.toggle = [h] { if (h.toggle) h.toggle(); };
+	r.enabled = [h] { return h.hasMusic && h.hasMusic(); };
+	return r;
+}
+
 float columnInset(float W) {
 	if (W >= 800) return 120;
 	return std::max(24.0f, std::round(W * 0.08f)); // 51 at 640

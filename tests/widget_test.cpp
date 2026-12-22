@@ -13,11 +13,14 @@
 #include "gfx/Gfx.h"
 #include "gfx/Text.h"
 #include "install/Messages.h"
+#include "ui/SettingsRows.h"
 #include "ui/Ui.h"
 #include "ui/Widgets.h"
 
 namespace audio {
-void play(Sfx) {}
+int gPlays = 0;
+Sfx gLastSfx = Sfx::Hover;
+void play(Sfx s) { gPlays++; gLastSfx = s; }
 } // namespace audio
 
 namespace {
@@ -193,11 +196,157 @@ void testReplaceNeverTrimmed() {
 }
 } // namespace
 
+// M4 Increment 4a: the Settings row through the real Text. The music subtitle wraps to two lines at 854 and still fits two lines at 640 (never cut with
+// "..."), the row activates on A and on a click but never on 1, and a disabled row plays the error sound instead.
+settingsrows::SettingRow musicRow(bool* on, bool enabled) {
+	settingsrows::SettingRow r;
+	r.id = "music";
+	r.icon = Icon::Note;
+	r.title = "Background music";
+	r.subtitle = [] { return std::string("Plays bgm.mp3 from the OpenShop folder. Press 1 anywhere to switch it."); };
+	r.kind = settingsrows::Kind::Switch;
+	r.get = [on] { return *on; };
+	r.toggle = [on] { *on = !*on; };
+	r.enabled = [enabled] { return enabled; };
+	return r;
+}
+
+void testSettingRowSubtitle() {
+	using namespace settingsrows;
+	Env env;
+	bool on = true;
+	const SettingRow row = musicRow(&on, true);
+	const std::string sub = row.subtitleText();
+	const int w854 = (int)textWidth(854 - 2 * columnInset(854), Kind::Switch);
+	const int w640 = (int)textWidth(640 - 2 * columnInset(640), Kind::Switch);
+	CHECK(env.t.wrap(Font::Medium, kSubtitlePt, sub, w854, 0).size() == 2); // the approved look: two lines at 16:9
+	CHECK(env.t.wrap(Font::Medium, kSubtitlePt, sub, w640, 0).size() <= 2); // 4:3: nothing cut
+	CHECK(env.t.width(Font::Bold, kTitlePt, row.title) <= w640);
+	// The help hint for a missing music file and the longest planned subtitles also fit two lines at 4:3.
+	CHECK(env.t.wrap(Font::Medium, kSubtitlePt, "Put bgm.mp3 in the OpenShop folder to play music.", w640, 0).size() <= 2);
+}
+
+void testSettingRowInput() {
+	using namespace settingsrows;
+	for (bool enabled : {true, false}) {
+		Env env;
+		bool on = false;
+		const SettingRow row = musicRow(&on, enabled);
+		const Rect r{51, 84, 538, 76};
+		const Id id = makeId("test:row");
+		auto step = [&](Input in) {
+			env.ui.beginFrame(in, 1.0f / 60);
+			const bool a = settingRow(env.ui, id, r, row);
+			env.t.endFrame();
+			return a;
+		};
+		for (int i = 0; i < 3; i++) step(env.pointerAt(300, 120, i == 0)); // the pointer rests on the row: it has focus
+		CHECK(env.ui.focused(id));
+		// `1` never activates it.
+		Input one = env.pointerAt(300, 120, false);
+		one.pressed = BTN_ONE;
+		audio::gPlays = 0;
+		CHECK(!step(one));
+		CHECK(audio::gPlays == 0);
+		// A activates an enabled row (with the select sound); a disabled row reports nothing and plays the error sound.
+		Input a = env.pointerAt(300, 120, false);
+		a.pressed = BTN_CONFIRM;
+		audio::gPlays = 0;
+		const bool got = step(a);
+		CHECK(got == enabled);
+		CHECK(audio::gPlays == 1);
+		CHECK(audio::gLastSfx == (enabled ? audio::Sfx::Select : audio::Sfx::Error));
+		// A click outside the row does not reach it.
+		Input away = env.pointerAt(5, 5, true);
+		away.pressed = BTN_CONFIRM;
+		CHECK(!step(away));
+	}
+}
+
+// Both flat row icons draw something (a non-empty mask), and not the whole box (a real shape).
+void testRowIconsDraw() {
+	for (Icon icon : {Icon::Help, Icon::Heart}) {
+		Env env;
+		SDL_FillRect(env.s, nullptr, 0);
+		env.g.icon(icon, {100, 100, 32, 32}, Color{255, 255, 255, 255});
+		int lit = 0;
+		for (int y = 100; y < 132; y++)
+			for (int x = 100; x < 132; x++)
+				if (static_cast<const uint8_t*>(env.s->pixels)[y * env.s->pitch + x * 4 + 3] > 0) lit++;
+		CHECK(lit > 100 && lit < 32 * 32);
+	}
+}
+
+void testSettingRowViewBand() {
+	using namespace settingsrows;
+	Env env;
+	bool on = false;
+	const SettingRow row = musicRow(&on, true);
+	const Rect r{51, 380, 538, 76};               // 380..456; the bottom bar starts at 416
+	const Rect band{0, 56, 640, 416 - 56};
+	const Id id = makeId("test:clipped");
+	auto step = [&](Input in) {
+		env.ui.beginFrame(in, 1.0f / 60);
+		const bool a = settingRow(env.ui, id, r, row, band);
+		env.t.endFrame();
+		return a;
+	};
+	// A pointer inside the bar part of the row: no hover, no click.
+	for (int i = 0; i < 3; i++) step(env.pointerAt(300, 440, i == 0));
+	CHECK(!env.ui.focused(id));
+	CHECK(!step(env.pointerAt(300, 440, true)));
+	Input click = env.pointerAt(300, 440, false);
+	click.pressed = BTN_CONFIRM;
+	CHECK(!step(click));
+	// The visible part works.
+	for (int i = 0; i < 3; i++) step(env.pointerAt(300, 400, i == 0));
+	CHECK(env.ui.focused(id));
+	Input ok = env.pointerAt(300, 400, false);
+	ok.pressed = BTN_CONFIRM;
+	CHECK(step(ok));
+	// A row entirely out of view cannot be reached by the pointer, and draws nothing.
+	Env e2;
+	const Rect gone{51, 500, 538, 76};
+	e2.ui.beginFrame(e2.pointerAt(300, 520, true), 1.0f / 60);
+	CHECK(!settingRow(e2.ui, id, gone, row, band));
+	e2.ui.beginFrame(e2.pointerAt(300, 520, true), 1.0f / 60);
+	CHECK(!settingRow(e2.ui, id, gone, row, band));
+	CHECK(!e2.ui.focused(id));
+}
+
+void testSwitchKnobGlides() {
+	Env env;
+	// The first call starts at the target (a switch that is on when its screen opens does not slide), then glides to the new one.
+	const Id id = makeId("test:knob");
+	env.ui.beginFrame(env.pointerAt(5, 5, false), 1.0f / 60);
+	CHECK(env.ui.ease(id, 1.0f) == 1.0f);
+	float prev = 1.0f;
+	for (int i = 0; i < 10; i++) {
+		env.ui.beginFrame(env.pointerAt(5, 5, false), 1.0f / 60);
+		const float v = env.ui.ease(id, 0.0f);
+		CHECK(v < prev && v > 0.0f);
+		prev = v;
+	}
+	for (int i = 0; i < 120; i++) { env.ui.beginFrame(env.pointerAt(5, 5, false), 1.0f / 60); prev = env.ui.ease(id, 0.0f); }
+	CHECK(prev < 0.001f);
+	// Drawing the switch at either end makes no per-frame textures.
+	const size_t masks = (size_t)env.g.masksCreated();
+	for (float t : {0.0f, 0.5f, 1.0f}) { toggleSwitch(env.ui, {10, 10, 64, 34}, t > 0.5f, true, t); toggleSwitch(env.ui, {10, 60, 64, 34}, true, false, t); }
+	const size_t after = (size_t)env.g.masksCreated();
+	for (float t : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) toggleSwitch(env.ui, {10, 10, 64, 34}, t > 0.5f, true, t);
+	CHECK((size_t)env.g.masksCreated() == after && after >= masks);
+}
+
 int main() {
 	SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
 	testHoverMakesNoText();
 	testGrowingWidthMakesText();
 	testAgeSweep();
 	testReplaceNeverTrimmed();
+	testSettingRowSubtitle();
+	testSettingRowInput();
+	testSettingRowViewBand();
+	testRowIconsDraw();
+	testSwitchKnobGlides();
 	return checkReport("widget_test");
 }

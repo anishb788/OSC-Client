@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
+#include <vector>
 
+#include "audio/Audio.h"
 #include "catalog/Catalog.h"
 #include "gfx/IconCache.h"
 #include "gfx/Text.h"
@@ -374,4 +377,87 @@ bool backButton(Ui& ui, std::string_view label) {
 	Rect r{theme::margin, H - theme::bottomBarH + 12, 132, 40};
 	bool clicked = pillButton(ui, makeId("bottom:back"), r, label, {.icon = Icon::ChevronLeft, .fontSize = 17});
 	return clicked || ui.pressed(BTN_BACK);
+}
+
+void toggleSwitch(Ui& ui, Rect track, bool on, bool enabled, float t) {
+	using namespace settingsrows;
+	const float k = std::clamp(t, 0.0f, 1.0f);
+	const theme::Gloss& gloss = !enabled ? theme::glossDisabled : (k > 0.5f ? theme::glossPrimary : theme::glossSwitchOff);
+	ui.g.glossyRoundRect(track, track.h / 2, gloss, 0.0f);
+	const float pad = (track.h - kKnob) / 2;
+	const Rect knob{track.x + pad + k * (track.w - kKnob - 2 * pad), track.y + pad, kKnob, kKnob};
+	ui.g.softShadow(knob, kKnob / 2, 0.7f);
+	ui.g.circle(knob.cx(), knob.cy(), kKnob / 2, enabled ? theme::white : Color{246, 248, 250});
+	const std::string_view label = on ? "On" : "Off";
+	const Color c = !enabled ? theme::muted : on ? theme::accentDark : theme::textMuted;
+	ui.t.drawIn(Font::Bold, kLabelPt, label, {track.right() + kSwitchLabelGap, track.y, kSwitchLabelW + 4, track.h}, c);
+}
+
+namespace {
+// The wrapped / cut text of the rows, kept so a steady frame allocates nothing for it. Keyed on font size, width and text; cleared when it grows
+// past 64 entries (a Settings screen has a dozen rows), so it is bounded. Two maps: a reference into one is never invalidated by a miss in the other.
+template <class V, class Make>
+const V& cachedText(std::unordered_map<std::string, V>& cache, int size, int width, const std::string& text, Make make) {
+	std::string key = std::to_string(size) + ':' + std::to_string(width) + ':' + text;
+	auto it = cache.find(key);
+	if (it != cache.end()) return it->second;
+	if (cache.size() >= 64) cache.clear();
+	return cache.emplace(std::move(key), make()).first->second;
+}
+} // namespace
+
+bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std::optional<Rect> view) {
+	using namespace settingsrows;
+	const bool enabled = row.isEnabled();
+	if (!enabled) ui.silenceNextActivation(); // the error sound replaces the select click
+	Rect hit = r;
+	if (view) {
+		const float t = std::max(r.y, view->y), b = std::min(r.y + r.h, view->y + view->h);
+		const float l = std::max(r.x, view->x), rr = std::min(r.x + r.w, view->x + view->w);
+		hit = {l, t, std::max(0.0f, rr - l), std::max(0.0f, b - t)};
+		if (hit.w <= 0 || hit.h <= 0) { ui.item(id, r, Rect{0, 0, 0, 0}); return false; } // out of view: only the D-pad reaches it
+	}
+	const bool clicked = ui.item(id, r, hit);
+	const float hov = ui.hover(id);
+	drawCard(ui, r, hov, 16);
+	const Rect g = r.inset(-2.5f * hov);
+
+	// Icon: flat blue with the Home tiles' faint drop shadow, ~32 px in a 44 px slot.
+	const Rect slot{g.x + kPadL, g.cy() - kIconSlot / 2, kIconSlot, kIconSlot};
+	const Rect ir{slot.cx() - 16, slot.cy() - 16, 32, 32};
+	ui.g.icon(row.icon, ir.offset(0, 1), Color{0, 60, 100, 46});
+	ui.g.icon(row.icon, ir, theme::iconBlue);
+
+	// Text: widths come from the card at rest (r), not from g, which grows under the pointer (see pillButton).
+	const float tx = slot.right() + kIconGap;
+	const int tw = (int)textWidth(r.w, row.kind);
+	static std::unordered_map<std::string, std::string> titleCache;
+	static std::unordered_map<std::string, std::vector<std::string>> lineCache;
+	const std::string& title = cachedText(titleCache, kTitlePt, tw, row.title, [&] { return ui.t.ellipsize(Font::Bold, kTitlePt, row.title, tw); });
+	const std::string sub = row.subtitleText();
+	static const std::vector<std::string> noLines;
+	const std::vector<std::string>& lines = sub.empty() ? noLines
+		: cachedText(lineCache, kSubtitlePt, tw, sub, [&] { return ui.t.wrap(Font::Medium, kSubtitlePt, sub, tw, 2); });
+	const float titleH = (float)ui.t.lineHeight(Font::Bold, kTitlePt), subH = (float)ui.t.lineHeight(Font::Medium, kSubtitlePt);
+	const float block = titleH + (lines.empty() ? 0.0f : 2.0f + subH * (float)lines.size());
+	float y = std::round(g.cy() - block / 2);
+	ui.t.draw(Font::Bold, kTitlePt, title, tx, y, enabled ? theme::text : theme::muted);
+	y += titleH + 2;
+	for (const std::string& ln : lines) {
+		ui.t.draw(Font::Medium, kSubtitlePt, ln, tx, y, theme::textMuted);
+		y += subH;
+	}
+
+	// Trailing control.
+	if (row.kind == Kind::Switch) {
+		const bool on = row.isOn();
+		const float t = ui.ease(makeId("settingrow:knob", id), on ? 1.0f : 0.0f);
+		const float w = kSwitchW + kSwitchLabelGap + kSwitchLabelW;
+		toggleSwitch(ui, {g.right() - kPadR - w, g.cy() - kSwitchH / 2, kSwitchW, kSwitchH}, on, enabled, t);
+	} else {
+		ui.g.icon(Icon::ChevronRight, {g.right() - kPadR - kChevron, g.cy() - kChevron / 2, kChevron, kChevron}, theme::accentDark);
+	}
+
+	if (clicked && !enabled) audio::play(audio::Sfx::Error);
+	return clicked && enabled;
 }

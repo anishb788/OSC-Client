@@ -422,4 +422,6 @@ std::unique_ptr<Screen> makeMyAppsScreen();
 #ifdef OPENSHOP_DEBUGTOOLS
 // Debug builds only: the on-screen network test bench (screens/NetTestScreen.cpp). Opens at startup; Minus on Home.
 std::unique_ptr<Screen> makeNetTestScreen();
+// Debug builds only (M4 Increment 4a): a preview of the Settings row widgets. `./dev --screen widgets`.
+std::unique_ptr<Screen> makeWidgetsPreviewScreen();
 #endif

@@ -69,6 +69,10 @@ inline constexpr Gloss glossInstalled{{142, 214, 164}, {44, 168, 98}, {28, 138, 
 inline constexpr Gloss glossWarning{{252, 196, 120}, {240, 146, 32}, {206, 110, 10}, {190, 100, 10}, 140, 10,
                                     white, {80, 40, 0, 89}, white, 0.18f, true};
 
+// The toggle switch's track when it is off (M4 Increment 4a): the same glossy shape as a button, in a muted grey. On uses glossPrimary (#1C9BD3).
+inline constexpr Gloss glossSwitchOff{{206, 213, 220}, {184, 192, 201}, {164, 173, 183}, {146, 155, 166}, 110, 0,
+                                      white, {0, 0, 0, 0}, white, 0.1f, false};
+
 inline constexpr int topBarH = 56;
 inline constexpr int bottomBarH = 64;
 inline constexpr int margin = 24;

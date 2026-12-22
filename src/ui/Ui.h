@@ -36,9 +36,15 @@ public:
 	void silenceNextActivation() { silenceNext = true; }
 
 	// Registers an interactive rect. Returns true when activated this frame.
-	bool item(Id id, Rect r);
+	bool item(Id id, Rect r) { return item(id, r, r); }
+	// As above, but the pointer only reaches the item inside `hit` (which may be empty): `nav` is what the D-pad's spatial navigation sees. For a card
+	// partly under a bar or scrolled out of view: it stays reachable with the D-pad (which then scrolls it in) but cannot be hovered or clicked through the bar.
+	bool item(Id id, Rect nav, Rect hit);
 	// Eased 0..1 focus amount for drawing hover effects.
 	float hover(Id id) const;
+	// A 0..1 value that glides toward `target` (a switch knob). The first call for an id starts AT the target, so a switch that is on when its
+	// screen opens does not slide in. Keep the ids apart from item ids: they are separate state.
+	float ease(Id id, float target, float speed = 14.0f);
 	bool focused(Id id) const { return focus == id && focus != 0; }
 	void setFocus(Id id) { focus = id; }
 	// Gives `id` focus in D-pad mode so A works at once, but only when this layer is live (no dialog or fade on
@@ -79,11 +85,12 @@ public:
 	void resetFocusMemory() { clearFocus(); items.clear(); prevItems.clear(); }
 
 private:
-	struct Item { Id id; Rect r; int layer; };
+	struct Item { Id id; Rect r; Rect hit; int layer; };
 	const Item* findPrev(Id id) const;
 
 	std::vector<Item> items, prevItems;
 	std::unordered_map<Id, float> anim;
+	std::unordered_map<Id, float> eased;
 	Id focus = 0, defaultFocus = 0, lastFocus = 0;
 	bool usePointer = true;
 	float anchorX = 0, anchorY = 0;

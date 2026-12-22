@@ -12,7 +12,9 @@ enum class Icon { ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Search, Dow
 	// Toast badges (M3 Increment 9a): white glyphs on a glossy rounded square.
 	Check, Info,
 	// Delete pill (M3 Increment 12): a bin outline.
-	Trash };
+	Trash,
+	// Settings rows (M4 Increment 4a): flat filled icons in the icon blue, no badge. Help is a filled circle with the "?" cut out of it; Heart is filled.
+	Help, Heart };
 
 class Gfx {
 public:

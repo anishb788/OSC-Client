@@ -545,6 +545,32 @@ SDL_Texture* Gfx::iconTexture(Icon kind, int size) {
 			f = [=](float x, float y) { return std::min(std::hypot(x - d.x, y - d.y) - t * 1.3f, segDist(x, y, s0, s1) - t * 1.15f); };
 			break;
 		}
+		case Icon::Help: {
+			// A filled disc with a question mark cut out of it (the card shows through, so it reads as white on a white row).
+			const V2 c = P(0.5f, 0.5f), hc = P(0.5f, 0.385f), tail = P(0.5f, 0.6f), dot = P(0.5f, 0.76f);
+			const float R = 0.125f * s, hw = 0.058f * s, kPi = 3.14159265f, endA = kPi / 3;
+			const V2 e0{hc.x + R * std::cos(endA), hc.y + R * std::sin(endA)}, st{hc.x - R, hc.y};
+			f = [=](float x, float y) {
+				float disc = std::hypot(x - c.x, y - c.y) - 0.46f * s;
+				float a = std::atan2(y - hc.y, x - hc.x);
+				float hook = (a > -kPi && a < endA) ? std::fabs(std::hypot(x - hc.x, y - hc.y) - R)
+				                                    : std::min(std::hypot(x - e0.x, y - e0.y), std::hypot(x - st.x, y - st.y));
+				float mark = std::min(hook, segDist(x, y, e0, tail)) - hw;
+				mark = std::min(mark, std::hypot(x - dot.x, y - dot.y) - hw * 1.3f);
+				return std::max(disc, -mark);
+			};
+			break;
+		}
+		case Icon::Heart: {
+			// Two round lobes and a point: the lobes' outer tangents meet at the tip.
+			const V2 l = P(0.33f, 0.37f), rr = P(0.67f, 0.37f);
+			const V2 poly[4] = {P(0.5f, 0.88f), P(0.175f, 0.504f), P(0.5f, 0.37f), P(0.825f, 0.504f)};
+			f = [=](float x, float y) {
+				float d = std::min(std::hypot(x - l.x, y - l.y), std::hypot(x - rr.x, y - rr.y)) - 0.205f * s;
+				return std::min(d, polyDist(x, y, poly, 4));
+			};
+			break;
+		}
 	}
 	SDL_Texture* tex = maskTexture(size, size, f);
 	icons[key] = tex;

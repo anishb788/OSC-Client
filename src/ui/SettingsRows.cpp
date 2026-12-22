@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "ui/SettingsRows.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "gfx/Theme.h"
+
+namespace settingsrows {
+
+const char* sectionTitle(Section s) {
+	switch (s) {
+	case Section::Audio: return "AUDIO";
+	case Section::Display: return "DISPLAY";
+	case Section::Catalog: return "CATALOG";
+	case Section::Downloads: return "DOWNLOADS";
+	case Section::Info: return "INFO";
+	}
+	return "";
+}
+
+float columnInset(float W) {
+	if (W >= 800) return 120;
+	return std::max(24.0f, std::round(W * 0.08f)); // 51 at 640
+}
+
+float textWidth(float rowW, Kind kind) {
+	const float trailing = kind == Kind::Switch ? kSwitchW + kSwitchLabelGap + kSwitchLabelW : kChevron;
+	return std::max(0.0f, rowW - kPadL - kIconSlot - kIconGap - trailing - kPadR - kIconGap);
+}
+
+namespace {
+struct Raw {
+	Layout lay;
+	std::vector<float> top;   // unscrolled row tops, by row index
+	std::vector<float> headTop; // unscrolled heading top by row index, or -1
+};
+
+Raw place(const std::vector<SettingRow>& rows, float W, float H) {
+	Raw raw;
+	Layout& l = raw.lay;
+	const int n = (int)rows.size();
+	l.rect.assign(n, Rect{});
+	raw.top.assign(n, 0.0f);
+	raw.headTop.assign(n, -1.0f);
+	const float inset = columnInset(W);
+	l.colX = inset;
+	l.colW = std::max(0.0f, W - 2 * inset);
+	l.viewTop = (float)theme::topBarH;
+	l.viewBottom = H - (float)theme::bottomBarH;
+
+	float y = kFirstTop;
+	for (int s = 0; s < kSectionCount; s++) {
+		int count = 0;
+		for (const SettingRow& r : rows) if ((int)r.section == s) count++;
+		if (!count) continue;
+		bool first = true;
+		for (int i = 0; i < n; i++) {
+			if ((int)rows[i].section != s) continue;
+			if (first && count > 1) {
+				raw.headTop[i] = y;
+				l.headings.push_back({rows[i].section, l.colX, y});
+				y += kHeadingH;
+			}
+			first = false;
+			raw.top[i] = y;
+			l.rect[i] = {l.colX, y, l.colW, kRowH};
+			l.order.push_back(i);
+			y += kRowH + kRowGap;
+		}
+	}
+	const float bottom = n ? y - kRowGap + kBottomPad : kFirstTop;
+	l.contentH = bottom - l.viewTop;
+	l.maxScroll = std::max(0.0f, bottom - l.viewBottom);
+	return raw;
+}
+} // namespace
+
+Layout layout(const std::vector<SettingRow>& rows, float W, float H, float scroll) {
+	Layout l = place(rows, W, H).lay;
+	l.scroll = std::clamp(scroll, 0.0f, l.maxScroll);
+	for (Rect& r : l.rect) r.y -= l.scroll;
+	for (Heading& h : l.headings) h.y -= l.scroll;
+	return l;
+}
+
+float scrollToReveal(const std::vector<SettingRow>& rows, float W, float H, float scroll, int index) {
+	const Raw raw = place(rows, W, H);
+	float s = std::clamp(scroll, 0.0f, raw.lay.maxScroll);
+	if (index < 0 || index >= (int)rows.size()) return s;
+	// The same 28 px as the first row's inset and the bottom padding, so the first row gives scroll 0 and the last gives maxScroll.
+	const float pad = kBottomPad;
+	const float top = (raw.headTop[index] >= 0 ? raw.headTop[index] : raw.top[index]);
+	const float bottom = raw.top[index] + kRowH;
+	if (top - s < raw.lay.viewTop + pad) s = top - raw.lay.viewTop - pad;
+	if (bottom - s > raw.lay.viewBottom - pad) s = bottom - raw.lay.viewBottom + pad;
+	return std::clamp(s, 0.0f, raw.lay.maxScroll);
+}
+
+} // namespace settingsrows

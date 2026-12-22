@@ -162,6 +162,20 @@ void testFillMatchesGradient(float sx) {
 }
 } // namespace
 
+// The Settings row icons (Help, Heart) have a mask: drawing one leaves ink, but not a solid square.
+void testRowIcons(float sx) {
+	for (Icon ic : {Icon::Help, Icon::Heart}) {
+		Canvas c(sx);
+		c.g.icon(ic, {100, 50, 48, 48}, theme::white);
+		int ink = 0;
+		for (int y = 0; y < kH; y++)
+			for (int x = 0; x < kW; x++)
+				if (!c.bg(x, y)) ink++;
+		CHECK(ink > 200);
+		CHECK(ink < 48 * 48);
+	}
+}
+
 int main() {
 	setenv("SDL_VIDEODRIVER", "dummy", 0);
 	if (SDL_Init(SDL_INIT_VIDEO) != 0) {
@@ -173,6 +187,7 @@ int main() {
 		testCapsuleClamp(sx);
 		testTinyRects(sx);
 		testFillMatchesGradient(sx);
+		testRowIcons(sx);
 	}
 	SDL_Quit();
 	if (failures) {

@@ -39,7 +39,7 @@ void Ui::beginFrame(const Input& input, float frameDt) {
 		usePointer = true;
 		focus = 0;
 		for (auto it = prevItems.rbegin(); it != prevItems.rend(); ++it) {
-			if (it->layer == activeLayer && it->r.contains(in.px, in.py)) { focus = it->id; break; }
+			if (it->layer == activeLayer && it->hit.contains(in.px, in.py)) { focus = it->id; break; }
 		}
 	} else if (usePointer && !in.pointerValid && !(in.repeat & BTN_DIRS)) {
 		focus = 0;
@@ -83,20 +83,20 @@ void Ui::beginFrame(const Input& input, float frameDt) {
 	lastFocus = focus;
 }
 
-bool Ui::item(Id id, Rect r) {
+bool Ui::item(Id id, Rect r, Rect hit) {
 	bool silent = silenceNext;
 	silenceNext = false;
-	items.push_back({id, r, layer});
+	items.push_back({id, r, hit, layer});
 	bool interactive = inputEnabled && layer == activeLayer;
 
 	// Items that appear under a resting pointer pick up focus too.
-	if (interactive && usePointer && in.pointerValid && focus == 0 && r.contains(in.px, in.py)) focus = id;
+	if (interactive && usePointer && in.pointerValid && focus == 0 && hit.contains(in.px, in.py)) focus = id;
 
 	float& a = anim[id];
 	a = approach(a, (interactive && focus == id) ? 1.0f : 0.0f, 16.0f, dt);
 
 	if (!interactive || activationUsed || focus != id || !(in.pressed & BTN_CONFIRM)) return false;
-	if (usePointer && !(in.pointerValid && r.contains(in.px, in.py))) return false;
+	if (usePointer && !(in.pointerValid && hit.contains(in.px, in.py))) return false;
 	activationUsed = true;
 	if (!silent) audio::play(audio::Sfx::Select);
 	return true;
@@ -105,4 +105,11 @@ bool Ui::item(Id id, Rect r) {
 float Ui::hover(Id id) const {
 	auto it = anim.find(id);
 	return it == anim.end() ? 0.0f : easeOutCubic(it->second);
+}
+
+float Ui::ease(Id id, float target, float speed) {
+	auto it = eased.find(id);
+	if (it == eased.end()) it = eased.emplace(id, target).first;
+	it->second = approach(it->second, target, speed, dt);
+	return it->second;
 }

@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// M4 Increment 4a: the Settings row model and layout (src/ui/SettingsRows.*), pure logic: row rects at 854x480 and 640x480 for 1, 3 and 8 rows, Info rows
+// always last, a heading only for a section with more than one row, scroll needed / not needed, the scroll clamp, keep-the-focused-row-visible, and
+// that a row added later (a debug overlay row, a Cycler) needs no change in the code under test.
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include "Check.h"
+#include "ui/SettingsRows.h"
+
+using namespace settingsrows;
+
+namespace {
+SettingRow row(const std::string& id, Section s, Kind k = Kind::Navigate) {
+	SettingRow r;
+	r.id = id;
+	r.title = id;
+	r.section = s;
+	r.kind = k;
+	return r;
+}
+
+std::vector<SettingRow> make(int n) {
+	// Rows in a mixed order: the first listed is an Info row.
+	const Section secs[] = {Section::Info, Section::Audio, Section::Display, Section::Catalog, Section::Downloads, Section::Audio, Section::Info, Section::Display};
+	std::vector<SettingRow> v;
+	for (int i = 0; i < n; i++) v.push_back(row("r" + std::to_string(i), secs[i % 8]));
+	return v;
+}
+
+bool near(float a, float b) { return std::fabs(a - b) < 0.01f; }
+
+void testOneRow() {
+	std::vector<SettingRow> v{row("music", Section::Audio, Kind::Switch)};
+	Layout l = layout(v, 854, 480);
+	CHECK(l.rect.size() == 1 && l.order.size() == 1 && l.order[0] == 0);
+	CHECK(near(l.rect[0].x, 120) && near(l.rect[0].w, 854 - 240) && near(l.rect[0].y, 84) && near(l.rect[0].h, 76)); // the spec geometry
+	CHECK(l.headings.empty()); // a lone row has no heading
+	CHECK(!l.scrolls() && near(l.scroll, 0));
+	CHECK(near(l.viewTop, 56) && near(l.viewBottom, 480 - 64));
+
+	Layout n = layout(v, 640, 480);
+	CHECK(near(n.rect[0].x, columnInset(640)) && near(n.rect[0].w, 640 - 2 * columnInset(640)));
+	CHECK(n.rect[0].x < 120 && n.rect[0].x >= 24); // narrower inset at 4:3
+	CHECK(near(n.rect[0].y, 84) && !n.scrolls());
+	CHECK(near(columnInset(854), 120) && columnInset(320) >= 24);
+}
+
+void testThreeRows() {
+	// Audio (1), Info (2): Info has a heading, Audio does not; Info rows are last.
+	std::vector<SettingRow> v{row("help", Section::Info), row("music", Section::Audio, Kind::Switch), row("credits", Section::Info)};
+	for (float W : {854.0f, 640.0f}) {
+		Layout l = layout(v, W, 480);
+		CHECK(l.order.size() == 3 && l.order[0] == 1 && l.order[1] == 0 && l.order[2] == 2); // Audio, then Info in the list order
+		CHECK(l.headings.size() == 1 && l.headings[0].section == Section::Info);
+		CHECK(near(l.rect[1].y, 84));                                   // music: no heading above it
+		CHECK(near(l.rect[0].y, 84 + 76 + 14 + kHeadingH));             // help: after the heading
+		CHECK(near(l.rect[2].y, l.rect[0].y + 76 + 14));                // credits: 14 px below help
+		CHECK(near(l.headings[0].y, 84 + 76 + 14));                     // heading sits where the row would have started
+		CHECK(l.rect[0].x == l.rect[1].x && l.rect[1].w == l.rect[2].w);
+		// 84 + 76 + 14 + 26 + 76 + 14 + 76 + 28 = 394 <= 416: fits without scrolling
+		CHECK(!l.scrolls());
+	}
+}
+
+void testInfoLastAndHeadings() {
+	std::vector<SettingRow> v = make(8);
+	Layout l = layout(v, 854, 480);
+	CHECK(l.order.size() == 8);
+	bool seenInfo = false, infoThenOther = false;
+	for (int i : l.order) {
+		if (v[i].section == Section::Info) seenInfo = true;
+		else if (seenInfo) infoThenOther = true;
+	}
+	CHECK(seenInfo && !infoThenOther);
+	// Sections in this list: Audio 2, Display 2, Catalog 1, Downloads 1, Info 2: headings for Audio, Display and Info only.
+	CHECK(l.headings.size() == 3);
+	CHECK(l.headings[0].section == Section::Audio && l.headings[1].section == Section::Display && l.headings[2].section == Section::Info);
+	for (size_t i = 1; i < l.order.size(); i++) CHECK(l.rect[l.order[i]].y > l.rect[l.order[i - 1]].y); // strictly top to bottom
+	for (int i : l.order) CHECK(l.rect[i].h == 76 && l.rect[i].w == l.rect[l.order[0]].w);
+	// Within a section the list order is kept.
+	std::vector<int> audio;
+	for (int i : l.order) if (v[i].section == Section::Audio) audio.push_back(i);
+	CHECK(audio.size() == 2 && audio[0] < audio[1]);
+	// No two rows overlap, and the gap is 14 (or 14 + the heading).
+	for (size_t i = 1; i < l.order.size(); i++) {
+		const float gap = l.rect[l.order[i]].y - l.rect[l.order[i - 1]].bottom();
+		CHECK(near(gap, 14) || near(gap, 14 + kHeadingH));
+	}
+}
+
+void testScroll() {
+	std::vector<SettingRow> v = make(8);
+	for (float W : {854.0f, 640.0f}) {
+		Layout l = layout(v, W, 480);
+		CHECK(l.scrolls() && l.maxScroll > 0);
+		CHECK(near(l.contentH - l.maxScroll, l.viewBottom - l.viewTop)); // the content ends exactly at the bottom bar at maxScroll
+		// Clamped: negative gives 0, huge gives maxScroll, and rects move by the scroll.
+		CHECK(near(layout(v, W, 480, -50).scroll, 0));
+		CHECK(near(layout(v, W, 480, 1e6f).scroll, l.maxScroll));
+		Layout s = layout(v, W, 480, 40);
+		CHECK(near(s.scroll, 40));
+		CHECK(near(s.rect[0].y, l.rect[0].y - 40));
+		CHECK(near(s.headings[0].y, l.headings[0].y - 40));
+		Layout e = layout(v, W, 480, 1e6f);
+		const int last = e.order.back();
+		CHECK(near(e.rect[last].bottom() + kBottomPad, e.viewBottom)); // the last row rests kBottomPad above the bottom bar
+	}
+	// The 854x480 and 4:3 content heights are the same (heights do not depend on the width).
+	CHECK(near(layout(v, 854, 480).contentH, layout(v, 640, 480).contentH));
+	// A taller screen needs no scrolling for the same rows.
+	CHECK(!layout(make(3), 854, 480).scrolls());
+	CHECK(!layout(v, 854, 1200).scrolls());
+}
+
+void testReveal() {
+	std::vector<SettingRow> v = make(8);
+	for (float W : {854.0f, 640.0f}) {
+		const Layout top = layout(v, W, 480);
+		// The first row in order: scroll 0 (its heading too).
+		CHECK(near(scrollToReveal(v, W, 480, 0, top.order.front()), 0));
+		CHECK(near(scrollToReveal(v, W, 480, 123, top.order.front()), 0));
+		// The last row: maxScroll.
+		CHECK(near(scrollToReveal(v, W, 480, 0, top.order.back()), top.maxScroll));
+		// Every row ends up inside the view after revealing it, from any starting scroll; and a row already visible does not move the scroll.
+		for (int idx : top.order) {
+			for (float from : {0.0f, top.maxScroll / 2, top.maxScroll}) {
+				const float s = scrollToReveal(v, W, 480, from, idx);
+				const Layout l = layout(v, W, 480, s);
+				CHECK(l.rect[idx].y >= l.viewTop - 0.01f && l.rect[idx].bottom() <= l.viewBottom + 0.01f);
+				CHECK(s >= 0 && s <= top.maxScroll + 0.01f);
+				if (near(s, from) == false) {
+					// Moving only as far as needed: calling again is a no-op.
+					CHECK(near(scrollToReveal(v, W, 480, s, idx), s));
+				}
+			}
+		}
+		// A row that opens a section brings its heading into view too.
+		for (const Heading& h : top.headings) {
+			int first = -1;
+			for (int idx : top.order) if (v[idx].section == h.section) { first = idx; break; }
+			const float s = scrollToReveal(v, W, 480, top.maxScroll, first);
+			const Layout l = layout(v, W, 480, s);
+			for (const Heading& hh : l.headings) if (hh.section == h.section) CHECK(hh.y >= l.viewTop - 0.01f);
+		}
+		// Out of range: only clamps.
+		CHECK(near(scrollToReveal(v, W, 480, 1e6f, -1), top.maxScroll));
+		CHECK(near(scrollToReveal(v, W, 480, -5, 99), 0));
+	}
+	std::vector<SettingRow> few{row("a", Section::Audio)};
+	CHECK(near(scrollToReveal(few, 854, 480, 50, 0), 0)); // nothing to scroll
+}
+
+void testExtensible() {
+	// "Adding a row is one entry": a Display Switch row (the debug overlay row of a later increment) and a Cycler land in their sections with no code change.
+	std::vector<SettingRow> v{row("help", Section::Info), row("music", Section::Audio, Kind::Switch)};
+	Layout before = layout(v, 854, 480);
+	SettingRow overlay = row("overlay", Section::Display, Kind::Switch);
+	overlay.get = [] { return true; };
+	overlay.enabled = [] { return false; };
+	overlay.subtitle = [] { return std::string("hint"); };
+	CHECK(!overlay.isEnabled() && overlay.isOn() && overlay.subtitleText() == "hint");
+	v.push_back(overlay);
+	v.push_back(row("sort", Section::Display, Kind::Cycler));
+	Layout after = layout(v, 854, 480);
+	CHECK(after.order.size() == 4);
+	CHECK(v[after.order[0]].id == "music" && v[after.order[1]].id == "overlay" && v[after.order[2]].id == "sort" && v[after.order[3]].id == "help");
+	CHECK(after.headings.size() == 1 && after.headings[0].section == Section::Display); // Display now has two rows
+	CHECK(before.headings.empty());
+	// A row with no getters is safe: enabled, off, no subtitle.
+	SettingRow bare;
+	CHECK(bare.isEnabled() && !bare.isOn() && bare.subtitleText().empty());
+	CHECK(std::string(sectionTitle(Section::Info)) == "INFO" && std::string(sectionTitle(Section::Audio)) == "AUDIO");
+}
+
+void testActivate() {
+	int toggled = 0, acted = 0;
+	for (Kind k : {Kind::Switch, Kind::Navigate, Kind::Cycler, Kind::Stepper}) {
+		toggled = acted = 0;
+		SettingRow r = row("x", Section::Audio, k);
+		r.toggle = [&] { toggled++; };
+		r.action = [&] { acted++; };
+		r.activate();
+		CHECK(k == Kind::Switch ? (toggled == 1 && acted == 0) : (toggled == 0 && acted == 1));
+		SettingRow empty = row("y", Section::Audio, k); // no functions set: nothing happens, nothing throws
+		empty.activate();
+	}
+}
+
+void testEmptyList() {
+	const std::vector<SettingRow> none;
+	for (float W : {854.0f, 640.0f}) {
+		Layout l = layout(none, W, 480);
+		CHECK(l.rect.empty() && l.order.empty() && l.headings.empty());
+		CHECK(!l.scrolls() && near(l.scroll, 0) && near(l.maxScroll, 0));
+		CHECK(near(l.viewTop, 56) && near(l.viewBottom, 480 - 64));
+		CHECK(near(layout(none, W, 480, 300).scroll, 0));
+		CHECK(near(scrollToReveal(none, W, 480, 40, 0), 0));
+		CHECK(near(scrollToReveal(none, W, 480, 0, -1), 0));
+	}
+}
+
+void testTextWidth() {
+	CHECK(textWidth(614, Kind::Switch) < textWidth(614, Kind::Navigate)); // a switch and its label take more room than a chevron
+	CHECK(textWidth(10, Kind::Switch) == 0);
+	// The width is what is left of the row: more room in a wider row.
+	CHECK(textWidth(614, Kind::Switch) > textWidth(460, Kind::Switch));
+}
+} // namespace
+
+int main() {
+	testOneRow();
+	testThreeRows();
+	testInfoLastAndHeadings();
+	testScroll();
+	testReveal();
+	testExtensible();
+	testActivate();
+	testEmptyList();
+	testTextWidth();
+	return checkReport("settings_rows_test");
+}

@@ -116,6 +116,7 @@ std::optional<TopBarAction> drawTopBar(Ui& ui, std::string_view title, std::stri
 // True when one of the top-bar capsules has focus (screens that give Enter another meaning check this first).
 bool anyTopBarFocused(const Ui& ui);
 void drawBottomBar(Ui& ui);
+inline constexpr float kBackButtonW = 132;   // the width of the Back pill (the bottom bar lays other things out after it)
 // Standard "Back" pill in the bottom-left; true if clicked or B pressed.
 bool backButton(Ui& ui, std::string_view label = "Back");
 

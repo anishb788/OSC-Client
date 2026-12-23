@@ -255,9 +255,35 @@ void testHelpRow() {
 		CHECK(textWidth(l.colW, Kind::Navigate) * 2 >= (float)std::string(kHelpSubtitle).size() * 7.5f);
 	}
 }
+
+// M4 Increment 4d: the Credits row is one more entry, Info section, below Help, and the two Info rows now get the "INFO" heading.
+void testCreditsRow() {
+	int opened = 0;
+	const SettingRow c = makeCreditsRow([&] { opened++; });
+	CHECK(c.id == "credits" && c.title == "Credits" && c.kind == Kind::Navigate && c.section == Section::Info && c.icon == Icon::Heart);
+	CHECK(c.isEnabled() && c.subtitleText() == kCreditsSubtitle);
+	CHECK(std::string(kCreditsSubtitle) == "The Open Shop Channel, app authors, fonts and libraries");
+	c.activate();
+	CHECK(opened == 1);
+	makeCreditsRow({}).activate(); // an empty action never crashes
+	const SettingRow h = makeHelpRow({}), m = makeMusicRow({});
+	for (float w : {854.0f, 640.0f}) {
+		// Whatever the listing order, Background music, Help, Credits (the list order within Info).
+		std::vector<SettingRow> rows{m, h, c};
+		const Layout l = layout(rows, w, 480);
+		CHECK(l.order.size() == 3 && rows[l.order[0]].id == "music" && rows[l.order[1]].id == "help" && rows[l.order[2]].id == "credits");
+		CHECK(l.headings.size() == 1 && l.headings[0].section == Section::Info && std::string(sectionTitle(Section::Info)) == "INFO");
+		CHECK(!l.scrolls());   // all three rows and the heading fit between the bars at 480 high
+		CHECK(l.rect[2].bottom() <= l.viewBottom);
+		CHECK(textWidth(l.colW, Kind::Navigate) * 2 >= (float)std::string(kCreditsSubtitle).size() * 7.5f);
+		// No overlap between the rows.
+		CHECK(l.rect[0].bottom() < l.rect[1].y && l.rect[1].bottom() < l.rect[2].y);
+	}
+}
 } // namespace
 
 int main() {
+	testCreditsRow();
 	testHelpRow();
 	testMusicRow();
 	testOneRow();

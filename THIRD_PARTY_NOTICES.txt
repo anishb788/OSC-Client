@@ -2,7 +2,7 @@ OpenShop third-party notices
 ============================
 
 OpenShop is an Open Shop Channel client. The app catalog, metadata and icons it shows come from the Open Shop
-Channel (https://oscwii.org), provided by the Open Shop Channel and the OSC Team. OpenShop is not affiliated with
+Channel (oscwii.org), provided by the Open Shop Channel and the OSC Team. OpenShop is not affiliated with
 or endorsed by them.
 
 OpenShop itself is free software under the GNU General Public License, version 3 or (at your option) any later

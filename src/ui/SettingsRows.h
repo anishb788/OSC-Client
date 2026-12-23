@@ -101,4 +101,9 @@ SettingRow makeMusicRow(MusicHooks h);
 inline constexpr const char* kHelpSubtitle = "Controls, installing apps, and fixing common problems";
 SettingRow makeHelpRow(std::function<void()> open);
 
+// The Credits row (M4 Increment 4d): Info section, Navigate, below Help; `open` pushes the Credits screen. Nothing is saved on the push. With Help and
+// Credits both in the Info section the layout draws the "INFO" heading (4a's rule: a heading for a section with more than one row).
+inline constexpr const char* kCreditsSubtitle = "The Open Shop Channel, app authors, fonts and libraries";
+SettingRow makeCreditsRow(std::function<void()> open);
+
 } // namespace settingsrows

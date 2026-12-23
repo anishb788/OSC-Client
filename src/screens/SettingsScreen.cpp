@@ -30,6 +30,7 @@ public:
 			[] { audio::toggleMusic(); },
 		}));
 		rows_.push_back(makeHelpRow([&app] { app.push(makeHelpScreen()); })); // pushing Help does not save; Back from Settings does
+		rows_.push_back(makeCreditsRow([&app] { app.push(makeCreditsScreen()); })); // likewise; Info now has two rows, so the "INFO" heading shows
 	}
 
 	void draw(App& app, Ui& ui) override {

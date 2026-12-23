@@ -45,6 +45,18 @@ SettingRow makeHelpRow(std::function<void()> open) {
 	return r;
 }
 
+SettingRow makeCreditsRow(std::function<void()> open) {
+	SettingRow r;
+	r.id = "credits";
+	r.icon = Icon::Heart;
+	r.title = "Credits";
+	r.section = Section::Info;
+	r.kind = Kind::Navigate;
+	r.subtitle = [] { return std::string(kCreditsSubtitle); };
+	r.action = std::move(open);
+	return r;
+}
+
 float columnInset(float W) {
 	if (W >= 800) return 120;
 	return std::max(24.0f, std::round(W * 0.08f)); // 51 at 640

@@ -29,6 +29,7 @@ struct Doc {
 };
 
 // Clear space the screen leaves between the text and the card's scroll bar: it lays the text out this much narrower than the card's text area.
+// (The same value as scrollpane::kScrollGap in ui/ScrollPane.h; Help keeps its own copy until it moves onto ScrollPane.)
 inline constexpr float kScrollGap = 8;
 inline constexpr float kCapH = 20, kCapPadX = 7, kCapGap = 6, kColGap = 10, kHeadingGapAbove = 14, kParaGap = 6;
 

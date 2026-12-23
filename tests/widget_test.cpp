@@ -13,6 +13,11 @@
 #include "gfx/Gfx.h"
 #include "gfx/Text.h"
 #include "install/Messages.h"
+#include "screens/CreditsContent.h"
+#include "screens/LicenseContent.h"
+#include "ui/CreditsLayout.h"
+#include "ui/LicenseLayout.h"
+#include "ui/ScrollPane.h"
 #include "ui/SettingsRows.h"
 #include "ui/Ui.h"
 #include "ui/Widgets.h"
@@ -226,6 +231,55 @@ void testSettingRowSubtitle() {
 	CHECK(env.t.wrap(Font::Medium, kSubtitlePt, "Put bgm.mp3 in the OpenShop folder to play music.", w640, 0).size() <= 2);
 }
 
+// M4 Increment 4d: the Credits row's subtitle fits two lines at 4:3; the Credits layout with the REAL font fits its columns at 640 and 854; a licence
+// text laid out with the real font never overflows the column, finishes in slices, and drawing a screenful makes only a screenful of text textures.
+void testCreditsAndLicenses() {
+	using namespace settingsrows;
+	Env env;
+	const int w640 = (int)textWidth(640 - 2 * columnInset(640), Kind::Navigate);
+	CHECK(env.t.wrap(Font::Medium, kSubtitlePt, kCreditsSubtitle, w640, 0).size() <= 2);
+	CHECK(env.t.width(Font::Bold, kTitlePt, "Credits") <= w640);
+
+	Text* text = &env.t;
+	auto measure = [text](creditslayout::Style st, std::string_view str) {
+		const auto sp = creditslayout::spec(st);
+		return text->width(sp.bold ? Font::Bold : Font::Medium, sp.pt, str);
+	};
+	for (float viewW : {392.0f, 606.0f}) {   // the text area of the card at 640 and 854
+		const float width = viewW - scrollpane::kScrollGap;
+		const creditslayout::Doc d = creditslayout::build(creditscontent::header(), creditscontent::blocks(), creditscontent::fineLine(), width, measure);
+		const float colW = std::floor((width - creditslayout::kColGap) / 2);
+		for (const creditslayout::Run& r : d.runs) {
+			const float w = (float)measure(r.style, r.text);
+			CHECK(r.x + w <= width + 1.0f);
+			if (r.style == creditslayout::Style::Body) CHECK(w <= colW + 1.0f);
+		}
+		std::printf("credits layout: view %g wide -> %g high (%zu runs); card text area at 480 high is %d\n", viewW, d.height, d.runs.size(), 480 - 80 - 76 - 36);
+	}
+
+	// Every licence text with the real font, at 640 and 854: each line fits, and a screenful of lines makes a screenful of textures.
+	auto flowMeasure = [text](std::string_view str) { return text->width(Font::Medium, licenselayout::kPt, str); };
+	for (int i = 0; i < licensecontent::count(); i++) {
+		for (float screenW : {640.0f, 854.0f}) {
+			const float width = screenW - 254 - 24 - 2 * 14 - scrollpane::kScrollGap;   // the Licenses card, less its side padding and the scroll gap (334 - 8 wide at 640)
+			licenselayout::Flow f(licensecontent::entry(i).text, width, flowMeasure);
+			int steps = 0;
+			while (!f.done() && steps < 100000) { f.step([] { return true; }); steps++; }
+			CHECK(f.done() && steps > 20);
+			float over = 0;
+			for (const licenselayout::Line& l : f.lines()) { const float o = (float)flowMeasure(l.text) - (width - l.indent); if (o > 1) std::printf("over %g: [%s]\n", o, l.text.c_str()); over = std::max(over, o); }
+			std::printf("licenses: %s at %g wide: widest overshoot %g px, %zu lines, %d slices\n", licensecontent::entry(i).id, width, over, f.lines().size(), steps);
+			CHECK(over <= 1.0f);   // each finished line is measured whole and the paragraph wrapped again narrower when one is too wide
+			if (i == 0 && screenW == 640.0f) {
+				const size_t before = env.t.cacheCount();
+				for (int k = 100; k < 100 + 16 && k < (int)f.lines().size(); k++)
+					if (!f.lines()[(size_t)k].text.empty()) env.t.draw(Font::Medium, licenselayout::kPt, f.lines()[(size_t)k].text, 0, 0, theme::text);
+				CHECK(env.t.cacheCount() - before <= 16);
+			}
+		}
+	}
+}
+
 void testSettingRowInput() {
 	using namespace settingsrows;
 	for (bool enabled : {true, false}) {
@@ -344,6 +398,7 @@ int main() {
 	testAgeSweep();
 	testReplaceNeverTrimmed();
 	testSettingRowSubtitle();
+	testCreditsAndLicenses();
 	testSettingRowInput();
 	testSettingRowViewBand();
 	testRowIconsDraw();

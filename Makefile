@@ -158,7 +158,7 @@ $(OUTPUT).elf: $(OFILES)
 $(OFILES_SOURCES) : $(HFILES) $(FLAGS_STAMP)
 
 # .incbin'd assets are not seen by the compiler's dependency tracking.
-assets.o : $(wildcard $(ROOTDIR)/assets/fonts/*.ttf)
+assets.o : $(wildcard $(ROOTDIR)/assets/fonts/*.ttf) $(ROOTDIR)/assets/fonts/OFL.txt $(ROOTDIR)/LICENSE $(ROOTDIR)/THIRD_PARTY_NOTICES.txt
 
 #---------------------------------------------------------------------------------
 # This rule links in binary data with the .jpg extension

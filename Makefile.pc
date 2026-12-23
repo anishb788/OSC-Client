@@ -70,7 +70,7 @@ $(BUILD)/%.o: %.c $(STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_C) -c $< -o $@
 
-$(BUILD)/src/assets.o: src/assets.S $(wildcard assets/fonts/*.ttf)
+$(BUILD)/src/assets.o: src/assets.S $(wildcard assets/fonts/*.ttf) assets/fonts/OFL.txt LICENSE THIRD_PARTY_NOTICES.txt
 	@mkdir -p $(dir $@)
 	$(CXX) $(ASFLAGS) -c $< -o $@
 
@@ -104,7 +104,7 @@ SETTINGSSRCS := src/core/Ini.cpp src/core/Settings.cpp
 
 # name -> sources (tests/<name>.cpp is added automatically) and extra link libraries.
 TESTS := catalog_test core_test topbar_test layout_test http_parse_test http_transfer_test http_posix_test worker_test \
-         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey toasts_test delete_test ui_test refresh_test quit_test perfphase_test widget_test debuglog_test settings_test settings_rows_test help_test
+         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey toasts_test delete_test ui_test refresh_test quit_test perfphase_test widget_test debuglog_test settings_test settings_rows_test help_test credits_test license_test
 SRCS_catalog_test        := src/catalog/Catalog.cpp src/core/NameRules.cpp src/install/Rules.cpp src/catalog/ArchiveUrl.cpp src/catalog/MockCatalog.cpp
 SRCS_core_test           := src/core/DevOptions.cpp
 # M3 Increment 16: the pending-quit state machine (header only) and the dev exit options.
@@ -112,7 +112,7 @@ SRCS_quit_test           := src/core/DevOptions.cpp
 # M3 Increment 18 Part 4: perf=1's per-phase frame timing (header only).
 SRCS_perfphase_test      :=
 # Increment 18 Part 4: the real Text cache and the widgets' hover widths on a software renderer (the fonts come from assets.o, built by the app's own rule).
-SRCS_widget_test         := src/ui/Widgets.cpp src/ui/SettingsRows.cpp src/ui/Ui.cpp src/ui/Toasts.cpp src/install/JobQueue.cpp src/gfx/Text.cpp src/gfx/Gfx.cpp src/install/Messages.cpp src/install/Rules.cpp src/install/AppsDevice.cpp src/core/FileUtil.cpp $(SETTINGSSRCS) src/core/NameRules.cpp src/catalog/Catalog.cpp $(ICONSRCS)
+SRCS_widget_test         := src/screens/CreditsContent.cpp src/ui/CreditsLayout.cpp src/screens/LicenseContent.cpp src/ui/LicenseLayout.cpp src/ui/Widgets.cpp src/ui/SettingsRows.cpp src/ui/Ui.cpp src/ui/Toasts.cpp src/install/JobQueue.cpp src/gfx/Text.cpp src/gfx/Gfx.cpp src/install/Messages.cpp src/install/Rules.cpp src/install/AppsDevice.cpp src/core/FileUtil.cpp $(SETTINGSSRCS) src/core/NameRules.cpp src/catalog/Catalog.cpp $(ICONSRCS)
 LIBS_widget_test         := $(SDLLIBS) $(shell pkg-config --libs SDL2_image) -lSDL2_ttf -lz -lm
 # The debug log's hold mode (DebugLog.cpp is compiled with -DOPENSHOP_DEBUGTOOLS for this one test only).
 SRCS_settings_test       := $(SETTINGSSRCS) src/core/FileUtil.cpp
@@ -120,6 +120,9 @@ SRCS_settings_test       := $(SETTINGSSRCS) src/core/FileUtil.cpp
 SRCS_settings_rows_test  := src/ui/SettingsRows.cpp
 # M4 Increment 4c: the Help text and its layout (pure; the layout runs on a fake monospace font).
 SRCS_help_test           := src/screens/HelpContent.cpp src/ui/HelpLayout.cpp
+# M4 Increment 4d: the Credits text and layout, the shared scroll rules (header only), and the Licenses entries (the embedded files, from assets.o) and their layout.
+SRCS_credits_test        := src/screens/CreditsContent.cpp src/ui/CreditsLayout.cpp
+SRCS_license_test        := src/screens/LicenseContent.cpp src/ui/LicenseLayout.cpp
 SRCS_debuglog_test       := src/core/DebugLog.cpp
 LIBS_debuglog_test       := $(SDLLIBS)
 SRCS_topbar_test         :=
@@ -190,6 +193,7 @@ $$(BUILD)/tests/$(1): $$(call tobj,tests/$(1).cpp $$(SRCS_$(1)))
 endef
 $(foreach t,$(TESTS),$(eval $(call TESTRULE,$(t))))
 $(BUILD)/tests/widget_test: $(BUILD)/src/assets.o
+$(BUILD)/tests/license_test: $(BUILD)/src/assets.o
 # DebugLog.cpp and its test see the debug-build switch; every other test object is built without it.
 $(BUILD)/tobj/src/core/DebugLog.o $(BUILD)/tobj/tests/debuglog_test.o: TESTCXX += -DOPENSHOP_DEBUGTOOLS
 # A target-specific variable is inherited by prerequisites: without this the stamp (a prerequisite of those two objects) would be written

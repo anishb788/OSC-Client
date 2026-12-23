@@ -375,7 +375,7 @@ void drawBottomBar(Ui& ui) {
 
 bool backButton(Ui& ui, std::string_view label) {
 	float H = (float)ui.g.height();
-	Rect r{theme::margin, H - theme::bottomBarH + 12, 132, 40};
+	Rect r{theme::margin, H - theme::bottomBarH + 12, kBackButtonW, 40};
 	bool clicked = pillButton(ui, makeId("bottom:back"), r, label, {.icon = Icon::ChevronLeft, .fontSize = 17});
 	return clicked || ui.pressed(BTN_BACK);
 }

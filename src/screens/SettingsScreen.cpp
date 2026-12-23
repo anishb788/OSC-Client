@@ -29,6 +29,7 @@ public:
 			[&app] { return app.settings().musicOn; },
 			[] { audio::toggleMusic(); },
 		}));
+		rows_.push_back(makeHelpRow([&app] { app.push(makeHelpScreen()); })); // pushing Help does not save; Back from Settings does
 	}
 
 	void draw(App& app, Ui& ui) override {

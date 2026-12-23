@@ -33,6 +33,18 @@ SettingRow makeMusicRow(MusicHooks h) {
 	return r;
 }
 
+SettingRow makeHelpRow(std::function<void()> open) {
+	SettingRow r;
+	r.id = "help";
+	r.icon = Icon::Help;
+	r.title = "Help";
+	r.section = Section::Info;
+	r.kind = Kind::Navigate;
+	r.subtitle = [] { return std::string(kHelpSubtitle); };
+	r.action = std::move(open);
+	return r;
+}
+
 float columnInset(float W) {
 	if (W >= 800) return 120;
 	return std::max(24.0f, std::round(W * 0.08f)); // 51 at 640

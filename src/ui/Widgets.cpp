@@ -70,7 +70,8 @@ bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& s
 	// Cut to the button at rest (r.w), not to the hover-grown g: the label would otherwise be ellipsized at a new width on each frame of the hover animation,
 	// every one a new text texture (Increment 18 Part 4).
 	float total = std::min(iconSize + gap + tw, r.w - 24 - badgeW);
-	float x = spec.leftAlign ? g.x + spec.padLeft : g.cx() - total / 2;
+	// A left-aligned label is anchored to the button at rest (r.x), so it does not slide 2 px left as the hover grows the pill.
+	float x = spec.leftAlign ? r.x + spec.padLeft : g.cx() - total / 2;
 	if (icon) {
 		ui.g.icon(*icon, {x, g.cy() - iconSize / 2 + dy, iconSize, iconSize}, spec.iconColor.value_or(fg));
 		x += iconSize + gap;

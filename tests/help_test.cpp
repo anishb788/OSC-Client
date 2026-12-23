@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// M4 Increment 4c: the Help text (screens/HelpContent) and its layout (ui/HelpLayout) on a fake monospace font. Checks that every topic has content, that
+// the wording rules hold (plain HTTP only: no mention of connection security; "checked" and "damaged" for the file checks), that the Controls table
+// matches what platform::poll maps (written out here as the expected rows), and that the layout never trims text, never overlaps lines and fits
+// the width at 640x480 and 854x480.
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <set>
+#include <string>
+
+#include "Check.h"
+#include "screens/HelpContent.h"
+#include "ui/HelpLayout.h"
+
+using namespace helpcontent;
+
+namespace {
+// 7 px a character at 14-15 pt, scaled with the point size, and bold a little wider: a fair stand-in for the real font.
+int fakeWidth(helplayout::Style s, std::string_view t) {
+	const auto sp = helplayout::spec(s);
+	return (int)std::ceil((double)t.size() * sp.pt * 0.5 * (sp.bold ? 1.08 : 1.0));
+}
+
+std::string lower(std::string s) {
+	for (char& c : s) c = (char)std::tolower((unsigned char)c);
+	return s;
+}
+
+std::string allText(Topic t) {
+	std::string s;
+	for (const Block& b : topicBlocks(t)) s += b.text + "\n";
+	if (t == Topic::Controls)
+		for (const ControlRow& r : controlRows()) {
+			for (const std::string& c : r.wii) s += c + " ";
+			for (const std::string& c : r.classic) s += c + " ";
+			s += r.action + "\n";
+		}
+	return s;
+}
+
+// True when `w` occurs in `text` at the start of a word (a letter-run) and, except for the stems, ends there too.
+bool hasWord(const std::string& text, const std::string& w) {
+	const bool stem = w == "verif" || w == "encrypt" || w == "tamper";   // entries meant as stems: verify, encrypted, tampering
+	for (size_t at = text.find(w); at != std::string::npos; at = text.find(w, at + 1)) {
+		const bool startOk = at == 0 || !std::isalpha((unsigned char)text[at - 1]);
+		const size_t end = at + w.size();
+		const bool endOk = stem || end >= text.size() || !std::isalpha((unsigned char)text[end]);
+		if (startOk && endOk) return true;
+	}
+	return false;
+}
+
+void testTopics() {
+	CHECK(std::string(topicTitle(Topic::Controls)) == "Controls" && std::string(topicTitle(Topic::Installing)) == "Installing apps");
+	CHECK(std::string(topicTitle(Topic::Music)) == "Background music" && std::string(topicTitle(Topic::Troubleshooting)) == "Troubleshooting");
+	for (int i = 0; i < kTopicCount; i++) {
+		const auto& b = topicBlocks((Topic)i);
+		CHECK(!b.empty());
+		int tables = 0;
+		for (const Block& x : b) {
+			if (x.kind == BlockKind::Table) tables++;
+			else CHECK(!x.text.empty());
+		}
+		CHECK(tables == (i == (int)Topic::Controls ? 1 : 0));
+	}
+	// Controls ends with the keyboard line.
+	CHECK(topicBlocks(Topic::Controls).back().text == "A USB keyboard can type in Search.");
+}
+
+void testWording() {
+	// The words tools/wording_check.py bans, plus anything about the connection's security or a web address scheme.
+	const char* banned[] = {"secure", "security", "verif", "tamper", "safe", "https", "http", "encrypt", "ssl", "tls", "certificate"};
+	for (int i = 0; i < kTopicCount; i++) {
+		// Whole words (and words that begin with a stem such as "verif"), not substrings, so an innocent word such as "unsafely" or "tlsx" never trips it.
+		const std::string t = lower(allText((Topic)i));
+		for (const char* w : banned) CHECK(!hasWord(t, w));
+	}
+	// The topic that describes installs names the shipped features, in the words the screens use.
+	const std::string inst = allText(Topic::Installing);
+	for (const char* need : {"Download", "Update", "Update all", "Download anyway", "Delete", "Replace", "Retry", "Cancel", "Remove", "SD card", "USB drive",
+	                         "downloaded and checked", "nothing is removed", "removed completely", "Clear finished", "Nothing was changed"})
+		CHECK(inst.find(need) != std::string::npos);
+	const std::string tr = allText(Topic::Troubleshooting);
+	for (const char* need : {"The shop's file doesn't match its listing right now", "The download was damaged", "No SD card or USB drive found", "Not enough space",
+	                         "isn't connected to the internet", "Couldn't refresh", "Could not load the catalog"})
+		CHECK(tr.find(need) != std::string::npos);
+	for (const char* need : {"Install anyway", "Update anyway", "Up next", "Finished", "the download arrow", "the circular arrows",
+	                         "My settings are forgotten", "also keeps files in a folder this app needs", "can't be removed completely",
+	                         "has no saved copy of the catalog", "queues the updates"})
+		CHECK((inst + tr).find(need) != std::string::npos);
+	CHECK(allText(Topic::Music).find("bgm.mp3") != std::string::npos);
+	// No "..." or ellipsis character anywhere: the text is complete, never cut.
+	for (int i = 0; i < kTopicCount; i++) CHECK(allText((Topic)i).find("...") == std::string::npos);
+}
+
+void testControlsTable() {
+	CHECK(std::string(kControlHeaders[0]) == "Wii Remote" && std::string(kControlHeaders[1]) == "Classic Controller" && std::string(kControlHeaders[2]) == "Action");
+	const auto& r = controlRows();
+	using V = std::vector<std::string>;
+	// What platform::poll maps on the Wii (Platform.cpp): A and Classic A confirm, B back, D-pads, + / - and Classic FULL_R / FULL_L = + / -, 1 = music
+	// (no Classic music button), HOME and Classic HOME = the exit menu.
+	CHECK(r.size() == 7);
+	CHECK(r[0].wii == V{"Point + A"} && r[0].classic == V{"A"} && r[0].action == "Select");
+	CHECK(r[1].wii == V{"D-pad"} && r[1].classic == V{"D-pad"});
+	CHECK(r[2].wii == V{"B"} && r[2].classic == V{"B"} && r[2].action == "Back");
+	CHECK(r[3].wii == V{"+"} && r[3].classic == (V{"+", "R"}));
+	CHECK(r[4].wii == V{"-"} && r[4].classic == (V{"-", "L"}));
+	CHECK(r[5].wii == V{"1"} && r[5].classic.empty());
+	CHECK(r[6].wii == V{"HOME"} && r[6].classic == V{"HOME"});
+}
+
+bool overlap(float a0, float a1, float b0, float b1) { return a0 < b1 - 0.01f && b0 < a1 - 0.01f; }
+
+void testLayout(float width) {
+	for (int i = 0; i < kTopicCount; i++) {
+		const helplayout::Doc d = helplayout::build(topicBlocks((Topic)i), controlRows(), width, fakeWidth);
+		CHECK(!d.runs.empty() && d.height > 0);
+		// Every word of every block is somewhere in the runs, in order: wrapping never drops or trims text.
+		std::string joined;
+		for (const helplayout::Run& r : d.runs) joined += r.text + " ";
+		size_t at = 0;
+		bool inOrder = true;
+		for (const Block& b : topicBlocks((Topic)i)) {
+			if (b.kind == BlockKind::Table) continue;
+			size_t p = 0;
+			while (p < b.text.size()) {
+				size_t e = b.text.find(' ', p);
+				if (e == std::string::npos) e = b.text.size();
+				const std::string w = b.text.substr(p, e - p);
+				if (!w.empty()) {
+					const size_t f = joined.find(w, at);
+					if (f == std::string::npos) { inOrder = false; break; }
+					at = f + w.size();
+				}
+				p = e + 1;
+			}
+		}
+		CHECK(inOrder);
+		CHECK(joined.find("...") == std::string::npos);
+		for (const helplayout::Run& r : d.runs) {
+			// Inside the column; a run never wider than it (a single word wider than the column is the only exception, and there is none).
+			CHECK(r.x >= 0 && r.y >= 0 && r.y + helplayout::lineHeight(r.style) <= d.height + 0.5f);
+			CHECK(r.x + (float)fakeWidth(r.style, r.text) <= width + 0.5f);
+		}
+		// Runs of the same column on different lines never overlap vertically (two runs at the same x are never on top of each other).
+		std::set<std::pair<int, int>> seen;
+		for (const helplayout::Run& r : d.runs) {
+			const bool fresh = seen.insert({(int)std::lround(r.x), (int)std::lround(r.y)}).second;
+			CHECK(fresh);
+		}
+		for (size_t a = 0; a < d.runs.size(); a++)
+			for (size_t b = a + 1; b < d.runs.size(); b++) {
+				const auto &p = d.runs[a], &q = d.runs[b];
+				if (std::fabs(p.x - q.x) > 0.01f) continue;
+				CHECK(!overlap(p.y, p.y + helplayout::lineHeight(p.style), q.y, q.y + helplayout::lineHeight(q.style)));
+			}
+		for (const Rect& c : d.caps) CHECK(c.x >= 0 && c.right() <= width + 0.5f && c.bottom() <= d.height + 0.5f);
+		// Heights grow as the column narrows (more wrapping), and a taller topic scrolls in the card at 480 high (324 - 20 = 304).
+		const helplayout::Doc narrow = helplayout::build(topicBlocks((Topic)i), controlRows(), width * 0.8f, fakeWidth);
+		CHECK(narrow.height >= d.height - 0.01f);
+	}
+}
+
+void testScrollAndTable() {
+	const float w640 = 640 - 254 - 24 - 28 - helplayout::kScrollGap;   // the card's text width at 640
+	const helplayout::Doc c = helplayout::build(topicBlocks(Topic::Controls), controlRows(), w640, fakeWidth);
+	CHECK(c.caps.size() >= 11);               // every button name has a key cap
+	CHECK(c.rules.size() == 8);               // under the header and under each of the 7 rows
+	CHECK(c.height < 400);                    // the table topic is about a screenful at 640x480 (it may scroll a little)
+	const helplayout::Doc t = helplayout::build(topicBlocks(Topic::Troubleshooting), controlRows(), w640, fakeWidth);
+	const helplayout::Doc i = helplayout::build(topicBlocks(Topic::Installing), controlRows(), w640, fakeWidth);
+	CHECK(t.height > 304 && i.height > 304);  // these two scroll
+	// A "None" run for the Classic's missing music button, and the "or" between two caps.
+	bool none = false, orRun = false;
+	for (const helplayout::Run& r : c.runs) { none |= r.text == "None"; orRun |= r.text == "or"; }
+	CHECK(none && orRun);
+	// B in the card returns to the topics only with the D-pad; with the pointer in use B leaves (the card has focus just from hovering).
+	CHECK(helplayout::backReturnsToTopics(true, false));
+	CHECK(!helplayout::backReturnsToTopics(true, true));
+	CHECK(!helplayout::backReturnsToTopics(false, false) && !helplayout::backReturnsToTopics(false, true));
+	// Empty input.
+	const helplayout::Doc e = helplayout::build({}, {}, 300, fakeWidth);
+	CHECK(e.runs.empty() && e.height == 0);
+}
+} // namespace
+
+int main() {
+	testTopics();
+	testWording();
+	testControlsTable();
+	testLayout(362 - 28 - helplayout::kScrollGap);
+	testLayout(576 - 28 - helplayout::kScrollGap);
+	testScrollAndTable();
+	return checkReport("help_test");
+}

@@ -235,9 +235,30 @@ void testMusicRow() {
 	std::vector<SettingRow> rows{r};
 	CHECK(layout(rows, 854, 480).headings.empty());
 }
+
+void testHelpRow() {
+	int opened = 0;
+	const SettingRow h = makeHelpRow([&] { opened++; });
+	CHECK(h.id == "help" && h.title == "Help" && h.kind == Kind::Navigate && h.section == Section::Info && h.icon == Icon::Help);
+	CHECK(h.isEnabled() && h.subtitleText() == kHelpSubtitle);
+	h.activate();
+	CHECK(opened == 1);
+	makeHelpRow({}).activate(); // an empty action never crashes
+	// Listed first, it still comes after Background music, and with one row in each section there are no headings (the 4b headings are unchanged).
+	const SettingRow m = makeMusicRow({});
+	for (float w : {854.0f, 640.0f}) {
+		std::vector<SettingRow> rows{h, m};
+		const Layout l = layout(rows, w, 480);
+		CHECK(l.order.size() == 2 && rows[l.order[0]].id == "music" && rows[l.order[1]].id == "help");
+		CHECK(l.headings.empty() && !l.scrolls());
+		// The subtitle fits in at most two lines' worth of room at 14 px (about 7 px a character): 53 characters in the text column.
+		CHECK(textWidth(l.colW, Kind::Navigate) * 2 >= (float)std::string(kHelpSubtitle).size() * 7.5f);
+	}
+}
 } // namespace
 
 int main() {
+	testHelpRow();
 	testMusicRow();
 	testOneRow();
 	testThreeRows();

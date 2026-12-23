@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "ui/HelpLayout.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "gfx/Wrap.h"
+
+namespace helplayout {
+
+StyleSpec spec(Style s) {
+	switch (s) {
+	case Style::Heading: return {true, 17};
+	case Style::Para: return {false, 15};
+	case Style::Note: return {false, 14};
+	case Style::TableHead: return {true, 13};
+	case Style::Cap: return {true, 13};
+	case Style::Cell: return {false, 13};
+	case Style::Muted: return {false, 13};
+	}
+	return {false, 15};
+}
+
+float lineHeight(Style s) { return std::round((float)spec(s).pt * 1.4f); }
+
+namespace {
+std::vector<std::string> wrapped(const MeasureFn& m, Style st, std::string_view text, float w) {
+	textwrap::Wrapper wr([&](std::string_view s) { return m(st, s); }, text, std::max(1, (int)w));
+	wr.step();
+	return wr.lines();
+}
+
+void table(Doc& d, float& y, const std::vector<helpcontent::ControlRow>& rows, float width, const MeasureFn& m) {
+	// The two button columns are as wide as their widest cell (key caps in one line) or their longest header word; the Action column gets the rest.
+	auto colW = [&](int col) {
+		const std::string header = helpcontent::kControlHeaders[col];
+		float w = (float)m(Style::TableHead, header.substr(0, header.find(' ')));   // the header's first word
+		if (col == 0) w = std::max(w, (float)m(Style::TableHead, "Remote"));
+		if (col == 1) w = std::max(w, (float)m(Style::TableHead, "Controller"));
+		for (const helpcontent::ControlRow& r : rows) {
+			const std::vector<std::string>& list = col == 0 ? r.wii : r.classic;
+			float cell = 0;
+			for (size_t i = 0; i < list.size(); i++) cell += (float)m(Style::Cap, list[i]) + 2 * kCapPadX + (i ? (float)m(Style::Muted, "or") + 2 * kCapGap : 0.0f);
+			w = std::max(w, cell);
+		}
+		return std::ceil(w);
+	};
+	const float w0 = std::min(colW(0), std::floor(width * 0.34f)), w1 = std::min(colW(1), std::floor(width * 0.34f)), w2 = width - w0 - w1 - 2 * kColGap;
+	const float cx[3] = {0, w0 + kColGap, w0 + w1 + 2 * kColGap}, cw[3] = {w0, w1, w2};
+	auto rule = [&](float at) { d.rules.push_back({0, at, width, 1}); };
+
+	// Header: each title wraps inside its column.
+	float hh = 0;
+	for (int c = 0; c < 3; c++) {
+		float yy = y;
+		for (const std::string& ln : wrapped(m, Style::TableHead, helpcontent::kControlHeaders[c], cw[c])) {
+			d.runs.push_back({cx[c], yy, Style::TableHead, ln});
+			yy += lineHeight(Style::TableHead);
+		}
+		hh = std::max(hh, yy - y);
+	}
+	y += hh + 6;
+	rule(y);
+	y += 6;
+
+	// Key caps flow left to right inside their column and wrap to a new line when the next one would not fit.
+	auto caps = [&](const std::vector<std::string>& list, float x0, float w, float top) {
+		if (list.empty()) {
+			const float lh = lineHeight(Style::Muted);
+			d.runs.push_back({x0, top + (kCapH - lh) / 2, Style::Muted, "None"});
+			return kCapH;
+		}
+		float x = 0, yy = top;
+		for (size_t i = 0; i < list.size(); i++) {
+			const float cwid = (float)m(Style::Cap, list[i]) + 2 * kCapPadX;
+			float orW = 0;
+			if (i) orW = (float)m(Style::Muted, "or") + 2 * kCapGap;
+			if (i && x + orW + cwid > w) { x = 0; yy += kCapH + 4; orW = 0; }
+			else if (i) {
+				const float lh = lineHeight(Style::Muted);
+				d.runs.push_back({x0 + x + kCapGap, yy + (kCapH - lh) / 2, Style::Muted, "or"});
+				x += orW;
+			}
+			d.caps.push_back({x0 + x, yy, cwid, kCapH});
+			const float lh = lineHeight(Style::Cap);
+			d.runs.push_back({x0 + x + kCapPadX, yy + (kCapH - lh) / 2, Style::Cap, list[i]});
+			x += cwid;
+		}
+		return yy + kCapH - top;
+	};
+
+	for (const helpcontent::ControlRow& r : rows) {
+		const float top = y;
+		float h = std::max(caps(r.wii, cx[0], cw[0], top), caps(r.classic, cx[1], cw[1], top));
+		const std::vector<std::string> act = wrapped(m, Style::Cell, r.action, cw[2]);
+		const float lh = lineHeight(Style::Cell);
+		const float ah = lh * (float)act.size();
+		const float off = ah < kCapH ? (kCapH - ah) / 2 : 0;
+		for (size_t i = 0; i < act.size(); i++) d.runs.push_back({cx[2], top + off + lh * (float)i, Style::Cell, act[i]});
+		h = std::max(h, off + ah);
+		y += h + 6;
+		rule(y - 3);
+	}
+}
+} // namespace
+
+Doc build(const std::vector<helpcontent::Block>& blocks, const std::vector<helpcontent::ControlRow>& rows, float width, const MeasureFn& measure) {
+	using helpcontent::BlockKind;
+	Doc d;
+	float y = 0;
+	bool first = true;
+	for (const helpcontent::Block& b : blocks) {
+		switch (b.kind) {
+		case BlockKind::Heading: {
+			if (!first) y += kHeadingGapAbove;
+			for (const std::string& ln : wrapped(measure, Style::Heading, b.text, width)) {
+				d.runs.push_back({0, y, Style::Heading, ln});
+				y += lineHeight(Style::Heading);
+			}
+			y += 2;
+			break;
+		}
+		case BlockKind::Para:
+		case BlockKind::Note: {
+			const Style st = b.kind == BlockKind::Para ? Style::Para : Style::Note;
+			for (const std::string& ln : wrapped(measure, st, b.text, width)) {
+				d.runs.push_back({0, y, st, ln});
+				y += lineHeight(st);
+			}
+			y += kParaGap;
+			break;
+		}
+		case BlockKind::Table:
+			if (!first) y += 4;
+			table(d, y, rows, width, measure);
+			y += 4;
+			break;
+		}
+		first = false;
+	}
+	d.height = y;
+	return d;
+}
+
+} // namespace helplayout

@@ -1199,6 +1199,8 @@ const char* exitLabel() { return "Exit"; }
 
 const char* musicToggleHint() { return "Press 1 to toggle music"; }
 
+const char* scrollHint() { return "Press + / - to scroll"; }
+
 void poll(Input& in, float dt, int layoutW) {
 	in = Input{};
 	SDL_Event e;
@@ -1218,6 +1220,7 @@ void poll(Input& in, float dt, int layoutW) {
 	WPADData* d = WPAD_Data(0);
 	uint32_t h = d ? d->btns_h : 0;
 	uint32_t held = in.enterKey ? (uint32_t)BTN_CONFIRM : 0u;
+	// KEEP IN STEP: Help > Controls (src/screens/HelpContent.cpp) lists these buttons; update it with any mapping change here.
 	auto map = [&](uint32_t wpad, uint32_t btn) { if (h & wpad) held |= btn; };
 	map(WPAD_BUTTON_A, BTN_CONFIRM);
 	map(WPAD_BUTTON_B, BTN_BACK);
@@ -1289,6 +1292,8 @@ bool widescreen() {
 const char* exitLabel() { return "Quit"; }
 
 const char* musicToggleHint() { return "Press F2 to toggle music"; }
+
+const char* scrollHint() { return "Press Page Down / Page Up to scroll"; }
 
 void poll(Input& in, float dt, int layoutW) {
 	(void)layoutW;

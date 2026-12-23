@@ -132,6 +132,8 @@ const std::string& dataDir();
 const char* exitLabel();
 // The music key as the hint on Home names it: "Press 1 to toggle music" (Wii) / "Press F2 to toggle music" (PC).
 const char* musicToggleHint();
+// The page-scroll keys as Help's hint names them: "Press + / - to scroll" (Wii) / "Press Page Down / Page Up to scroll" (PC).
+const char* scrollHint();
 // Writes `data` to `path` atomically: "<path>.tmp" first, then it replaces the target (libfat cannot rename over an
 // existing file, so the old one is parked as .bak meanwhile). Logs failures; returns false on error.
 bool writeFile(const std::string& path, const std::string& data);

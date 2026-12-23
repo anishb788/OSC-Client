@@ -97,4 +97,8 @@ struct MusicHooks {
 };
 SettingRow makeMusicRow(MusicHooks h);
 
+// The Help row (M4 Increment 4c): Info section, Navigate; `open` pushes the Help screen. Approved wording: the title "Help" and kHelpSubtitle.
+inline constexpr const char* kHelpSubtitle = "Controls, installing apps, and fixing common problems";
+SettingRow makeHelpRow(std::function<void()> open);
+
 } // namespace settingsrows

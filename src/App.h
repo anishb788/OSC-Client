@@ -419,6 +419,7 @@ std::unique_ptr<Screen> makeSearchScreen();
 std::unique_ptr<Screen> makeDownloadsScreen();
 // The Settings screen (M4 Increment 4b): App::openSettings() pushes it. Background music today; one entry per later setting.
 std::unique_ptr<Screen> makeSettingsScreen(App& app);
+std::unique_ptr<Screen> makeHelpScreen();
 // The My apps screen (Increments 14 and 14a): the apps on the apps device, Updates / All installed, Update all. App::openMyApps() pushes it.
 std::unique_ptr<Screen> makeMyAppsScreen();
 #ifdef OPENSHOP_DEBUGTOOLS

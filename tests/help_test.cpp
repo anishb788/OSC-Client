@@ -12,6 +12,7 @@
 #include "Check.h"
 #include "screens/HelpContent.h"
 #include "ui/HelpLayout.h"
+#include "ui/ScrollPane.h"
 
 using namespace helpcontent;
 
@@ -163,7 +164,7 @@ void testLayout(float width) {
 }
 
 void testScrollAndTable() {
-	const float w640 = 640 - 254 - 24 - 28 - helplayout::kScrollGap;   // the card's text width at 640
+	const float w640 = 640 - 254 - 24 - 28 - scrollpane::kScrollGap;   // the card's text width at 640
 	const helplayout::Doc c = helplayout::build(topicBlocks(Topic::Controls), controlRows(), w640, fakeWidth);
 	CHECK(c.caps.size() >= 11);               // every button name has a key cap
 	CHECK(c.rules.size() == 8);               // under the header and under each of the 7 rows
@@ -189,8 +190,8 @@ int main() {
 	testTopics();
 	testWording();
 	testControlsTable();
-	testLayout(362 - 28 - helplayout::kScrollGap);
-	testLayout(576 - 28 - helplayout::kScrollGap);
+	testLayout(362 - 28 - scrollpane::kScrollGap);
+	testLayout(576 - 28 - scrollpane::kScrollGap);
 	testScrollAndTable();
 	return checkReport("help_test");
 }

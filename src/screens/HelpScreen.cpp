@@ -5,7 +5,6 @@
 // drawn, so opening a topic or scrolling creates at most a screenful of text textures.
 //   Right or A on a topic that scrolls moves focus into the card; Left or B moves it back to the topics; B on a topic goes back to Settings.
 #include <algorithm>
-#include <cmath>
 #include <memory>
 #include <string>
 
@@ -14,6 +13,7 @@
 #include "platform/Platform.h"
 #include "screens/HelpContent.h"
 #include "ui/HelpLayout.h"
+#include "ui/ScrollPane.h"
 #include "ui/Widgets.h"
 
 namespace {
@@ -64,14 +64,13 @@ public:
 		if (!doc_ || docTopic_ != selected_ || docW_ != (int)view.w) {
 			Text* text = &ui.t;
 			doc_ = std::make_unique<helplayout::Doc>(helplayout::build(
-				helpcontent::topicBlocks((Topic)selected_), helpcontent::controlRows(), view.w - helplayout::kScrollGap,
+				helpcontent::topicBlocks((Topic)selected_), helpcontent::controlRows(), view.w - scrollpane::kScrollGap,
 				[text](Style s, std::string_view str) { const auto sp = helplayout::spec(s); return text->width(sp.bold ? Font::Bold : Font::Medium, sp.pt, str); }));
 			docTopic_ = selected_;
 			docW_ = (int)view.w;
 		}
 		const float maxScroll = std::max(0.0f, doc_->height - view.h);
 		const bool scrolls = maxScroll > 0;
-		target_ = std::clamp(target_, 0.0f, maxScroll);
 
 		// The card is one focus target when its topic scrolls. Its D-pad rect reaches the screen's bottom so Down does not slide to the Back pill.
 		if (scrolls) {
@@ -83,30 +82,12 @@ public:
 		inContent_ = scrolls && ui.focused(contentId);
 
 		// Scrolling: D-pad Up / Down (only inside the card), + / - (page), the wheel.
-		const float lh = helplayout::lineHeight(Style::Para);
-		if (scrolls) {
-			const uint32_t nav = ui.unhandledNav();
-			if (inContent_ && (nav & BTN_UP)) target_ -= lh * 2;
-			if (inContent_ && (nav & BTN_DOWN)) target_ += lh * 2;
-			if (ui.pressed(BTN_PLUS)) target_ += view.h - lh * 1.5f;
-			if (ui.pressed(BTN_MINUS)) target_ -= view.h - lh * 1.5f;
-			if (ui.wheel()) target_ -= lh * 3 * (float)ui.wheel();
-			target_ = std::clamp(target_, 0.0f, maxScroll);
-		}
-		shown_ = approach(shown_, target_, 18.0f, ui.dt);
-		if (std::abs(shown_ - target_) < 0.3f) shown_ = target_;
-		const float scroll = std::round(shown_);
+		const float scroll = scroll_.update(ui, maxScroll, view.h, helplayout::lineHeight(Style::Para), inContent_);
 
 		// No highlight for a pointer resting on the card: it is not a button (the D-pad focus ring still shows).
 		drawCard(ui, card, scrolls && !ui.pointerMode() ? ui.hover(contentId) : 0.0f, 14);
 		drawDoc(ui, view, scroll);
-		if (scrolls) {
-			const float trackY = card.y + 14, trackH = card.h - 28;
-			const float thumbH = std::max(16.0f, trackH * view.h / doc_->height);
-			const float thumbY = trackY + (trackH - thumbH) * (scroll / maxScroll);
-			ui.g.fillRoundRect({card.right() - 11, trackY, 4, trackH}, 2, theme::border.withAlpha(0.6f));
-			ui.g.fillRoundRect({card.right() - 11, thumbY, 4, thumbH}, 2, theme::accent);
-		}
+		if (scrolls) scrollpane::drawBar(ui, card, scroll, view.h, doc_->height);
 
 		// Bottom bar. B inside the card goes back to the topics (D-pad use only: a pointer resting on the card focuses it, and B must still
 		// leave); anywhere else (and the Back pill) it leaves.
@@ -125,7 +106,7 @@ public:
 	}
 
 private:
-	void resetScroll() { shown_ = target_ = 0; }
+	void resetScroll() { scroll_.reset(); }
 
 	void drawDoc(Ui& ui, const Rect& view, float scroll) {
 		ui.g.pushClip(view.inset(-4, -2));
@@ -158,7 +139,7 @@ private:
 	int selected_ = 0;       // the topic shown
 	std::unique_ptr<helplayout::Doc> doc_;
 	int docTopic_ = -1, docW_ = 0;
-	float shown_ = 0, target_ = 0;
+	scrollpane::State scroll_;
 	bool inContent_ = false, wantContent_ = false;
 };
 } // namespace

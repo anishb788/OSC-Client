@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Scrolling of a text card (M4 Increment 4d), shared by the Credits and Licenses screens: the target offset moved by D-pad Up / Down (two lines), + / -
+// Scrolling of a text card (M4 Increment 4d), shared by the Credits, Licenses and Help screens: the target offset moved by D-pad Up / Down (two lines), + / -
 // (a page less one and a half lines) and the wheel (three lines), clamped, eased toward, and a scroll bar. The pure part (`moved`) is host-tested.
-// Help (4c) has its own copy of the same rules; it was left as it was.
 #pragma once
 #include <algorithm>
 #include <cmath>

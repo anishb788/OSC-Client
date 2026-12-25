@@ -298,6 +298,11 @@ private:
 	// once a second and draws them. No focus, no input.
 	void drawDebugOverlay(double frameMs);
 	diag::Overlay overlay_;
+#ifdef OPENSHOP_DEBUGTOOLS
+	void musicDemoTick(); // musicdemo= (M4 5)
+	size_t musicDemoStep_ = 0; // actions run so far
+	uint32_t musicDemoAt_ = 0; // when the last one ran (0 = not started)
+#endif
 	// ---- leaving (Increment 16) ----
 	bool jobsActive() const { return jobs_.snapshot().active > 0; } // a user job is queued or running
 	void openExitMenu();

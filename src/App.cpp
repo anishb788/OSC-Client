@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <set>
 
@@ -173,13 +174,15 @@ bool App::init(int argc, char** argv) {
 	opts = DevOptions::load(platform::dataDir());
 #endif
 	settings_ = Settings::load(platform::dataDir()); // also moves M3's appsdevice.ini into settings.ini
-	audio::init(opts.bgmPath.empty() ? platform::dataDir() : opts.bgmPath, opts.audioBuf, opts.musicRam, settings_.musicOn); // after the dev options: audiobuf= (Increment 17)
+	audio::init(opts.bgmPath.empty() ? platform::dataDir() : opts.bgmPath, opts.audioBuf, opts.musicRam,
+	            {settings_.musicOn, settings_.musicVolume, settings_.sfxVolume, settings_.musicTrack, settings_.playMode}); // after the dev options: audiobuf= (Increment 17)
 #ifndef OPENSHOP_DEBUGTOOLS
 	if (opts.quitAfterMs >= 0 || opts.closeAfterMs >= 0 || opts.resetAfterMs >= 0 || opts.powerOffAfterMs >= 0)
 		LOG("Dev options: quitafter=, closeafter=, resetafter= and poweroffafter= only work in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 	if (!opts.replaceAnswer.empty()) LOG("Dev options: replaceanswer= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 	if (!opts.logPath.empty()) LOG("Dev options: logpath= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 	if (opts.logMem) LOG("Dev options: logmem= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
+	if (!opts.musicDemo.empty()) LOG("Dev options: musicdemo= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 #endif
 	platform::initConsole(opts.console); // after the dev options: the console= override; logs what was detected
 	// The app stays usable without it, but submit() then returns 0 and nothing network-related can run.
@@ -421,6 +424,10 @@ void App::applyBrowseFilter() {
 bool App::saveSettings() {
 	// The HOME menu's pause is not the user's choice (musicEnabled() ignores it). Without a music file the stored choice stays as it was.
 	if (audio::hasMusic()) settings_.musicOn = audio::musicEnabled();
+	settings_.musicVolume = audio::musicVolume();
+	settings_.sfxVolume = audio::sfxVolume();
+	settings_.musicTrack = audio::selectedTrack();
+	settings_.playMode = audio::playMode();
 	const bool ok = settings_.save();
 	appsDevice_.noteSaved(ok);
 	return ok;
@@ -1825,6 +1832,10 @@ void App::run() {
 		if (ui.inputEnabled && (in.pressed & BTN_ONE) && audio::hasMusic()) audio::toggleMusic();
 		if (ui.inputEnabled && !dialog && (in.pressed & BTN_HOME) && !stack.back()->handleHome(*this)) quitPrompt();
 		audio::setMusicSuspended(dialog && dialog->pausesMusic);
+#ifdef OPENSHOP_DEBUGTOOLS
+		if (!opts.musicDemo.empty()) musicDemoTick();
+#endif
+		audio::update(); // a track that ended, a load that finished
 
 		Uint64 drawStart = SDL_GetPerformanceCounter();
 		perfphase::Scope drawScope(perfphase::Draw);
@@ -1968,6 +1979,36 @@ void App::run() {
 		}
 	}
 }
+
+#ifdef OPENSHOP_DEBUGTOOLS
+// musicdemo=<ms>,<action>,...: drives the audio calls that have no Settings row yet, one action every <ms> from the start of the main loop.
+void App::musicDemoTick() {
+	std::vector<std::string> parts;
+	for (size_t at = 0;;) {
+		const size_t comma = opts.musicDemo.find(',', at);
+		parts.push_back(opts.musicDemo.substr(at, comma == std::string::npos ? std::string::npos : comma - at));
+		if (comma == std::string::npos) break;
+		at = comma + 1;
+	}
+	const int every = std::atoi(parts[0].c_str());
+	if (musicDemoStep_ + 1 >= parts.size() || every <= 0) return;
+	const uint32_t now = SDL_GetTicks();
+	if (musicDemoAt_ == 0) musicDemoAt_ = now;
+	if (now - musicDemoAt_ < (uint32_t)every) return;
+	musicDemoAt_ = now;
+	const std::string& action = parts[++musicDemoStep_];
+	const size_t colon = action.find(':');
+	const std::string verb = action.substr(0, colon), arg = colon == std::string::npos ? "" : action.substr(colon + 1);
+	LOG("musicdemo: %s (now playing: %s)", action.c_str(), audio::nowPlaying().c_str());
+	if (verb == "vol") audio::setMusicVolume(std::atoi(arg.c_str()));
+	else if (verb == "sfx") { audio::setSfxVolume(std::atoi(arg.c_str())); audio::play(audio::Sfx::Select); }
+	else if (verb == "next") audio::nextTrack();
+	else if (verb == "toggle") audio::toggleMusic();
+	else if (verb == "track") { if (!audio::setTrack(arg)) LOG("musicdemo: no such track: %s", arg.c_str()); }
+	else if (auto m = musiclib::parsePlayMode(arg); verb == "mode" && m) audio::setPlayMode(*m);
+	else LOG("musicdemo: unknown action %s", action.c_str());
+}
+#endif
 
 void App::drawDebugOverlay(double frameMs) {
 	if (overlay_.addFrame(frameMs)) {

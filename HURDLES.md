@@ -181,7 +181,7 @@ The audio thread reads the music file from the SD card during playback, and thos
 
 ### Fix
 
-Load the whole music file into memory at start-up in all builds, and decode from that copy, so the audio thread does not touch the card during playback. The code is in `src/audio/Audio.cpp` (`loadMusic`).
+Load the whole music file into memory at start-up in all builds, and decode from that copy, so the audio thread does not touch the card during playback. The code is in `src/audio/Audio.cpp` (`loadTrack`; since the M4 music library, tracks after the first are read the same way on a loader thread).
 
 - The cap is 16 MB (`kMaxMusicRam`).
 - It falls back to playing from the card, and logs why, if the file is over the cap, memory runs out, the read is short, or SDL_mixer refuses the in-memory copy.

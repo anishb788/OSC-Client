@@ -10,22 +10,47 @@
 #include <cstring>
 #include <cmath>
 #include <new>
+#include <utility>
 #include <vector>
 
 #include "core/AudioInfo.h"
+#include "core/FileUtil.h"
 #include "core/Log.h"
 #include "core/PerfPhase.h"
 #include "core/ThreadPriority.h"
 
 namespace audio {
 namespace {
+// One loaded track: SDL_mixer's decoder and, unless it plays from the card, the file in memory, which must outlive the decoder.
+// Moving it keeps the buffer where it is.
+struct Track {
+	Mix_Music* music = nullptr;
+	std::vector<uint8_t> data;
+};
+
 bool gOpen = false;
-Mix_Music* gMusic = nullptr;
 bool gMusicOn = true;
-bool gMusicStarted = false; // Mix_PlayMusic has been called (a silent start leaves it false until music is switched on)
+bool gMusicStarted = false; // Mix_PlayMusic has been called for the loaded track (a silent start leaves it false until music is switched on)
 bool gSuspended = false;
+bool gPlayFailed = false; // Mix_PlayMusic refused the loaded track: update() drops it
 Mix_Chunk* gSfx[(int)Sfx::Count] = {};
-std::vector<uint8_t> gMusicData; // The music file held in memory (the default), kept alive while SDL_mixer decodes from it
+
+Track gCur; // the loaded track (main thread only, like everything here that is not atomic)
+int gMusicStep = musiclib::kVolumeSteps, gSfxStep = musiclib::kVolumeSteps;
+bool gInRam = true;
+std::string gDataDir;
+std::atomic<bool> gTrackEnded{false}; // the only thing the finished hook (audio thread) touches
+
+// The loader thread: at most one, loading at most one track besides gCur. The main thread sets it up, then reads `result` only after `done`.
+struct Loader {
+	SDL_Thread* thread = nullptr;
+	std::atomic<bool> done{false}, cancel{false};
+	std::string path;
+	bool inRam = true;
+	Track result;
+} gLoad;
+constexpr size_t kLoaderStack = 128 * 1024; // the MP3 and Vorbis decoders' set-up uses tens of KB of stack
+constexpr size_t kReadSlice = 256 * 1024;   // a load checks for cancel (shutdown) between slices
 
 constexpr int kSynthRate = 48000;
 constexpr int kMusicVolume = MIX_MAX_VOLUME * 55 / 100;
@@ -70,33 +95,24 @@ std::vector<Sint16> chime(float gain) {
 	return out;
 }
 
-// Applies the combined state: music plays only when the user wants it and nothing suspends it.
-void applyMusicState() {
-	if (!gMusic) return;
-	// The Mix_ calls take SDL's audio device lock, which the audio thread holds while its callback runs: perf=1 times the wait (a main-thread stall candidate).
-	perfphase::LockWait wait("Mix_ pause/resume call (audio lock + call)");
-	if (gMusicOn && !gSuspended) {
-		if (!gMusicStarted) { Mix_PlayMusic(gMusic, -1); gMusicStarted = true; } // first switch-on after a silent start
-		else Mix_ResumeMusic();
-	} else if (gMusicStarted) {
-		Mix_PauseMusic();
-	}
-	wait.acquired();
-}
-
 // Converts mono S16 at kSynthRate into the mixer's format.
 Mix_Chunk* makeChunk(const std::vector<Sint16>& pcm) {
 	int freq = 0, channels = 0;
 	Uint16 format = 0;
-	Mix_QuerySpec(&freq, &format, &channels);
+	if (Mix_QuerySpec(&freq, &format, &channels) == 0) {
+		LOG("Audio: Mix_QuerySpec: %s", Mix_GetError());
+		return nullptr;
+	}
 	SDL_AudioCVT cvt;
 	if (SDL_BuildAudioCVT(&cvt, AUDIO_S16SYS, 1, kSynthRate, format, (Uint8)channels, freq) < 0) return nullptr;
 	cvt.len = (int)(pcm.size() * sizeof(Sint16));
 	cvt.buf = (Uint8*)SDL_malloc(cvt.len * cvt.len_mult);
+	if (!cvt.buf) return nullptr;
 	SDL_memcpy(cvt.buf, pcm.data(), cvt.len);
 	if (cvt.needed) SDL_ConvertAudio(&cvt);
 	Mix_Chunk* c = Mix_QuickLoad_RAW(cvt.buf, cvt.needed ? cvt.len_cvt : cvt.len);
 	if (c) c->allocated = 1; // let Mix_FreeChunk free the buffer
+	else SDL_free(cvt.buf);
 	return c;
 }
 
@@ -297,50 +313,179 @@ Mix_Music* loadFromFile(const std::string& path) {
 #endif
 }
 
-// Opens the music file as SDL_mixer's source. By default (inRam; musicram=0 turns it off) the whole file is read first (at most kMaxMusicRam) and SDL_mixer
+// Loads one track. By default (inRam; musicram=0 turns it off) the whole file is read first (at most kMaxMusicRam) and SDL_mixer
 // decodes from that copy, so the audio thread never reads the card; on any failure (too big, no memory, a short read, SDL_mixer refusing the copy) the copy is
-// released, the reason is logged and the file is played from the card.
-Mix_Music* loadMusic(const std::string& path, bool inRam) {
-	if (!inRam) return loadFromFile(path);
+// released, the reason is logged and the file is played from the card. An empty result: the file cannot be played (or `cancel` was set).
+// Runs on the loader thread (on the main thread only for the first track, before the first frame); touches no state but the Track it returns.
+Track loadTrack(const std::string& path, bool inRam, const std::atomic<bool>* cancel, const char* where) {
+	perfphase::IoScope perfIo("track read", path); // counts only on the main thread: a perf=1 file-call line naming this would be a fault
+	Track t;
+	if (!inRam) {
+		t.music = loadFromFile(path);
+		return t;
+	}
 	const uint32_t t0 = SDL_GetTicks();
 	SDL_RWops* rw = SDL_RWFromFile(path.c_str(), "rb");
-	if (!rw) return nullptr;
+	if (!rw) return t;
 	const Sint64 size = SDL_RWsize(rw);
 	bool ok = size > 0 && size <= kMaxMusicRam;
 	if (!ok) LOG("Background music: %s is %lld bytes (limit for loading into memory: %lld); playing from the card instead", path.c_str(), (long long)size, (long long)kMaxMusicRam);
 	if (ok) {
 		try {
-			gMusicData.reserve((size_t)size);
-			gMusicData.resize((size_t)size);
-			ok = SDL_RWread(rw, gMusicData.data(), 1, (size_t)size) == (size_t)size;
-			if (!ok) LOG("Background music: short read of %s into memory after %u ms; playing from the card instead", path.c_str(), (unsigned)(SDL_GetTicks() - t0));
+			t.data.reserve((size_t)size);
+			t.data.resize((size_t)size);
+			size_t got = 0;
+			while (got < (size_t)size) {
+				if (cancel && cancel->load()) break;
+				const size_t n = SDL_RWread(rw, t.data.data() + got, 1, std::min(kReadSlice, (size_t)size - got));
+				if (n == 0) break;
+				got += n;
+			}
+			ok = got == (size_t)size;
+			if (!ok && !(cancel && cancel->load())) LOG("Background music: short read of %s into memory after %u ms; playing from the card instead", path.c_str(), (unsigned)(SDL_GetTicks() - t0));
 		} catch (const std::bad_alloc&) {
 			ok = false;
 			LOG("Background music: no memory for %lld bytes of %s (after %u ms); playing from the card instead", (long long)size, path.c_str(), (unsigned)(SDL_GetTicks() - t0));
 		}
 	}
 	SDL_RWclose(rw);
-	if (!ok) {
-		std::vector<uint8_t>().swap(gMusicData);
-		return loadFromFile(path);
-	}
-	LOG("Background music: %s is in memory (%zu KB, read in %u ms); the audio thread does not read the card", path.c_str(), gMusicData.size() / 1024, (unsigned)(SDL_GetTicks() - t0));
+	if (cancel && cancel->load()) return Track{};
+	if (ok) {
+		LOG("Background music: %s is in memory (%zu KB, read in %u ms on the %s); the audio thread does not read the card", path.c_str(), t.data.size() / 1024, (unsigned)(SDL_GetTicks() - t0), where);
 #ifdef OPENSHOP_DEBUGTOOLS
-	logMusicInfo(gMusicData.data(), gMusicData.size());
+		logMusicInfo(t.data.data(), t.data.size());
 #endif
-	Mix_Music* m = Mix_LoadMUSType_RW(SDL_RWFromConstMem(gMusicData.data(), (int)gMusicData.size()), typeFromName(path), 1);
-	if (!m) {
+		t.music = Mix_LoadMUSType_RW(SDL_RWFromConstMem(t.data.data(), (int)t.data.size()), typeFromName(path), 1);
+		if (t.music) return t;
 		LOG("Background music: SDL_mixer could not load the in-memory copy of %s (%s) after %u ms; releasing it and playing from the card", path.c_str(), Mix_GetError(), (unsigned)(SDL_GetTicks() - t0));
-		std::vector<uint8_t>().swap(gMusicData);
-		return loadFromFile(path);
 	}
-	return m;
+	std::vector<uint8_t>().swap(t.data);
+	t.music = loadFromFile(path);
+	return t;
+}
+
+void freeTrack(Track& t) {
+	if (t.music) Mix_FreeMusic(t.music); // before the buffer it decodes from
+	t.music = nullptr;
+	std::vector<uint8_t>().swap(t.data);
+}
+
+// Audio thread. No SDL_mixer call, lock or log here: update() does the rest.
+void onMusicFinished() { gTrackEnded.store(true); }
+
+int loaderMain(void*) {
+	gLoad.result = loadTrack(gLoad.path, gLoad.inRam, &gLoad.cancel, "loader thread");
+	gLoad.done.store(true, std::memory_order_release);
+	return 0;
+}
+
+// Stops the loaded track (Mix_HaltMusic runs the finished hook, so the flag is cleared afterwards).
+void stopLoaded() {
+	if (gMusicStarted) Mix_HaltMusic();
+	gMusicStarted = false;
+	gPlayFailed = false; // it was about the play now being stopped or replaced
+	gTrackEnded.store(false);
+}
+
+void playLoaded(); // needs the jukebox, below
+
+// From the top, if it should be heard; else it starts when music is switched on.
+void restartLoaded() {
+	stopLoaded();
+	if (gCur.music && gMusicOn && !gSuspended) playLoaded();
+}
+
+// The Jukebox (core/MusicLibrary) says what is loaded when; this does it.
+class MixerDeck : public musiclib::Deck {
+public:
+	bool startLoad(int index) override;
+	void release() override {
+		stopLoaded();
+		freeTrack(gCur);
+	}
+	void adopt(int index) override;
+	void discard() override { freeTrack(gLoad.result); }
+	void replay() override { restartLoaded(); }
+} gDeck;
+musiclib::Jukebox gBox{gDeck};
+
+bool MixerDeck::startLoad(int index) {
+	gLoad.path = gDataDir + "/" + gBox.tracks()[(size_t)index];
+	gLoad.inRam = gInRam;
+	gLoad.done.store(false);
+	gLoad.cancel.store(false);
+#if SDL_VERSION_ATLEAST(2, 0, 9)
+	gLoad.thread = SDL_CreateThreadWithStackSize(loaderMain, "music-loader", kLoaderStack, nullptr);
+#else
+	gLoad.thread = SDL_CreateThread(loaderMain, "music-loader", nullptr);
+#endif
+	if (!gLoad.thread) LOG("Background music: cannot start the loader thread: %s", SDL_GetError());
+	return gLoad.thread != nullptr;
+}
+
+void MixerDeck::adopt(int index) {
+	gCur = std::exchange(gLoad.result, Track{});
+	LOG("Background music: %s/%s", gDataDir.c_str(), gBox.tracks()[(size_t)index].c_str());
+	if (gMusicOn) restartLoaded(); // suspended: starts when the menu closes
+	else LOG("Background music: music is off, not started until it is switched on");
+}
+
+// Starts the loaded track from its beginning.
+void playLoaded() {
+	if (Mix_PlayMusic(gCur.music, gBox.loopsForever() ? -1 : 1) != 0) {
+		LOG("Background music: Mix_PlayMusic: %s", Mix_GetError());
+		gPlayFailed = true; // no hook will run for it; not acted on here, inside a Jukebox call
+		return;
+	}
+	gMusicStarted = true;
+}
+
+// Applies the combined state: music plays only when the user wants it and nothing suspends it.
+void applyMusicState() {
+	if (!gCur.music) return; // nothing loaded (yet): the load applies the state when it arrives
+	// The Mix_ calls take SDL's audio device lock, which the audio thread holds while its callback runs: perf=1 times the wait (a main-thread stall candidate).
+	perfphase::LockWait wait("Mix_ pause/resume call (audio lock + call)");
+	if (gMusicOn && !gSuspended) {
+		if (!gMusicStarted) playLoaded(); // first switch-on after a silent start
+		else Mix_ResumeMusic();
+	} else if (gMusicStarted) {
+		Mix_PauseMusic();
+	}
+	wait.acquired();
+}
+
+// The bgm files and the music folder. Start-up only (main thread).
+std::vector<std::string> scanTracks() {
+	std::vector<std::string> legacy, files;
+	for (const char* name : {"bgm.mp3", "bgm.ogg"}) {
+		if (SDL_RWops* rw = SDL_RWFromFile((gDataDir + "/" + name).c_str(), "rb")) {
+			SDL_RWclose(rw);
+			legacy.push_back(name);
+		}
+	}
+	std::vector<DirItem> items;
+	if (listDirTyped(gDataDir + "/music", items))
+		for (DirItem& d : items)
+			if (d.kind != EntryKind::Dir) files.push_back(std::move(d.name));
+	size_t found = 0;
+	std::vector<std::string> tracks = musiclib::buildList(legacy, std::move(files), &found);
+	if (found > tracks.size()) LOG("Background music: %zu tracks found, only the first %zu are used", found, tracks.size());
+	LOG("Background music: %zu track(s)", tracks.size());
+	return tracks;
 }
 } // namespace
 
-void init(const std::string& dataDir, int bufferFrames, bool musicInRam, bool musicOn) {
-	gMusicOn = musicOn;
-	Mix_Init(MIX_INIT_MP3 | MIX_INIT_OGG);
+void init(const std::string& dataDir, int bufferFrames, bool musicInRam, const Config& config) {
+	gDataDir = dataDir;
+	gInRam = musicInRam;
+	gMusicOn = config.musicOn;
+	gMusicStep = musiclib::clampStep(config.musicVolume);
+	gSfxStep = musiclib::clampStep(config.sfxVolume);
+	gBox.reset({}, config.playMode, 0, config.musicTrack); // keeps the saved choices even if the mixer does not open
+	const int wantInit = MIX_INIT_MP3 | MIX_INIT_OGG;
+	const int gotInit = Mix_Init(wantInit);
+	if ((gotInit & wantInit) != wantInit)
+		LOG("Mix_Init: no %s%s support: %s", gotInit & MIX_INIT_MP3 ? "" : "MP3 ", gotInit & MIX_INIT_OGG ? "" : "Ogg", Mix_GetError());
 	const int chunk = bufferFrames > 0 ? bufferFrames : 1024;
 	LOG("Audio: mixer buffer requested: %d sample frames (%d ms at 48 kHz); the size of what the mixer callback produces per call", chunk, chunk * 1000 / 48000);
 	if (Mix_OpenAudio(48000, MIX_DEFAULT_FORMAT, 2, chunk) != 0) {
@@ -378,28 +523,41 @@ void init(const std::string& dataDir, int bufferFrames, bool musicInRam, bool mu
 	gSfx[(int)Sfx::Error] = makeChunk(blip(320, 260, 0.16f, 0.25f));
 	gSfx[(int)Sfx::Home] = makeChunk(chime(0.32f));
 
-	for (const char* name : {"bgm.mp3", "bgm.ogg"}) {
-		std::string path = dataDir + "/" + name;
-		gMusic = loadMusic(path, musicInRam);
-		if (gMusic) {
-			LOG("Background music: %s", path.c_str());
-			Mix_VolumeMusic(kMusicVolume);
-			if (gMusicOn) {
-				Mix_PlayMusic(gMusic, -1);
-				gMusicStarted = true;
-			} else {
-				LOG("Background music: saved choice is off, not started until music is switched on");
-			}
-			break;
-		}
+	for (Mix_Chunk* c : gSfx)
+		if (c) Mix_VolumeChunk(c, musiclib::mixerVolume(gSfxStep, MIX_MAX_VOLUME));
+	Mix_VolumeMusic(musiclib::mixerVolume(gMusicStep, kMusicVolume));
+	LOG("Audio: music volume %d/10, sound volume %d/10, play mode %s", gMusicStep, gSfxStep, musiclib::playModeName(config.playMode));
+	Mix_HookMusicFinished(onMusicFinished);
+
+	std::vector<std::string> tracks = scanTracks();
+	if (tracks.empty()) {
+		LOG("No background music (put bgm.mp3 in %s)", dataDir.c_str());
+		return;
 	}
-	if (!gMusic) LOG("No background music (put bgm.mp3 in %s)", dataDir.c_str());
+	gBox.reset(std::move(tracks), config.playMode, (uint32_t)SDL_GetPerformanceCounter(), config.musicTrack);
+	const std::string& saved = config.musicTrack;
+	int first = saved.empty() ? -1 : musiclib::findTrack(gBox.tracks(), saved);
+	if (first < 0) {
+		if (!saved.empty()) LOG("Background music: the saved track %s is gone, using %s", saved.c_str(), gBox.tracks()[0].c_str());
+		first = saved.empty() && config.playMode == musiclib::PlayMode::Shuffle ? gBox.randomPick() : 0;
+	}
+	gBox.begin(first);
+	// The first track is read here, before the first frame; a failure hands over to the loader thread.
+	gLoad.result = loadTrack(gDataDir + "/" + gBox.tracks()[(size_t)first], gInRam, nullptr, "main thread, before the first frame");
+	gBox.loadDone(gLoad.result.music != nullptr, SDL_GetTicks());
 }
 
 void shutdown() {
 	if (!gOpen) return;
-	Mix_HaltMusic();
-	if (gMusic) Mix_FreeMusic(gMusic);
+	if (gLoad.thread) {
+		gLoad.cancel.store(true);
+		SDL_WaitThread(gLoad.thread, nullptr);
+		gLoad.thread = nullptr;
+		freeTrack(gLoad.result);
+	}
+	Mix_HookMusicFinished(nullptr);
+	gDeck.release();
+	gBox.reset({}, gBox.mode(), 0, gBox.selected());
 	for (auto*& c : gSfx) { if (c) Mix_FreeChunk(c); c = nullptr; }
 	Mix_CloseAudio();
 	Mix_Quit();
@@ -414,11 +572,58 @@ void play(Sfx s) {
 	}
 }
 
-bool hasMusic() { return gMusic != nullptr; }
-bool musicEnabled() { return gMusic && gMusicOn; }
+void update() {
+	if (!gOpen) return;
+	if (gLoad.thread && gLoad.done.load(std::memory_order_acquire)) {
+		SDL_WaitThread(gLoad.thread, nullptr);
+		gLoad.thread = nullptr;
+		gBox.loadDone(gLoad.result.music != nullptr, SDL_GetTicks());
+	}
+	if (std::exchange(gPlayFailed, false)) gBox.playFailed(SDL_GetTicks());
+	if (gTrackEnded.exchange(false)) gBox.trackEnded(SDL_GetTicks());
+	gBox.tick(SDL_GetTicks());
+}
+
+void setMusicVolume(int step) {
+	gMusicStep = musiclib::clampStep(step);
+	if (!gOpen) return;
+	Mix_VolumeMusic(musiclib::mixerVolume(gMusicStep, kMusicVolume));
+	LOG("Audio: music volume %d/10 (mixer %d of %d)", gMusicStep, musiclib::mixerVolume(gMusicStep, kMusicVolume), MIX_MAX_VOLUME);
+}
+
+void setSfxVolume(int step) {
+	gSfxStep = musiclib::clampStep(step);
+	if (!gOpen) return;
+	for (Mix_Chunk* c : gSfx)
+		if (c) Mix_VolumeChunk(c, musiclib::mixerVolume(gSfxStep, MIX_MAX_VOLUME));
+	LOG("Audio: sound volume %d/10", gSfxStep);
+}
+
+int musicVolume() { return gMusicStep; }
+int sfxVolume() { return gSfxStep; }
+const std::vector<std::string>& listTracks() { return gBox.tracks(); }
+
+bool setTrack(const std::string& name) { return gOpen && gBox.choose(name, SDL_GetTicks()); }
+
+void nextTrack() {
+	if (hasMusic()) gBox.next(SDL_GetTicks());
+}
+
+void setPlayMode(musiclib::PlayMode mode) {
+	if (mode == gBox.mode()) return;
+	gBox.setMode(mode); // the track and its position stay: it decides what follows when this one ends
+	LOG("Background music: play mode %s", musiclib::playModeName(mode));
+}
+
+musiclib::PlayMode playMode() { return gBox.mode(); }
+std::string nowPlaying() { return gBox.loaded() >= 0 ? gBox.tracks()[(size_t)gBox.loaded()] : std::string(); }
+std::string selectedTrack() { return gBox.selected(); }
+
+bool hasMusic() { return gOpen && gBox.playable() > 0; }
+bool musicEnabled() { return hasMusic() && gMusicOn; }
 
 void toggleMusic() {
-	if (!gMusic) return;
+	if (!hasMusic()) return;
 	gMusicOn = !gMusicOn;
 	applyMusicState();
 }
@@ -426,7 +631,7 @@ void toggleMusic() {
 void setMusicSuspended(bool suspended) {
 	if (suspended == gSuspended) return;
 	gSuspended = suspended;
-	if (gMusic) {
+	if (hasMusic()) {
 		if (suspended) LOG("Music paused (menu open)");
 		else LOG("Menu closed: music %s", gMusicOn ? "resumed" : "stays off (switched off by the user)");
 	}

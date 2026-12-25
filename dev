@@ -62,9 +62,10 @@
 #     --stepms <ms>                               (M3 Increment 17, every build) how long the install worker extracts before it yields to the main thread and reports progress (default 12): a smaller number keeps frame time and music steadier during a big archive, at a small cost in speed
 #     --audiobuf <frames>                         (Increment 17, every build) SDL_mixer's buffer in sample frames: 256, 512, 1024 (default, 21 ms), 2048, 4096 or 8192: a bigger buffer rides out longer stalls of the audio thread (stutter while extracting) and delays sound effects by as much
 #     --musicram <0|1>                            (Increment 18 Part 3, every build) the music file is loaded into memory by default (16 MB at most; a bigger or unloadable file plays from the card), so the audio thread never reads the SD card; --musicram 0 is a dev-only override that forces reading it from the card, to test the crackle while installing. In a DEBUGTOOLS build the log shows the audio thread's priority, the real mixer buffer, gaps between mixer callbacks and the music file's read times (perf=1 prints them with the frame numbers)
+#     --musicdemo <ms>,<action>,...               dev-only (M4 5, builds the DEBUGTOOLS variant by itself): every <ms> run the next audio action: vol:<0-10>, sfx:<0-10>, next, mode:one|inorder|shuffle, track:<entry, e.g. music/b.ogg>, toggle. The choices are saved to settings.ini on exit, e.g. --musicdemo 5000,vol:3,next,mode:shuffle
 #     --commitwaitms <ms>                         dev-only (Increment 16 review, DEBUGTOOLS): an exit waits only this long (default 30000) for a job that is committing, then gives up on the install worker; with --devjobs 1 --devjobms 20000 --devjobcommit (or --commitdelayms) it makes the "worker detached" exit reachable, e.g. --commitwaitms 500 --triggerat commit --quitafter 1000
 #     --install <slug>[,<slug2>]                  dev-only (M3 Increments 8 and 8a; a comma list of two or more slugs, queued one frame apart so the second gets no question before queueing, only in a DEBUGTOOLS build, Increment 19 review): once the first catalog is in, queue an Install job for that app exactly as the Download button will (target = the "Show apps on" device; add --appsdevice usb for USB). Downloads <slug>'s archive over plain http into staging, checks its size and MD5, validates and unpacks it, and commits it into <device>/apps/<dir> with a manifest in apps/OpenShop/installed/<slug>.json (logs "installed"). Run it again on an installed app, or on a folder installed by hand whose name is the app's slug, and it is an UPDATE (it waits for the installed-apps scan, then queues an Update job: files the archive ships are replaced, everything else in the folder is kept, and the "<App> updated" toast follows). An archive that writes to a top-level folder the shop did not list (or into an app folder that is already on the card and is not this app's) pauses for a confirmation dialog first; see --undeclared to try it. Works in Dolphin (devstart) and on PC. Good small test apps: TinyLoad (22 KB), Eject_DVD (77 KB), SensorMii (72 KB); with a declared extra folder: gxgeo, wii7800; a few hundred files: see the Increment 8a notes
-#     --setting <key>=<value>                     (run / watch / pc / watch-pc; repeatable) writes that key into sdcard/apps/OpenShop/settings.ini before launch, creating the file with version=1 if needed. A real setting that stays on the card (not a dev hook), e.g. --setting checkDownloads=0
+#     --setting <key>=<value>                     (run / watch / pc / watch-pc; repeatable) writes that key into sdcard/apps/OpenShop/settings.ini before launch, creating the file with version=1 if needed. The value is written as given (any characters but control ones, so no line breaks; OpenShop trims spaces at its ends; quote it for the shell). A real setting that stays on the card (not a dev hook), e.g. --setting checkDownloads=0 or --setting musicTrack=music/a.ogg
 #     --badmd5                                    with --install, and for every job Detail's Download / Try again button queues: the job expects a wrong MD5, so it must fail with "The download was damaged. Please try again." and leave nothing behind
 #     --undeclared <folder>                       dev-only (M3 Increment 10, builds the DEBUGTOOLS variant by itself): the installer treats that one top-level folder as NOT listed by the shop, so an archive that really ships it (gxgeo and wii7800 ship /gxgeo and /wii7800) pauses in AwaitingConfirmation and the "Add a new folder?" dialog opens, e.g. --install gxgeo --undeclared gxgeo --screen home
 #     --stalemd5 <slug>[:<old version>]                           dev-only (M3 Increment 13, builds the DEBUGTOOLS variant by itself): every time a catalog is installed, that app's MD5 in memory gets its first digit changed, as if the catalog (or the SD cache) were out of date. A real Download of it then does not match; the job asks the shop for the app's current data, finds it different, downloads again and installs (debug log: "catalog changed for <slug>: md5 old->new; downloading again"), and the in-memory entry takes the new value. Unlike --badmd5 (a hash that can never match, so "damaged"), this one heals. With ":<old version>" the app's VERSION in memory is spoiled too (M1 check: the job must install and report the shop's current version, and "Update available" must not show afterwards). e.g. --install cavex --stalemd5 cavex:0.0.1 --screen downloads
@@ -77,10 +78,10 @@
 #                                                 Script syntax: src/net/NetSelfTest.h. The UI is untouched. Off by default.
 #   On Wii they are written to <app dir>/devstart as key=value lines (env vars don't reach
 #   Dolphin); on PC they are exported as OPENSHOP_START / _MOCK / _OFFLINE / _REFRESH / _FAIL / _TOPBAR / _MOCKDELAY / _RATELIMIT / _CACHETTL / _API / _ICONS / _AUTOREFRESH / _PERF / _HEAPPROBE / _STACKPROBE / _COMMITPROBE / _COMMITPROBE_FILES / _COMMITPROBE_STACK / _CLAIMPROBE / _NETTEST / _NETTESTBG / _NETTESTQUIT / _APPS_DEVICE / _APPS_DEVICE_SWAP / _DEVJOBS / _DEV_INSTALL / _TEST_BAD_MD5.
-#   Dolphin's virtual SD card is synced with ./sdcard (put bgm.mp3 in sdcard/apps/OpenShop/).
+#   Dolphin's virtual SD card is synced with ./sdcard (put bgm.mp3 in sdcard/apps/OpenShop/, more tracks in its music/ folder).
 #   ./sdcard is a symlink to .dolphin/sdcard; .dolphin/ is the only repo dir Dolphin may write to.
 #   ./dev package [--dev]     clean release build (never DEBUGTOOLS) into dist/OpenShop-<version>.zip for the Homebrew Channel (SD:/apps/OpenShop). The zip holds
-#                             boot.dol, meta.xml (from hbc/meta.xml.in), LICENCES/ (OpenShop-GPL-3.0-or-later.txt, OFL-1.1.txt, THIRD_PARTY_NOTICES.txt) and
+#                             boot.dol, meta.xml (from hbc/meta.xml.in), music/README.txt (from hbc/music-README.txt), LICENCES/ (OpenShop-GPL-3.0-or-later.txt, OFL-1.1.txt, THIRD_PARTY_NOTICES.txt) and
 #                             SOURCE.txt (the project URL from `git remote get-url origin`, the exact commit and tag). A release REFUSES a work tree with uncommitted
 #                             changes (or no origin remote); --dev builds one anyway into dist/OpenShop-<version>-dev.zip, with a "DEV PACKAGE - NOT A RELEASE"
 #                             marker at the top of SOURCE.txt
@@ -153,7 +154,7 @@ dkp() {
 # when DEBUGTOOLS changes, so the next plain ./dev run builds the normal variant again.
 probe_make_args() {
 	PROBE_ARGS=()
-	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_REPLACEANSWER" ]] || [[ "$OPT_INSTALL" == *,* ]] || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )) || [[ "$START_SCREEN" == widgets ]] || [[ -n "$OPT_QUITAFTER$OPT_CLOSEAFTER$OPT_RESETAFTER$OPT_POWEROFFAFTER$OPT_TRIGGERAT$OPT_COMMITDELAYMS$OPT_COMMITWAITMS$OPT_EXITWATCH$OPT_EXITTEST$OPT_EXITPROBEHOLD" ]]; then
+	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_REPLACEANSWER" ]] || [[ "$OPT_INSTALL" == *,* ]] || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )) || [[ "$START_SCREEN" == widgets ]] || [[ -n "$OPT_QUITAFTER$OPT_CLOSEAFTER$OPT_RESETAFTER$OPT_POWEROFFAFTER$OPT_TRIGGERAT$OPT_COMMITDELAYMS$OPT_COMMITWAITMS$OPT_EXITWATCH$OPT_EXITTEST$OPT_EXITPROBEHOLD$OPT_MUSICDEMO" ]]; then
 		case " $* " in *" DEBUGTOOLS="*) ;; *) PROBE_ARGS=(DEBUGTOOLS=1) ;; esac
 	fi
 }
@@ -325,6 +326,11 @@ install_licences() {
 	(( checked )) || { err "no licence text found in src/assets.S: the LICENCES/ copies were not checked"; return 1; }
 }
 
+# The text in the music folder, $1 being the app's folder: a byte copy of hbc/music-README.txt.
+install_music_readme() {
+	mkdir -p "$1/music" && cp hbc/music-README.txt "$1/music/README.txt"
+}
+
 # Dev options (see top of file) as key=value lines for the Wii build's devstart file.
 devstart_text() {
 	[[ -n "$START_SCREEN" ]] && echo "screen=$START_SCREEN"
@@ -383,6 +389,7 @@ devstart_text() {
 	[[ -n "$OPT_STEPMS" ]] && echo "stepms=$OPT_STEPMS"
 	[[ -n "$OPT_AUDIOBUF" ]] && echo "audiobuf=$OPT_AUDIOBUF"
 	[[ -n "$OPT_MUSICRAM" ]] && echo "musicram=$OPT_MUSICRAM"
+	[[ -n "$OPT_MUSICDEMO" ]] && echo "musicdemo=$OPT_MUSICDEMO"
 	[[ -n "$OPT_EXITWATCH" ]] && echo "exitwatch=$OPT_EXITWATCH"
 	[[ -n "$OPT_EXITTEST" ]] && echo "exittest=1"
 	[[ -n "$OPT_EXITPROBEHOLD" ]] && echo "exitprobehold=$OPT_EXITPROBEHOLD"
@@ -447,6 +454,7 @@ prepare_sd() {
 	check_sd_size
 	mkdir -p "$APP_DIR"
 	install_meta "$APP_DIR/meta.xml" || return 1
+	install_music_readme "$APP_DIR" || return 1
 	apply_settings
 	local text; text="$(devstart_text)"
 	if [[ -n "$text" ]]; then echo "$text" > "$APP_DIR/devstart"
@@ -496,7 +504,7 @@ launch_pc() {
 		OPENSHOP_MOCKDELAY="$OPT_MOCKDELAY" OPENSHOP_MOCKDROP="$OPT_MOCKDROP" OPENSHOP_MOCKBUMP="$OPT_MOCKBUMP" OPENSHOP_RATELIMIT="$OPT_RATELIMIT" OPENSHOP_CACHETTL="$OPT_CACHETTL" OPENSHOP_API="$OPT_API" OPENSHOP_ICONS="$OPT_ICONS" OPENSHOP_AUTOREFRESH="$OPT_AUTOREFRESH" OPENSHOP_AUTOREFRESHANY="$OPT_AUTOREFRESHANY" OPENSHOP_PERF="$OPT_PERF" OPENSHOP_HEAPPROBE="$OPT_HEAPPROBE" OPENSHOP_STACKPROBE="$OPT_STACKPROBE" \
 		OPENSHOP_COMMITPROBE="$OPT_COMMITPROBE" OPENSHOP_COMMITPROBE_FILES="$OPT_COMMITPROBE_FILES" OPENSHOP_COMMITPROBE_STACK="$OPT_COMMITPROBE_STACK" OPENSHOP_CLAIMPROBE="$OPT_CLAIMPROBE" \
 		OPENSHOP_NETTEST="$OPT_NETTEST" OPENSHOP_NETTESTBG="$OPT_NETTESTBG" OPENSHOP_NETTESTQUIT="$OPT_NETTESTQUIT" \
-		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_CONSOLE="$OPT_CONSOLE" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBFAILFIRST="$OPT_DEVJOBFAILFIRST" OPENSHOP_DEVJOBASK="$OPT_DEVJOBASK" OPENSHOP_REPLACE_ANSWER="$OPT_REPLACEANSWER" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" OPENSHOP_STALEMD5="$OPT_STALEMD5" OPENSHOP_DEV_DELETE="$OPT_DELETE" OPENSHOP_DEV_UPDATEALL="$OPT_UPDATEALL" OPENSHOP_DELETE_STEP_MS="$OPT_DELETESTEPMS" OPENSHOP_DELETE_ABORT="$OPT_DELETEABORT" OPENSHOP_QUIT_AFTER="$OPT_QUITAFTER" OPENSHOP_CLOSE_AFTER="$OPT_CLOSEAFTER" OPENSHOP_RESET_AFTER="$OPT_RESETAFTER" OPENSHOP_POWEROFF_AFTER="$OPT_POWEROFFAFTER" OPENSHOP_TRIGGER_AT="$OPT_TRIGGERAT" OPENSHOP_COMMIT_DELAY_MS="$OPT_COMMITDELAYMS" OPENSHOP_COMMIT_WAIT_MS="$OPT_COMMITWAITMS" OPENSHOP_STEP_MS="$OPT_STEPMS" OPENSHOP_EXIT_WATCH="$OPT_EXITWATCH" OPENSHOP_EXIT_TEST="$OPT_EXITTEST" OPENSHOP_EXIT_PROBE_HOLD="$OPT_EXITPROBEHOLD" OPENSHOP_AUDIO_BUF="$OPT_AUDIOBUF" OPENSHOP_MUSIC_RAM="$OPT_MUSICRAM" "$PC_BIN" &
+		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_CONSOLE="$OPT_CONSOLE" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBFAILFIRST="$OPT_DEVJOBFAILFIRST" OPENSHOP_DEVJOBASK="$OPT_DEVJOBASK" OPENSHOP_REPLACE_ANSWER="$OPT_REPLACEANSWER" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" OPENSHOP_STALEMD5="$OPT_STALEMD5" OPENSHOP_DEV_DELETE="$OPT_DELETE" OPENSHOP_DEV_UPDATEALL="$OPT_UPDATEALL" OPENSHOP_DELETE_STEP_MS="$OPT_DELETESTEPMS" OPENSHOP_DELETE_ABORT="$OPT_DELETEABORT" OPENSHOP_QUIT_AFTER="$OPT_QUITAFTER" OPENSHOP_CLOSE_AFTER="$OPT_CLOSEAFTER" OPENSHOP_RESET_AFTER="$OPT_RESETAFTER" OPENSHOP_POWEROFF_AFTER="$OPT_POWEROFFAFTER" OPENSHOP_TRIGGER_AT="$OPT_TRIGGERAT" OPENSHOP_COMMIT_DELAY_MS="$OPT_COMMITDELAYMS" OPENSHOP_COMMIT_WAIT_MS="$OPT_COMMITWAITMS" OPENSHOP_STEP_MS="$OPT_STEPMS" OPENSHOP_EXIT_WATCH="$OPT_EXITWATCH" OPENSHOP_EXIT_TEST="$OPT_EXITTEST" OPENSHOP_EXIT_PROBE_HOLD="$OPT_EXITPROBEHOLD" OPENSHOP_AUDIO_BUF="$OPT_AUDIOBUF" OPENSHOP_MUSIC_RAM="$OPT_MUSICRAM" OPENSHOP_MUSIC_DEMO="$OPT_MUSICDEMO" "$PC_BIN" &
 	echo $! > build-pc/.pid
 }
 
@@ -633,6 +641,7 @@ package() {
 	[[ -f hbc/icon.png ]] && cp hbc/icon.png "$stage/"
 	# OpenShop's own licence plus the texts the statically linked libraries and the bundled font require us to pass on, and where the source is.
 	install_licences "$stage/LICENCES" || return 1
+	install_music_readme "$stage" || return 1
 	write_source_txt "$stage/SOURCE.txt" "$devpkg"
 	# On the same machine and toolchain image, the same commit and SOURCE_DATE_EPOCH give the same zip: fixed permissions, file times set to
 	# the build time (zip cannot hold one before 1980) and written as UTC; Python's zipfile adds the entries in sorted order. Elsewhere the
@@ -663,7 +672,7 @@ headers() {
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 
 cmd="${1:-}"; shift || true
-START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_CONSOLE=""; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_REPLACEANSWER=""; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0; OPT_QUITAFTER=""; OPT_CLOSEAFTER=""; OPT_RESETAFTER=""; OPT_POWEROFFAFTER=""; OPT_TRIGGERAT=""; OPT_COMMITDELAYMS=""; OPT_COMMITWAITMS=""; OPT_STEPMS=""; OPT_AUDIOBUF=""; OPT_MUSICRAM=""; OPT_EXITWATCH=""; OPT_EXITPROBEHOLD=""; OPT_EXITTEST=""; OPT_SETTINGS=()
+START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_CONSOLE=""; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_REPLACEANSWER=""; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0; OPT_QUITAFTER=""; OPT_CLOSEAFTER=""; OPT_RESETAFTER=""; OPT_POWEROFFAFTER=""; OPT_TRIGGERAT=""; OPT_COMMITDELAYMS=""; OPT_COMMITWAITMS=""; OPT_STEPMS=""; OPT_AUDIOBUF=""; OPT_MUSICRAM=""; OPT_MUSICDEMO=""; OPT_EXITWATCH=""; OPT_EXITPROBEHOLD=""; OPT_EXITTEST=""; OPT_SETTINGS=()
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--screen)
@@ -715,7 +724,8 @@ while [[ $# -gt 0 ]]; do
 		--devjobcommit) OPT_DEVJOBCOMMIT=1; shift ;;
 		--badmd5) OPT_BADMD5=1; shift ;;
 		--setting)
-			[[ "${2:-}" =~ ^[A-Za-z][A-Za-z0-9_]{0,63}=[A-Za-z0-9._+-]{0,128}$ ]] || { err "--setting: needs <key>=<value>, e.g. --setting checkDownloads=0"; exit 1; }
+			# The value is data (apply_settings writes it with printf %s): anything but control characters, so it stays on its line.
+			[[ "${2:-}" =~ ^[A-Za-z][A-Za-z0-9_]{0,63}=[^[:cntrl:]]{0,255}$ ]] || { err "--setting: needs <key>=<value>, e.g. --setting checkDownloads=0"; exit 1; }
 			OPT_SETTINGS+=("$2"); shift 2 ;;
 		--autorefreshany) OPT_AUTOREFRESHANY=1; shift ;;
 		--undeclared)
@@ -735,6 +745,9 @@ while [[ $# -gt 0 ]]; do
 			[[ "$OPT_DELETE" =~ ^[A-Za-z0-9._-]{1,64}(:(installed|everything|whole))?$ && "$OPT_DELETE" != .* ]] || { err "--delete: needs <slug> or <slug>:installed|everything|whole, e.g. --delete TinyLoad:everything"; exit 1; }
 			shift 2 ;;
 		--exittest) OPT_EXITTEST=1; shift ;;
+		--musicdemo)
+			[[ "${2:-}" =~ ^[1-9][0-9]*,. ]] || { err "--musicdemo: needs <ms>,<action>[,<action>...]"; exit 1; }
+			OPT_MUSICDEMO="$2"; shift 2 ;;
 		--musicram)
 			[[ "${2:-}" =~ ^[01]$ ]] || { err "--musicram: needs 0 (read the music from the card) or 1 (load it into memory, the default)"; exit 1; }
 			OPT_MUSICRAM="$2"; shift 2 ;;

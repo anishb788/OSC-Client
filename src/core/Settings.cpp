@@ -17,6 +17,27 @@ std::optional<bool> readBool(const Ini& d, const char* key, bool def) {
 	return b;
 }
 
+// A volume step: a whole number from 0 to 10.
+std::optional<int> readStep(const Ini& d, const char* key) {
+	auto v = d.get(key);
+	if (!v) return std::nullopt;
+	const std::string t = ini::trim(*v);
+	if (!t.empty() && t.size() <= 2 && t.find_first_not_of("0123456789") == std::string::npos) {
+		const int n = std::atoi(t.c_str());
+		if (n <= musiclib::kVolumeSteps) return n;
+	}
+	LOG("Settings: %s=%s is not a volume from 0 to %d, using the default (%d)", key, v->c_str(), musiclib::kVolumeSteps, musiclib::kVolumeSteps);
+	return std::nullopt;
+}
+
+std::optional<musiclib::PlayMode> readPlayMode(const Ini& d) {
+	auto v = d.get("playMode");
+	if (!v) return std::nullopt;
+	auto m = musiclib::parsePlayMode(*v);
+	if (!m) LOG("Settings: playMode=%s is not one, inorder or shuffle, using the default (inorder)", v->c_str());
+	return m;
+}
+
 // "sd" or "usb" in any case, as the lower-case text to store; empty if it is neither.
 std::string deviceOf(const Ini& d) {
 	auto v = d.get("appsDevice");
@@ -70,12 +91,18 @@ Settings Settings::load(const std::string& dataDir, const FileOps& ops) {
 			} else s.version = (int)n;
 		}
 		if (auto b = readBool(s.doc_, "musicOn", true)) s.musicOn = *b;
+		if (auto n = readStep(s.doc_, "musicVolume")) s.musicVolume = *n;
+		if (auto n = readStep(s.doc_, "sfxVolume")) s.sfxVolume = *n;
+		s.musicTrack = s.doc_.get("musicTrack").value_or("");
+		if (auto m = readPlayMode(s.doc_)) s.playMode = *m;
 		if (auto b = readBool(s.doc_, "checkDownloads", true)) s.checkDownloads = *b;
 		if (auto b = readBool(s.doc_, "showDeprecated", true)) s.showDeprecated = *b;
 		if (auto b = readBool(s.doc_, "showUnsupported", true)) s.showUnsupported = *b;
 		if (auto b = readBool(s.doc_, "debugOverlay", false)) s.debugOverlay = *b;
 		LOG("Settings: loaded %s (version %d, musicOn=%s, checkDownloads=%s, showDeprecated=%s, showUnsupported=%s, debugOverlay=%s)", s.path_.c_str(), s.version, s.musicOn ? "on" : "off",
 		    s.checkDownloads ? "on" : "off", s.showDeprecated ? "on" : "off", s.showUnsupported ? "on" : "off", s.debugOverlay ? "on" : "off");
+		LOG("Settings: musicVolume=%d, sfxVolume=%d, playMode=%s, musicTrack=%s", s.musicVolume, s.sfxVolume, musiclib::playModeName(s.playMode),
+		    s.musicTrack.empty() ? "(none)" : s.musicTrack.c_str());
 	}
 	s.saved_ = s.doc_.serialize();
 
@@ -115,6 +142,14 @@ void Settings::applyFields(Ini& d) const {
 	write("showDeprecated", showDeprecated);
 	write("showUnsupported", showUnsupported);
 	write("debugOverlay", debugOverlay, false);
+	// The music keys follow the same rule.
+	auto writeStep = [&d](const char* key, int value) {
+		if (readStep(d, key).value_or(musiclib::kVolumeSteps) != value) d.set(key, std::to_string(value));
+	};
+	writeStep("musicVolume", musicVolume);
+	writeStep("sfxVolume", sfxVolume);
+	if (d.get("musicTrack").value_or("") != musicTrack) d.set("musicTrack", musicTrack);
+	if (readPlayMode(d).value_or(musiclib::PlayMode::InOrder) != playMode) d.set("playMode", musiclib::playModeName(playMode));
 }
 
 bool Settings::save() {

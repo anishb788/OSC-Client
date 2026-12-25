@@ -131,6 +131,39 @@ static void testDebugOverlayKey() {
 	CHECK(Settings::load(d.path).debugOverlay);
 }
 
+// The audio keys (M4 5): defaults write nothing, good values round-trip, bad ones give the default and stay as written.
+static void testAudioKeys() {
+	Dir d;
+	Settings s = Settings::load(d.path);
+	CHECK(s.musicVolume == 10 && s.sfxVolume == 10 && s.musicTrack.empty() && s.playMode == musiclib::PlayMode::InOrder);
+	CHECK(s.save() && !there(d.ini()));
+	s.musicVolume = 0;
+	s.sfxVolume = 7;
+	s.musicTrack = "music/A song #2 = x.ogg";
+	s.playMode = musiclib::PlayMode::Shuffle;
+	CHECK(s.save() && slurp(d.ini()) == "version=1\nmusicVolume=0\nsfxVolume=7\nmusicTrack=music/A song #2 = x.ogg\nplayMode=shuffle\n");
+	Settings t = Settings::load(d.path);
+	CHECK(t.musicVolume == 0 && t.sfxVolume == 7 && t.musicTrack == "music/A song #2 = x.ogg" && t.playMode == musiclib::PlayMode::Shuffle);
+	CHECK(t.musicOn && t.save());
+	t.musicVolume = 10; // back to the default: the key is rewritten, not dropped
+	t.playMode = musiclib::PlayMode::One;
+	CHECK(t.save() && slurp(d.ini()) == "version=1\nmusicVolume=10\nsfxVolume=7\nmusicTrack=music/A song #2 = x.ogg\nplayMode=one\n");
+
+	for (const char* v : {"11", "-1", "5.5", "loud", "", "100"}) {
+		const std::string text = std::string("musicVolume=") + v + "\nsfxVolume=" + v + "\n";
+		writeFileAtomic(d.ini(), text);
+		Settings u = Settings::load(d.path);
+		CHECK(u.musicVolume == 10 && u.sfxVolume == 10 && u.save() && slurp(d.ini()) == text); // untouched
+	}
+	writeFileAtomic(d.ini(), "MusicVolume = 3\nsfxvolume=0\nPlayMode= InOrder \n");
+	Settings u = Settings::load(d.path);
+	CHECK(u.musicVolume == 3 && u.sfxVolume == 0 && u.playMode == musiclib::PlayMode::InOrder && u.save());
+	CHECK(slurp(d.ini()) == "MusicVolume = 3\nsfxvolume=0\nPlayMode= InOrder \n");
+	writeFileAtomic(d.ini(), "playMode=loop\n");
+	Settings w = Settings::load(d.path);
+	CHECK(w.playMode == musiclib::PlayMode::InOrder && w.save() && slurp(d.ini()) == "playMode=loop\n");
+}
+
 // The two Catalog keys (M4 27): the same rules as checkDownloads, each on its own.
 static void testCatalogKeys() {
 	Dir d;
@@ -404,6 +437,7 @@ static void testMigrationBadExisting() {
 
 int main() {
 	testDebugOverlayKey();
+	testAudioKeys();
 	testIni();
 	testBool();
 	testDefaultsAndNoWrite();

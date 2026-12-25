@@ -3,7 +3,7 @@
 // <dataDir>/settings.ini (M4 Increment 3a): the saved choices, as a plain struct plus the Ini document it came from, so keys this
 // version does not know (and comments) survive a save. Plain C++ and stdio, so the host tests link it with FileUtil.cpp and Ini.cpp.
 //
-// Version 1 keys: version, musicOn, checkDownloads, showDeprecated, showUnsupported, debugOverlay. "appsDevice" ("Show apps on", M3) is held as raw text in the document and interpreted by
+// Version 1 keys: version, musicOn, musicVolume, sfxVolume, musicTrack, playMode, checkDownloads, showDeprecated, showUnsupported, debugOverlay. "appsDevice" ("Show apps on", M3) is held as raw text in the document and interpreted by
 // install::AppsDeviceSetting. A later field is one typed member, one read line in load() and one write line in applyFields().
 //
 // WRITING: save() writes only when the text differs from what was loaded or last saved, so a launch that changes nothing writes
@@ -16,6 +16,7 @@
 
 #include "core/FileUtil.h"
 #include "core/Ini.h"
+#include "core/MusicLibrary.h"
 
 class Settings {
 public:
@@ -23,6 +24,10 @@ public:
 
 	int version = kVersion; // what the file said (or the current version when it said nothing)
 	bool musicOn = true;
+	int musicVolume = musiclib::kVolumeSteps; // 0..10 (M4 5); a missing key means 10
+	int sfxVolume = musiclib::kVolumeSteps;   // 0..10
+	std::string musicTrack;                   // the chosen track as a path under the data folder ("bgm.mp3", "music/x.ogg"); empty = none chosen
+	musiclib::PlayMode playMode = musiclib::PlayMode::InOrder; // "one", "inorder" or "shuffle"
 	bool checkDownloads = true; // "Check downloads" (M4 28a): compare each download's MD5 with the listing's. A missing key means on
 	bool showDeprecated = true;  // "Show deprecated apps" (M4 27): off hides them from browsing
 	bool showUnsupported = true; // "Show apps for other consoles" (M4 27): off hides them from browsing

@@ -32,8 +32,9 @@ MD5 the catalog gives; the MD5 detects a damaged or truncated download, it does 
   warnings for apps that modify NAND, and a scrollable description.
 - **Search** across name, author, slug and description, using an on-screen keyboard or a USB keyboard.
 - **Custom background music**: put `bgm.mp3` (or `bgm.ogg`) in the app folder
-  (`sd:/apps/OpenShop/bgm.mp3`). Toggle it with the 1 button (F2 on PC).
-  The file is loaded into memory when OpenShop starts, so it must be 16 MB or
+  (`sd:/apps/OpenShop/bgm.mp3`), or more `.mp3` / `.ogg` tracks in its `music/`
+  folder. Toggle it with the 1 button (F2 on PC).
+  Each track is loaded into memory before it plays, so it must be 16 MB or
   smaller. A larger file still plays, but straight from the SD card, which can
   crackle while an app downloads or unpacks.
 - 4:3 and 16:9 layouts, following the console's widescreen setting.
@@ -222,8 +223,9 @@ Everything lives in `sd:/apps/OpenShop/` (`sdcard/apps/OpenShop/` in Dolphin and
 boot.dol, meta.xml             the Homebrew Channel package (./dev package); an icon.png is optional and not yet provided
 LICENCES/                      OpenShop-GPL-3.0-or-later.txt, OFL-1.1.txt (the font), THIRD_PARTY_NOTICES.txt (the linked libraries)
 SOURCE.txt                     where the source of this boot.dol is
-settings.ini                   the saved choices: version, musicOn (the 1 / F2 music switch), checkDownloads, showDeprecated, showUnsupported and appsDevice ("Show apps on": sd or usb, present once chosen); appsDevice is saved as soon as the row flips, the rest when you leave; never written on a launch that changes nothing
+settings.ini                   the saved choices: version, musicOn (the 1 / F2 music switch), musicVolume and sfxVolume (0 to 10, default 10), musicTrack (the chosen track), playMode (one, inorder or shuffle), checkDownloads, showDeprecated, showUnsupported and appsDevice ("Show apps on": sd or usb, present once chosen); appsDevice is saved as soon as the row flips, the rest when you leave; never written on a launch that changes nothing
 bgm.mp3 or bgm.ogg             optional background music (you provide it; 16 MB or smaller is loaded into memory, a larger file plays from the SD card and can crackle during downloads)
+music/                         more .mp3 / .ogg tracks, played after bgm (at most 200 listed); README.txt explains the folder
 cache/
   cache.json                   manifest: format, base URL, fetch time (the commit point of a cache write)
   contents.<n>.json, information.<n>.json, featured.<n>.json   the catalog as the API sent it

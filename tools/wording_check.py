@@ -9,6 +9,7 @@ check (the transfer is plain HTTP; the MD5 only detects corruption). Only "damag
 string literals of every UI-facing source (all of src/install, src/ui and src/screens, headers included, plus App.cpp, core/Diag.cpp and net/Sinks.cpp)
 for those words; LOG(...) lines, comments and #include lines are skipped (code comments and logs may name the facts: Md5Sink.h says
 "MD5 detects corruption, not tampering"). A line with snprintf / printf is NOT skipped: its format string is usually the user's text.
+The text files in TEXTS (the music folder's README) are checked line by line.
 Literals that are not text anybody reads (file names, JSON keys, record formats) are listed in ALLOW, with the reason. The built messages are also checked by the host tests
 (install_test, toasts_test), which run the real functions; this check catches a new literal nobody tested.
 """
@@ -19,6 +20,7 @@ import sys
 WORDS = ("secure", "security", "verif", "tamper", "safe", "https", "encrypt")
 FILES = sorted(set(glob.glob("src/install/*.cpp") + glob.glob("src/install/*.h") + glob.glob("src/ui/*.cpp") + glob.glob("src/ui/*.h") +
                    glob.glob("src/screens/*.cpp") + glob.glob("src/screens/*.h") + ["src/App.cpp", "src/core/Diag.cpp", "src/net/Sinks.cpp"]))
+TEXTS = ["hbc/music-README.txt"]
 # (file, literal) pairs that contain a word but are not user-visible. Keep this list short and give the reason.
 ALLOW = {
     ("src/install/JobQueue.cpp", "Verifying"): "the JobState enum's name, used by LOG lines only; the user reads ProgressText's 'Checking the download'",
@@ -75,9 +77,20 @@ def main():
                 for w in WORDS:
                     if w in low:
                         bad.append("%s:%d: \"%s\" contains \"%s\"" % (path, n, s[:70], w))
+    # Text files that ship to the user: every line counts.
+    for path in TEXTS:
+        try:
+            lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
+        except OSError:
+            print("missing file:", path); return 2
+        for n, line in enumerate(lines, 1):
+            checked += 1
+            for w in WORDS:
+                if w in line.lower():
+                    bad.append("%s:%d: \"%s\" contains \"%s\"" % (path, n, line[:70], w))
     for b in bad:
         print(b)
-    print("wording_check: %d literals in %d files, %d problems" % (checked, len(FILES), len(bad)))
+    print("wording_check: %d literals in %d files, %d problems" % (checked, len(FILES) + len(TEXTS), len(bad)))
     return 1 if bad else 0
 
 

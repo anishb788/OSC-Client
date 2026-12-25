@@ -9,7 +9,7 @@
 //      (mock, offline, refresh) are on unless the value is "0", "false", "no" or "off"; fail, topbar, mockdelay
 //      and ratelimit take the values described next to their fields.
 //   2. <dataDir>/devstart (Wii, written by `./dev`; env vars don't reach Dolphin): one key=value
-//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, mockdrop, mockbump, ratelimit, cachettl, api, icons, autorefresh, autorefreshany, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, console, devjobs, devjobms, devjobfail, devjobask, devjobcommit, devjobslug, devjobfailkind, replaceanswer, devtoast, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort, quitafter, closeafter, resetafter, poweroffafter, triggerat, commitdelayms, commitwaitms, stepms, audiobuf, logmem, exitwatch, exittest, exitprobehold. A line without '=' is a bare screen name
+//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, mockdrop, mockbump, ratelimit, cachettl, api, icons, autorefresh, autorefreshany, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, appsdevice, appsdeviceswap, console, devjobs, devjobms, devjobfail, devjobask, devjobcommit, devjobslug, devjobfailkind, replaceanswer, devtoast, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort, quitafter, closeafter, resetafter, poweroffafter, triggerat, commitdelayms, commitwaitms, stepms, audiobuf, musicdemo, logmem, exitwatch, exittest, exitprobehold. A line without '=' is a bare screen name
 //      (the old one-line format).
 struct DevOptions {
 	std::string screen; // "" = normal start; "detail:<slug>" opens that app's Detail screen (plain "detail" opens the featured app)
@@ -219,6 +219,9 @@ struct DevOptions {
 	// musicram=0 is a dev-only override that forces reading the music from the card, to test the crackle. A file over 16 MB, or one that cannot be loaded into
 	// memory, plays from the card anyway.
 	bool musicRam = true;
+	// musicdemo=<ms>,<action>,... (env OPENSHOP_MUSIC_DEMO; DEBUGTOOLS builds only, M4 5): every <ms> run the next action: vol:<0-10>, sfx:<0-10>, next,
+	// mode:one|inorder|shuffle, track:<entry of the track list>, toggle. The choices are saved on exit like any other.
+	std::string musicDemo;
 	// bgmpath=<folder> (env OPENSHOP_BGM_PATH; every build, Increment 18 Part 3): look for bgm.mp3 / bgm.ogg in this folder instead of the app's own, so several test
 	// copies of the app can share the user's one music file. "" = the app's folder.
 	std::string bgmPath;

@@ -20,7 +20,9 @@ enum class Icon { ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Search, Dow
 	// Increment 28a: the "Check downloads" row, a flat download arrow over a tick.
 	Checksum,
 	// Increment 27: the two Catalog rows, flat: a filed-away box (deprecated apps) and an upright console on its stand (apps for other consoles).
-	Deprecated, Console };
+	Deprecated, Console,
+	// Increment 2: the "Debug overlay" row, a flat bar chart (three rising bars on a baseline).
+	Chart };
 
 class Gfx {
 public:
@@ -28,7 +30,9 @@ public:
 	void shutdown();
 
 	void beginFrame();
+	// Presents the frame. Without vsync (the renderer fell back), waits first so frames stay at most 60 a second.
 	void endFrame();
+	bool vsync() const { return vsync_; }
 
 	int width() const { return W; }
 	// Horizontal squeeze from layout to output (854 -> 640 for anamorphic 16:9 on Wii).
@@ -80,6 +84,8 @@ public:
 	void prewarmCircles(int maxRadius);
 
 private:
+	bool vsync_ = true;
+	Uint64 lastPresent_ = 0; // the last present's time, for the frame cap
 	struct Snapped { int x0, x1, y0, y1, rad, rx, ry; };
 	Snapped snap(Rect rc, float radius) const;
 	SDL_FRect map(Rect rc) const { return {rc.x * sx, rc.y, rc.w * sx, rc.h}; }

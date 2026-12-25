@@ -73,8 +73,9 @@ Settings Settings::load(const std::string& dataDir, const FileOps& ops) {
 		if (auto b = readBool(s.doc_, "checkDownloads", true)) s.checkDownloads = *b;
 		if (auto b = readBool(s.doc_, "showDeprecated", true)) s.showDeprecated = *b;
 		if (auto b = readBool(s.doc_, "showUnsupported", true)) s.showUnsupported = *b;
-		LOG("Settings: loaded %s (version %d, musicOn=%s, checkDownloads=%s, showDeprecated=%s, showUnsupported=%s)", s.path_.c_str(), s.version, s.musicOn ? "on" : "off",
-		    s.checkDownloads ? "on" : "off", s.showDeprecated ? "on" : "off", s.showUnsupported ? "on" : "off");
+		if (auto b = readBool(s.doc_, "debugOverlay", false)) s.debugOverlay = *b;
+		LOG("Settings: loaded %s (version %d, musicOn=%s, checkDownloads=%s, showDeprecated=%s, showUnsupported=%s, debugOverlay=%s)", s.path_.c_str(), s.version, s.musicOn ? "on" : "off",
+		    s.checkDownloads ? "on" : "off", s.showDeprecated ? "on" : "off", s.showUnsupported ? "on" : "off", s.debugOverlay ? "on" : "off");
 	}
 	s.saved_ = s.doc_.serialize();
 
@@ -106,13 +107,14 @@ Settings Settings::load(const std::string& dataDir, const FileOps& ops) {
 void Settings::applyFields(Ini& d) const {
 	// A switch is written when it differs from what the file says (or the default when the file has no such key), so the spelling a user
 	// typed stays and an untouched launch writes nothing.
-	auto write = [&d](const char* key, bool value) {
-		if (readBool(d, key, true).value_or(true) != value) d.set(key, value ? "1" : "0");
+	auto write = [&d](const char* key, bool value, bool def = true) {
+		if (readBool(d, key, def).value_or(def) != value) d.set(key, value ? "1" : "0");
 	};
 	write("musicOn", musicOn);
 	write("checkDownloads", checkDownloads);
 	write("showDeprecated", showDeprecated);
 	write("showUnsupported", showUnsupported);
+	write("debugOverlay", debugOverlay, false);
 }
 
 bool Settings::save() {

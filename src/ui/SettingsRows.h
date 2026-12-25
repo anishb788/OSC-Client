@@ -14,8 +14,8 @@
 namespace settingsrows {
 
 // The order sections appear in. Info (Help, Credits) is last, always, whatever order the rows are listed in.
-enum class Section { Audio, Downloads, Display, Catalog, Info };
-inline constexpr int kSectionCount = 5;
+enum class Section { Audio, Downloads, Display, Catalog, Advanced, Info };
+inline constexpr int kSectionCount = 6;
 // The heading's text, in capitals as sectionLabel() draws it.
 const char* sectionTitle(Section s);
 
@@ -178,5 +178,15 @@ struct ShowAppsHooks {
 };
 SettingRow makeShowDeprecatedRow(ShowAppsHooks h);
 SettingRow makeShowUnsupportedRow(ShowAppsHooks h);
+
+// The "Debug overlay" row (M4 Increment 2): Advanced section, so it is the last setting row above Help and Credits, with no heading while it is alone
+// there. A standard On / Off switch that applies at once. The title and subtitle are approved by the user.
+inline constexpr const char* kDebugOverlayTitle = "Debug overlay";
+inline constexpr const char* kDebugOverlaySubtitle = "Shows frame time and memory use at the top of the screen.";
+struct DebugOverlayHooks {
+	std::function<bool()> get;          // the setting is on
+	std::function<void(bool)> set;
+};
+SettingRow makeDebugOverlayRow(DebugOverlayHooks h);
 
 } // namespace settingsrows

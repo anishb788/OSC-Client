@@ -18,6 +18,8 @@
 //  - Synchronisation uses SDL_mutex / SDL_cond only (known to work in the Wii SDL2 port), no C++ threading headers.
 //
 // THREADING MODEL
+//  - netStats() is main-thread data: the worker posts each request's start and end as result closures and drainResults() applies them,
+//    so reading it takes no lock and never touches worker state.
 //  - submit(), cancel(), cancelAll(), dropWhere(), progress(), pending() and drainResults() may be called from any
 //    thread (in practice the main thread). Job::step() and everything it owns (sinks, Transport, HostCache, the
 //    sink's callbacks, the job's destructor) run only on the worker thread, never concurrently.
@@ -70,6 +72,7 @@
 
 #include "net/Http.h"
 #include "net/HttpTransfer.h"
+#include "net/NetTiming.h"
 #include "net/Transport.h"
 
 struct SDL_mutex;
@@ -149,7 +152,7 @@ struct JobInfo {
 	bool active = false;
 };
 
-class Worker {
+class Worker : private TransferListener {
 public:
 	using TransportFactory = std::function<std::unique_ptr<Transport>()>;
 	static constexpr int kBackgroundSliceMs = 250;
@@ -188,8 +191,16 @@ public:
 	size_t discardResults();
 	void post(std::function<void()> fn);
 
+	// Main thread only (the thread that calls drainResults()): the last finished request's timings and the number in flight, as of the
+	// last drainResults(). A cancelled request leaves the previous timings in place.
+	const NetStats& netStats() const { return netStats_; }
+
 private:
 	struct Entry;
+	void transferStarted() override;
+	void transferEnded(const Timing& timing, HttpError error) override;
+	int inFlight_ = 0;      // worker thread only
+	NetStats netStats_;     // main thread only
 	static int threadMain(void* self);
 	void loop();
 	std::shared_ptr<Entry> pickLocked();

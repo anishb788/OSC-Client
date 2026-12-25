@@ -2,6 +2,7 @@
 
 #include <cmath>
 
+#include "core/Diag.h"
 #include "core/Log.h"
 #include "core/Version.h"
 #include "gfx/Theme.h"
@@ -57,12 +58,15 @@ bool Gfx::init(bool widescreen, int pcWindowScale) {
 	if (!win) { LOG("SDL_CreateWindow: %s", SDL_GetError()); return false; }
 
 	r = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+	const bool fellBack = !r; // no renderer with vsync
 	if (!r) r = SDL_CreateRenderer(win, -1, 0);
 	if (!r) { LOG("SDL_CreateRenderer: %s", SDL_GetError()); return false; }
 
 	SDL_RendererInfo info;
 	SDL_GetRendererInfo(r, &info);
-	LOG("Renderer: %s, layout %dx%d", info.name, W, H);
+	// After the fallback the frames are capped whatever the renderer's flags claim: the cap only ever delays a frame shorter than 1/60 s.
+	vsync_ = !fellBack && (info.flags & SDL_RENDERER_PRESENTVSYNC) != 0;
+	LOG("Renderer: %s, layout %dx%d, vsync %s", info.name, W, H, vsync_ ? "on" : "off (frames capped at 60 a second)");
 
 #ifdef __wii__
 	// The Wii always outputs 640x480; in 16:9 the TV stretches it horizontally,
@@ -113,7 +117,14 @@ void Gfx::beginFrame() {
 	SDL_RenderClear(r);
 }
 
-void Gfx::endFrame() { SDL_RenderPresent(r); }
+void Gfx::endFrame() {
+	if (!vsync_) {
+		const double ms = (double)(SDL_GetPerformanceCounter() - lastPresent_) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+		if (const uint32_t wait = diag::paceDelayMs(ms)) SDL_Delay(wait);
+		lastPresent_ = SDL_GetPerformanceCounter();
+	}
+	SDL_RenderPresent(r);
+}
 
 void Gfx::background() { drawTexture(bgTex, {0, 0, (float)W, (float)H}); }
 
@@ -594,6 +605,17 @@ SDL_Texture* Gfx::iconTexture(Icon kind, int size) {
 			};
 			break;
 		}
+	case Icon::Chart: {
+		// Three rising bars standing on a baseline.
+		f = [=](float x, float y) {
+			const float a = boxDist(x, y, 0.23f * s, 0.62f * s, 0.10f * s, 0.16f * s, 0.03f * s);
+			const float b = boxDist(x, y, 0.50f * s, 0.52f * s, 0.10f * s, 0.26f * s, 0.03f * s);
+			const float c = boxDist(x, y, 0.77f * s, 0.42f * s, 0.10f * s, 0.36f * s, 0.03f * s);
+			const float base = boxDist(x, y, 0.50f * s, 0.87f * s, 0.42f * s, 0.05f * s, 0.04f * s);
+			return std::min(std::min(a, b), std::min(c, base));
+		};
+		break;
+	}
 	case Icon::Deprecated: {
 		// An archive box: a lid above a narrower body with a handle slot cut out of it.
 		const V2 h0 = P(0.40f, 0.52f), h1 = P(0.60f, 0.52f);

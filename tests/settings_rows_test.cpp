@@ -427,9 +427,32 @@ void testCatalogRows() {
 	}
 }
 
+// M4 Increment 2: the Debug overlay row.
+void testDebugOverlayRow() {
+	bool on = false;
+	const SettingRow r = makeDebugOverlayRow({[&] { return on; }, [&](bool v) { on = v; }});
+	CHECK(r.title == "Debug overlay" && r.subtitleText() == "Shows frame time and memory use at the top of the screen.");
+	CHECK(r.icon == Icon::Chart && r.kind == Kind::Switch && r.section == Section::Advanced);
+	CHECK(!r.isOn() && r.isEnabled() && !r.isWarning());
+	r.activate();
+	CHECK(on && r.isOn());
+	r.activate();
+	CHECK(!on);
+	CHECK(!makeDebugOverlayRow({}).isOn()); // no getter: off
+	// The last setting row above Help and Credits, whatever order the rows are listed in, and no heading of its own.
+	const std::vector<SettingRow> rows{makeHelpRow({}), r, makeMusicRow({}), makeShowDeprecatedRow({}), makeShowUnsupportedRow({}), makeCreditsRow({})};
+	for (float W : {854.0f, 640.0f}) {
+		const Layout l = layout(rows, W, 480);
+		CHECK((l.order == std::vector<int>{2, 3, 4, 1, 0, 5}));
+		CHECK(l.headings.size() == 2 && l.headings[0].section == Section::Catalog && l.headings[1].section == Section::Info);
+		CHECK(near(l.rect[1].y - l.rect[4].bottom(), kRowGap));
+	}
+}
+
 } // namespace
 
 int main() {
+	testDebugOverlayRow();
 	testCatalogRows();
 	testCheckDownloadsRow();
 	testAppsDeviceRow();

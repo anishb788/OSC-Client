@@ -12,6 +12,7 @@
 #include "catalog/CatalogLoader.h"
 #include "catalog/LoadTracker.h"
 #include "core/DevOptions.h"
+#include "core/Diag.h"
 #include "core/QuitFlow.h"
 #include "core/Settings.h"
 #include "gfx/Gfx.h"
@@ -145,6 +146,8 @@ public:
 	// The two Catalog settings (M4 27): changed in memory only; applyBrowseFilter() puts them into effect and saveSettings() writes them.
 	void setShowDeprecated(bool on);
 	void setShowUnsupported(bool on);
+	// "Debug overlay" (M4 2): applies from the next frame; saveSettings() writes it.
+	void setDebugOverlay(bool on) { settings_.debugOverlay = on; }
 	// Sets the catalog's browsing filter from the settings and the console. Called when Settings is left and for every installed catalog. No refetch.
 	void applyBrowseFilter();
 	// After shutdown() returned (it does not when a worker was given up on): destroys the App with the debug log still open, as a logged step. See App.cpp.
@@ -291,6 +294,10 @@ public:
 
 private:
 	void drawDialog();
+	// The debug overlay (M4 2). Called only while the setting is on, above everything but the pointer: takes this frame's time, rebuilds the lines
+	// once a second and draws them. No focus, no input.
+	void drawDebugOverlay(double frameMs);
+	diag::Overlay overlay_;
 	// ---- leaving (Increment 16) ----
 	bool jobsActive() const { return jobs_.snapshot().active > 0; } // a user job is queued or running
 	void openExitMenu();

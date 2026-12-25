@@ -98,8 +98,11 @@ private:
 	uint64_t startMs_ = 0;                 // wall-clock start (first step), for totalTimeoutMs
 	uint64_t mark_ = 0;                    // last time the timers were charged
 	uint64_t deadline_ = 0;                // end of the current step's time budget
-	uint64_t connectMs_ = 0;               // time stepped while connecting
+	uint64_t connectMs_ = 0;               // time stepped while connecting (the connect timeout)
+	uint64_t connectStartMs_ = 0;          // wall clock at beginConnect (the reported connect time)
 	uint64_t idleMs_ = 0;                  // time stepped since the last byte moved
+	net::Timing timing_;                   // reported to the transport's listener by finish()
+	bool started_ = false;                 // step() has run, so the listener was told
 	uint64_t lastProgressMs_ = 0;
 	uint64_t lastProgressBytes_ = 0;
 	bool progressSent_ = false;

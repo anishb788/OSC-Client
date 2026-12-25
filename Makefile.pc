@@ -116,7 +116,7 @@ SETTINGSSRCS := src/core/Ini.cpp src/core/Settings.cpp
 
 # name -> sources (tests/<name>.cpp is added automatically) and extra link libraries.
 TESTS := catalog_test core_test topbar_test layout_test http_parse_test http_transfer_test http_posix_test worker_test \
-         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey toasts_test delete_test ui_test refresh_test quit_test perfphase_test widget_test debuglog_test settings_test settings_rows_test help_test credits_test license_test
+         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey toasts_test delete_test ui_test refresh_test quit_test perfphase_test widget_test debuglog_test settings_test settings_rows_test help_test credits_test license_test diag_test
 SRCS_catalog_test        := src/catalog/Catalog.cpp src/core/NameRules.cpp src/install/Rules.cpp src/catalog/ArchiveUrl.cpp src/catalog/MockCatalog.cpp
 SRCS_core_test           := src/core/DevOptions.cpp
 # M3 Increment 16: the pending-quit state machine (header only) and the dev exit options.
@@ -127,6 +127,8 @@ SRCS_perfphase_test      :=
 SRCS_widget_test         := src/screens/CreditsContent.cpp src/ui/CreditsLayout.cpp src/screens/LicenseContent.cpp src/ui/LicenseLayout.cpp src/ui/Widgets.cpp src/ui/SettingsRows.cpp src/ui/Ui.cpp src/ui/Toasts.cpp src/install/JobQueue.cpp src/gfx/Text.cpp src/gfx/Gfx.cpp src/install/Messages.cpp src/install/Rules.cpp src/install/AppsDevice.cpp src/core/FileUtil.cpp $(SETTINGSSRCS) src/core/NameRules.cpp src/catalog/Catalog.cpp $(ICONSRCS)
 LIBS_widget_test         := $(SDLLIBS) $(shell pkg-config --libs SDL2_image) -lSDL2_ttf -lz -lm
 # The debug log's hold mode (DebugLog.cpp is compiled with -DOPENSHOP_DEBUGTOOLS for this one test only).
+# M4 Increments 2 and 2b: the debug overlay's lines and the frame cap (pure).
+SRCS_diag_test           := src/core/Diag.cpp
 SRCS_settings_test       := $(SETTINGSSRCS) src/core/FileUtil.cpp
 # M4 Increment 4a: the Settings row model and layout (pure).
 SRCS_settings_rows_test  := src/ui/SettingsRows.cpp

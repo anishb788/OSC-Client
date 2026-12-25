@@ -111,6 +111,26 @@ static void testCheckDownloads() {
 	CHECK(u.save() && slurp(d.ini()) == "version=1\n# note\nfoo=bar\nmusicOn=1\ncheckDownloads=1\n");
 }
 
+// M4 Increment 2: debugOverlay, off unless the file says otherwise.
+static void testDebugOverlayKey() {
+	Dir d;
+	Settings s = Settings::load(d.path);
+	CHECK(!s.debugOverlay && s.save() && !there(d.ini()));
+	s.debugOverlay = true;
+	CHECK(s.save() && slurp(d.ini()) == "version=1\ndebugOverlay=1\n");
+	Settings t = Settings::load(d.path);
+	CHECK(t.debugOverlay);
+	t.debugOverlay = false;
+	CHECK(t.save() && slurp(d.ini()) == "version=1\ndebugOverlay=0\n");
+	for (const char* v : {"0", "off", "no", "maybe"}) {
+		writeFileAtomic(d.ini(), std::string("debugOverlay=") + v + "\n");
+		Settings u = Settings::load(d.path);
+		CHECK(!u.debugOverlay && u.save() && slurp(d.ini()) == std::string("debugOverlay=") + v + "\n"); // untouched
+	}
+	writeFileAtomic(d.ini(), "debugOverlay=on\n");
+	CHECK(Settings::load(d.path).debugOverlay);
+}
+
 // The two Catalog keys (M4 27): the same rules as checkDownloads, each on its own.
 static void testCatalogKeys() {
 	Dir d;
@@ -383,6 +403,7 @@ static void testMigrationBadExisting() {
 }
 
 int main() {
+	testDebugOverlayKey();
 	testIni();
 	testBool();
 	testDefaultsAndNoWrite();

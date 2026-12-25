@@ -38,6 +38,11 @@ std::string heapSummary();
 // Bytes of malloc'd heap in use now (mallinfo uordblks; on the Wii the MEM1->MEM2 address gap is taken out, as in
 // heapSummary). Cheap enough to sample at a few points of a job; the commit probe uses it.
 size_t heapInUseBytes();
+// Bytes claimed from each memory region's arena (M4 2, the debug overlay). These are arena high-water marks, not the bytes in use: memory
+// malloc has claimed and freed again still counts. Wii: MEM1 is all 24 MB less what is left of its arena (so code, data, framebuffers and
+// stacks count too); MEM2 is what has been claimed from the bottom of its arena (heap; IOS's own part at the top is not counted). False,
+// with nothing set, where there are no such stats (PC).
+bool memoryClaimed(size_t& mem1, size_t& mem2);
 // Dev-only (heapprobe=1): grabs 1 MB blocks until malloc fails or 80 MB, logs the blocks per region (MEM1/MEM2: count,
 // lowest, highest), the MEM1->MEM2 gap, sbrk(0) before / at peak / after, and a RESULT line; then frees them again.
 void heapProbe();

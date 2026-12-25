@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Settings screen (M4 Increment 4b), opened from the top bar's gear capsule (App::openSettings). The rows are plain data (ui/SettingsRows.h) laid
 // out by the pure layout code and drawn by settingRow, so a later setting (Help, Credits, the debug overlay, ...) is one more entry in rows_ and no
-// change to the drawing code. Today: Background music, Show apps on (applies at once), Check downloads (turning it off asks first), the two Catalog filters (applied on leaving), Help and Credits. The switch reads audio::musicEnabled() every frame and a click or A calls
+// change to the drawing code. Today: Background music, Show apps on (applies at once), Check downloads (turning it off asks first), the two Catalog filters (applied on leaving), Debug overlay (applies at once), Help and Credits. The switch reads audio::musicEnabled() every frame and a click or A calls
 // audio::toggleMusic(), the same state the `1` / F2 button changes (that button is handled globally, never by the row). Leaving the screen
 // saves settings.ini through App::saveSettings(), which writes only when something changed.
 #include <algorithm>
@@ -58,6 +58,10 @@ public:
 		rows_.push_back(makeShowUnsupportedRow({
 			[&app] { return app.settings().showUnsupported; },
 			[&app](bool on) { app.setShowUnsupported(on); },
+		}));
+		rows_.push_back(makeDebugOverlayRow({
+			[&app] { return app.settings().debugOverlay; },
+			[&app](bool on) { app.setDebugOverlay(on); },
 		}));
 		rows_.push_back(makeHelpRow([&app] { app.push(makeHelpScreen()); })); // pushing Help does not save; Back from Settings does
 		rows_.push_back(makeCreditsRow([&app] { app.push(makeCreditsScreen()); })); // likewise; Info now has two rows, so the "INFO" heading shows

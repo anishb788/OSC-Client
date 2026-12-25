@@ -596,6 +596,179 @@ static void testDiscardResults() {
 	}
 }
 
+// M4 2b: request timings reach the main thread only through drainResults().
+static void testNetTiming() {
+	LoopbackServer srv;
+	std::atomic<int> got{0};
+	std::atomic<bool> go{false};
+	Worker w(posixFactory(), false);
+	w.start();
+	CHECK(!w.netStats().any && w.netStats().inFlight == 0);
+
+	auto done = [&](HttpSink&, const HttpResult&, JobContext& ctx) { ctx.post([&] { got++; }); };
+	HttpRequest req;
+	req.url = srv.url("/len/5000");
+	w.submit(JobClass::Catalog, "t", std::make_unique<HttpGetJob>(req, std::make_unique<MemorySink>(0), done));
+	int64_t end = nowMs() + 5000;
+	while (nowMs() < end && w.pending() > 0) usleep(1000);
+	CHECK(w.pending() == 0);
+	CHECK(!w.netStats().any);   // finished on the worker, but nothing is visible until the results are drained
+	w.drainResults();
+	CHECK(got == 1);
+	{
+		const NetStats& n = w.netStats();
+		CHECK(n.any && n.inFlight == 0 && !n.last.failed && n.last.bytes == 5000);
+		CHECK(n.last.connectMs >= 0 && n.last.firstByteMs >= n.last.connectMs && n.last.totalMs >= n.last.firstByteMs);
+	}
+
+	// A request still running is counted; cancelling it takes it off the count and keeps the last finished timings.
+	HttpRequest slow;
+	slow.url = srv.url("/slow/1000000/100000");
+	const JobId id = w.submit(JobClass::Background, "s", std::make_unique<HttpGetJob>(slow, std::make_unique<MemorySink>(0), done));
+	CHECK(waitFor(w, 5000, [&] { return w.netStats().inFlight == 1; }));
+	CHECK(w.netStats().last.bytes == 5000);
+	w.cancel(id);
+	CHECK(waitFor(w, 5000, [&] { return got == 2; }));
+	CHECK(w.netStats().inFlight == 0 && w.netStats().last.bytes == 5000 && !w.netStats().last.failed);
+
+	// A failed request is shown as one, with the points it never reached left unset.
+	HttpRequest bad;
+	bad.url = "not a url";
+	w.submit(JobClass::Catalog, "b", std::make_unique<HttpGetJob>(bad, std::make_unique<MemorySink>(0), done));
+	CHECK(waitFor(w, 5000, [&] { return got == 3; }));
+	CHECK(w.netStats().last.failed && w.netStats().last.connectMs == -1 && w.netStats().last.firstByteMs == -1 && w.netStats().last.totalMs >= 0);
+	CHECK(w.netStats().inFlight == 0);
+}
+
+// Runs the fake's script on the real clock, and does not report the connection until `connected` is set.
+class HeldTransport : public FakeTransport {
+public:
+	HeldTransport(FakeClock& clock, std::vector<FakeScript> scripts, std::atomic<bool>& begun, std::atomic<bool>& connected)
+		: FakeTransport(clock, std::move(scripts)), begun_(begun), connected_(connected) {}
+	uint64_t nowMs() override { return static_cast<uint64_t>(::nowMs()); }
+	ConnectState checkConnected() override {
+		begun_ = true;
+		return connected_ ? ConnectState::Connected : ConnectState::InProgress;
+	}
+	void wait(bool, int) override { usleep(1000); }
+
+private:
+	std::atomic<bool>& begun_;
+	std::atomic<bool>& connected_;
+};
+
+// Once the connect has begun, keeps the worker thread for 200 ms in one step; the connection is up when it lets go.
+class HoldJob : public Job {
+public:
+	HoldJob(std::atomic<bool>& begun, std::atomic<bool>& connected) : begun_(begun), connected_(connected) {}
+	JobStep step(JobContext&) override {
+		if (!begun_) return JobStep::Pending;
+		usleep(200000);
+		connected_ = true;
+		return JobStep::Done;
+	}
+
+private:
+	std::atomic<bool>& begun_;
+	std::atomic<bool>& connected_;
+};
+
+// The connect time is wall clock: time another job held the thread counts.
+static void testConnectTimeWhileThreadHeld() {
+	FakeClock clock;
+	std::atomic<bool> begun{false}, connected{false};
+	std::atomic<int> got{0};
+	Worker w([&]() -> std::unique_ptr<Transport> {
+		return std::make_unique<HeldTransport>(clock, std::vector<FakeScript>{{"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"}}, begun, connected);
+	}, false);
+	w.start();
+	HttpRequest req;
+	req.url = "http://example.org/";
+	w.submit(JobClass::Background, "h", std::make_unique<HttpGetJob>(req, std::make_unique<MemorySink>(0),
+		[&](HttpSink&, const HttpResult&, JobContext& ctx) { ctx.post([&] { got++; }); }));
+	w.submit(JobClass::Background, "hold", std::make_unique<HoldJob>(begun, connected));
+	CHECK(waitFor(w, 10000, [&] { return got == 1; }));
+	CHECK(!w.netStats().last.failed && w.netStats().last.connectMs >= 200);
+	CHECK(w.netStats().last.firstByteMs >= w.netStats().last.connectMs);
+}
+
+// A redirect starts the connect and first-byte times again; one that is refused (https) keeps the only hop's.
+static void testNetTimingRedirects() {
+	std::atomic<int> got{0};
+	auto done = [&](HttpSink&, const HttpResult&, JobContext& ctx) { ctx.post([&] { got++; }); };
+	{
+		// The first hop connects and answers; the second is refused. Nothing of the first hop's times may remain.
+		FakeClock clock;
+		Worker w([&]() -> std::unique_ptr<Transport> {
+			FakeScript first, second;
+			first.response = "HTTP/1.1 302 Found\r\nLocation: http://example.org/next\r\nContent-Length: 0\r\n\r\n";
+			second.connectFails = true;
+			return std::make_unique<FakeTransport>(clock, std::vector<FakeScript>{first, second});
+		}, false);
+		w.start();
+		HttpRequest req;
+		req.url = "http://example.org/";
+		w.submit(JobClass::Catalog, "r", std::make_unique<HttpGetJob>(req, std::make_unique<MemorySink>(0), done));
+		CHECK(waitFor(w, 5000, [&] { return got == 1; }));
+		CHECK(w.netStats().any && w.netStats().inFlight == 0 && w.netStats().last.failed);
+		CHECK(w.netStats().last.connectMs == -1 && w.netStats().last.firstByteMs == -1);
+	}
+	{
+		LoopbackServer srv;
+		Worker w(posixFactory(), false);
+		w.start();
+		HttpRequest req;
+		req.url = srv.url("/redir-https");
+		w.submit(JobClass::Catalog, "s", std::make_unique<HttpGetJob>(req, std::make_unique<MemorySink>(0), done));
+		CHECK(waitFor(w, 5000, [&] { return got == 2; }));
+		CHECK(w.netStats().any && w.netStats().inFlight == 0 && w.netStats().last.failed);
+		CHECK(w.netStats().last.connectMs >= 0 && w.netStats().last.firstByteMs >= 0);
+	}
+}
+
+static void testNetTimingStop() {
+	LoopbackServer srv;
+	Worker w(posixFactory(), false);
+	w.start();
+	HttpRequest req;
+	req.url = srv.url("/stall");
+	w.submit(JobClass::Background, "s", std::make_unique<HttpGetJob>(req, std::make_unique<MemorySink>(0)));
+	CHECK(waitFor(w, 5000, [&] { return w.netStats().inFlight == 1; }));
+	w.stop();
+	w.drainResults();
+	CHECK(w.netStats().inFlight == 0 && !w.netStats().any); // cancelled: counted off, no timings taken
+}
+
+// Starts a transfer, then never steps it again and ignores the cancel flag: only its destructor ends it.
+class AbandonJob : public Job {
+public:
+	explicit AbandonJob(std::string url) { req_.url = std::move(url); }
+	JobStep step(JobContext& ctx) override {
+		if (!xfer_) {
+			xfer_ = std::make_unique<HttpTransfer>(req_, sink_, nullptr, nullptr, ctx.transport, &ctx.hosts);
+			xfer_->step(ctx.budget);
+		}
+		usleep(1000);
+		return JobStep::Pending;
+	}
+
+private:
+	HttpRequest req_;
+	MemorySink sink_{0};                 // declared before xfer_, whose destructor still calls it
+	std::unique_ptr<HttpTransfer> xfer_;
+};
+
+static void testNetTimingAbandoned() {
+	LoopbackServer srv;
+	Worker w(posixFactory(), false);
+	w.start();
+	const JobId id = w.submit(JobClass::Background, "a", std::make_unique<AbandonJob>(srv.url("/stall")));
+	CHECK(waitFor(w, 5000, [&] { return w.netStats().inFlight == 1; }));
+	CHECK(w.cancel(id));
+	CHECK(waitFor(w, 5000, [&] { return w.netStats().inFlight == 0; }));
+	CHECK(w.pending() == 0 && !w.netStats().any);
+}
+
 int main() {
 	alarm(120);   // a hang kills the run instead of blocking CI
 	testLifecycle();
@@ -614,6 +787,11 @@ int main() {
 	testHttpCancelAndStop();
 	testCancelDuringBlockingResolve();
 	testStopRacesTransportCreation();
+	testNetTiming();
+	testConnectTimeWhileThreadHeld();
+	testNetTimingRedirects();
+	testNetTimingStop();
+	testNetTimingAbandoned();
 	if (failures) {
 		std::printf("%d failure(s)\n", failures.load());
 		return 1;

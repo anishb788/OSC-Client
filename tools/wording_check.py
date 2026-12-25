@@ -6,7 +6,7 @@
 
 A string literal the user can read must not call anything "secure", "verified", "safe", an "encrypted" or "https" connection or a "tamper"
 check (the transfer is plain HTTP; the MD5 only detects corruption). Only "damaged" may describe a failed MD5 or size check. This scans the
-string literals of every UI-facing source (all of src/install, src/ui and src/screens, headers included, plus App.cpp and net/Sinks.cpp)
+string literals of every UI-facing source (all of src/install, src/ui and src/screens, headers included, plus App.cpp, core/Diag.cpp and net/Sinks.cpp)
 for those words; LOG(...) lines, comments and #include lines are skipped (code comments and logs may name the facts: Md5Sink.h says
 "MD5 detects corruption, not tampering"). A line with snprintf / printf is NOT skipped: its format string is usually the user's text.
 Literals that are not text anybody reads (file names, JSON keys, record formats) are listed in ALLOW, with the reason. The built messages are also checked by the host tests
@@ -18,7 +18,7 @@ import sys
 
 WORDS = ("secure", "security", "verif", "tamper", "safe", "https", "encrypt")
 FILES = sorted(set(glob.glob("src/install/*.cpp") + glob.glob("src/install/*.h") + glob.glob("src/ui/*.cpp") + glob.glob("src/ui/*.h") +
-                   glob.glob("src/screens/*.cpp") + glob.glob("src/screens/*.h") + ["src/App.cpp", "src/net/Sinks.cpp"]))
+                   glob.glob("src/screens/*.cpp") + glob.glob("src/screens/*.h") + ["src/App.cpp", "src/core/Diag.cpp", "src/net/Sinks.cpp"]))
 # (file, literal) pairs that contain a word but are not user-visible. Keep this list short and give the reason.
 ALLOW = {
     ("src/install/JobQueue.cpp", "Verifying"): "the JobState enum's name, used by LOG lines only; the user reads ProgressText's 'Checking the download'",

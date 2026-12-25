@@ -428,6 +428,21 @@ std::string heapSummary() {
 	return buf;
 }
 
+bool memoryClaimed(size_t& mem1, size_t& mem2) {
+#ifdef __wii__
+	// Arena high-water marks (Platform.h): the arena bounds move as memory is claimed, not as malloc frees it.
+	constexpr size_t kMem1Bytes = 24u << 20;
+	const size_t free1 = (uintptr_t)SYS_GetArena1Hi() - (uintptr_t)SYS_GetArena1Lo();
+	mem1 = kMem1Bytes - std::min(free1, kMem1Bytes);
+	mem2 = (uintptr_t)SYS_GetArena2Lo() - kMem2Base;
+	return true;
+#else
+	(void)mem1;
+	(void)mem2;
+	return false;
+#endif
+}
+
 size_t heapInUseBytes() {
 	const HeapNumbers h = heapNumbers();
 #ifdef __wii__

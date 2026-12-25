@@ -215,6 +215,22 @@ void Worker::post(std::function<void()> fn) {
 	results_.push_back(std::move(fn));
 }
 
+// Both run on the worker thread, outside the lock (a transfer is stepped and destroyed there).
+void Worker::transferStarted() {
+	post([this, n = ++inFlight_] { netStats_.inFlight = n; });
+}
+
+void Worker::transferEnded(const Timing& timing, HttpError error) {
+	const bool keep = error != HttpError::Cancelled;
+	post([this, n = --inFlight_, timing, keep] {
+		netStats_.inFlight = n;
+		if (keep) {
+			netStats_.last = timing;
+			netStats_.any = true;
+		}
+	});
+}
+
 size_t Worker::discardResults() {
 	std::vector<std::function<void()>> batch;
 	{
@@ -353,6 +369,7 @@ void Worker::loop() {
 				if (!t) t = std::make_unique<NoNetworkTransport>();
 				// So a job-level cancel() also ends a backend's long init / DNS wait, not only stop().
 				t->setCancel(&e->cancel);
+				t->setListener(this);
 				Lock l(mutex_);
 				// stop() may have run between the check above and now, before this transport was visible to it.
 				if (stopping_) t->abort();

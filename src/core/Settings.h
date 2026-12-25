@@ -3,7 +3,7 @@
 // <dataDir>/settings.ini (M4 Increment 3a): the saved choices, as a plain struct plus the Ini document it came from, so keys this
 // version does not know (and comments) survive a save. Plain C++ and stdio, so the host tests link it with FileUtil.cpp and Ini.cpp.
 //
-// Version 1 keys: version, musicOn, checkDownloads, showDeprecated, showUnsupported. "appsDevice" ("Show apps on", M3) is held as raw text in the document and interpreted by
+// Version 1 keys: version, musicOn, checkDownloads, showDeprecated, showUnsupported, debugOverlay. "appsDevice" ("Show apps on", M3) is held as raw text in the document and interpreted by
 // install::AppsDeviceSetting. A later field is one typed member, one read line in load() and one write line in applyFields().
 //
 // WRITING: save() writes only when the text differs from what was loaded or last saved, so a launch that changes nothing writes
@@ -26,6 +26,7 @@ public:
 	bool checkDownloads = true; // "Check downloads" (M4 28a): compare each download's MD5 with the listing's. A missing key means on
 	bool showDeprecated = true;  // "Show deprecated apps" (M4 27): off hides them from browsing
 	bool showUnsupported = true; // "Show apps for other consoles" (M4 27): off hides them from browsing
+	bool debugOverlay = false;    // "Debug overlay" (M4 2): the on-screen overlay. A missing key means off
 
 	// Reads <dataDir>/settings.ini (missing, garbage and bad values give defaults, logged) and runs the migration. `ops` are kept
 	// for save() (tests inject failures).

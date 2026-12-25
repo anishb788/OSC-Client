@@ -1738,6 +1738,7 @@ void App::run() {
 	while (!quitRequested) {
 		Uint64 now = SDL_GetPerformanceCounter();
 		frameTop = now;
+		const double frameMs = (double)(now - last) * 1000.0 / freq; // not capped like dt: the debug overlay shows long frames
 		float dt = std::min(0.1f, (float)((now - last) / freq));
 		last = now;
 		perfFrame += dt * 1000.0;
@@ -1850,6 +1851,8 @@ void App::run() {
 		}
 #endif
 		if (fade > 0) gfx.fillRect({0, 0, (float)gfx.width(), (float)gfx.height()}, theme::white.withAlpha(fade));
+		if (settings_.debugOverlay) drawDebugOverlay(frameMs); // above dialogs, toasts and the fade
+		else overlay_.reset();
 		if (in.pointerValid) gfx.cursor(in.px, in.py);
 		drawScope.end();
 		Uint64 beforePresent = SDL_GetPerformanceCounter();
@@ -1963,6 +1966,32 @@ void App::run() {
 			// The log lines and heap probes above run after this frame's time was taken: hand their duration to the next frame as its "perf lines" phase.
 			perfphase::notePerfBlock((double)(SDL_GetPerformanceCounter() - end) * 1000.0 / freq);
 		}
+	}
+}
+
+void App::drawDebugOverlay(double frameMs) {
+	if (overlay_.addFrame(frameMs)) {
+		diag::Stats st;
+		st.textCount = text.cacheCount(); // the overlay's own lines are textures too, and are counted
+		st.textBytes = text.cacheBytes();
+		const IconCache::Stats is = icons_->stats();
+		st.iconCount = is.textures;
+		st.iconBytes = is.textureBytes;
+		st.memKnown = platform::memoryClaimed(st.mem1, st.mem2);
+		st.vsync = gfx.vsync();
+		st.net = worker_.netStats(); // main-thread data, filled by drainResults(): no lock
+		overlay_.rebuild(st, kAppName, OPENSHOP_VERSION, kBuildTime);
+	}
+	constexpr int kPt = 12;
+	constexpr float kPad = 8, kInset = 20; // top left, kInset from both edges so the box stays inside a TV's overscan
+	const float lineH = (float)text.lineHeight(Font::Medium, kPt);
+	float w = 0;
+	for (const std::string& line : overlay_.lines()) w = std::max(w, (float)text.width(Font::Medium, kPt, line));
+	gfx.fillRect({kInset, kInset, w + 2 * kPad, lineH * (float)overlay_.lines().size() + kPad}, Color{0, 0, 0, 200});
+	float y = kInset + kPad / 2;
+	for (const std::string& line : overlay_.lines()) {
+		text.draw(Font::Medium, kPt, line, kInset + kPad, y, theme::white);
+		y += lineH;
 	}
 }
 

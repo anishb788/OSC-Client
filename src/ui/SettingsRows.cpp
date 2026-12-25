@@ -14,6 +14,7 @@ const char* sectionTitle(Section s) {
 	case Section::Downloads: return "DOWNLOADS";
 	case Section::Display: return "DISPLAY";
 	case Section::Catalog: return "CATALOG";
+	case Section::Advanced: return "ADVANCED";
 	case Section::Info: return "INFO";
 	}
 	return "";
@@ -138,6 +139,20 @@ SettingRow makeShowDeprecatedRow(ShowAppsHooks h) {
 
 SettingRow makeShowUnsupportedRow(ShowAppsHooks h) {
 	return makeCatalogRow("showunsupported", Icon::Console, kShowUnsupportedTitle, kShowUnsupportedSubtitle, std::move(h));
+}
+
+SettingRow makeDebugOverlayRow(DebugOverlayHooks h) {
+	SettingRow r;
+	r.id = "debugoverlay";
+	r.icon = Icon::Chart;
+	r.title = kDebugOverlayTitle;
+	r.section = Section::Advanced;
+	r.kind = Kind::Switch;
+	auto on = [h] { return h.get && h.get(); }; // no getter: the default, off
+	r.subtitle = [] { return std::string(kDebugOverlaySubtitle); };
+	r.get = on;
+	r.toggle = [h, on] { if (h.set) h.set(!on()); };
+	return r;
 }
 
 float textWidth(float rowW, Kind kind, float labelW) {

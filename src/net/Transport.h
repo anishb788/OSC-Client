@@ -11,10 +11,24 @@
 #include <string>
 
 #include "net/Http.h"
+#include "net/NetTiming.h"
+
+// Told about every HttpTransfer run on a Transport (M4 2b, the debug overlay). Called on the thread that steps the transfer.
+class TransferListener {
+public:
+	virtual ~TransferListener() = default;
+	virtual void transferStarted() = 0;
+	// Once for every transferStarted().
+	virtual void transferEnded(const net::Timing& timing, HttpError error) = 0;
+};
 
 class Transport {
 public:
 	virtual ~Transport() = default;
+
+	// The listener must outlive the transport.
+	void setListener(TransferListener* l) { listener_ = l; }
+	TransferListener* listener() const { return listener_; }
 
 	enum class IoStatus { Ok, WouldBlock, Closed, Error };
 	struct IoResult {
@@ -66,4 +80,7 @@ public:
 	// On a real Wii, connecting to a closed port reports success and only the first net_send fails (-ENOTCONN), so
 	// HttpTransfer asks this when the very first send fails, to report Connect instead of Io.
 	virtual bool refusedOnSend() const { return false; }
+
+private:
+	TransferListener* listener_ = nullptr;
 };

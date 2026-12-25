@@ -129,6 +129,12 @@ HttpTransfer::StepResult HttpTransfer::finish(HttpError err, const std::string& 
 	result_.finalUrl = httpparse::toString(url_);
 	if (url_.host.empty()) result_.finalUrl = req_.url;
 	phase_ = Phase::Done;
+	if (started_ && tr_.listener()) {
+		timing_.totalMs = static_cast<int>(tr_.nowMs() - startMs_);
+		timing_.bytes = result_.bytesReceived;
+		timing_.failed = err != HttpError::None;
+		tr_.listener()->transferEnded(timing_, err);
+	}
 	sink_.onFinish(err == HttpError::None);
 	if (err != HttpError::None) LOG("http %s failed: %s (%s)", result_.finalUrl.c_str(), describe(result_).c_str(), detail.c_str());
 	return StepResult::Done;
@@ -167,6 +173,7 @@ bool HttpTransfer::onResponseDone() {
 		url_ = target;
 		parser_.reset();
 		tr_.close();
+		timing_.connectMs = timing_.firstByteMs = -1; // the times are the last request's
 		phase_ = Phase::Resolve;
 		return false;
 	}
@@ -180,6 +187,8 @@ HttpTransfer::StepResult HttpTransfer::step(const StepBudget& budget) {
 	uint64_t now = tr_.nowMs();
 	if (phase_ == Phase::Start) {
 		startMs_ = now;
+		started_ = true;
+		if (tr_.listener()) tr_.listener()->transferStarted();
 		HttpError e = httpparse::parseUrl(req_.url, url_);
 		if (e != HttpError::None) return finish(e, "bad url: " + req_.url);
 		phase_ = Phase::Resolve;
@@ -216,6 +225,7 @@ HttpTransfer::StepResult HttpTransfer::step(const StepBudget& budget) {
 				if (e != HttpError::None) return finish(e, "resolve " + url_.host);
 				if (cache_) cache_->put(url_.host, addr_);
 			}
+			connectStartMs_ = tr_.nowMs();
 			HttpError e = tr_.beginConnect(addr_, url_.port);
 			if (e != HttpError::None) return finish(e == HttpError::NoNetwork || e == HttpError::Cancelled ? e : HttpError::Connect, "connect start");
 			// Neither the blocking DNS lookup nor the connect call counts against the connect timer.
@@ -228,6 +238,7 @@ HttpTransfer::StepResult HttpTransfer::step(const StepBudget& budget) {
 		case Phase::Connect:
 			switch (tr_.checkConnected()) {
 			case Transport::ConnectState::Connected:
+				timing_.connectMs = static_cast<int>(tr_.nowMs() - connectStartMs_);
 				wire_ = httpparse::buildRequest(url_, req_);
 				sent_ = 0;
 				idleMs_ = 0;
@@ -269,6 +280,7 @@ HttpTransfer::StepResult HttpTransfer::step(const StepBudget& budget) {
 			httpparse::ResponseParser::Status st = httpparse::ResponseParser::Status::NeedMore;
 			if (r.status == Transport::IoStatus::Ok) {
 				idleMs_ = 0;
+				if (timing_.firstByteMs < 0) timing_.firstByteMs = static_cast<int>(tr_.nowMs() - startMs_);
 				bytesLeft -= std::min(bytesLeft, r.bytes);
 				st = parser_->feed(buf, r.bytes);
 				if (st == httpparse::ResponseParser::Status::NeedMore) reportProgress(false);

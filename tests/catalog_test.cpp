@@ -232,7 +232,110 @@ static void testFeaturedAndIndex() {
 	}
 }
 
+// M4 Increment 27: what the two Catalog settings leave out of browsing, and what they never touch.
+static void testBrowseFilter() {
+	Catalog c = sample();
+	c.apps[1].flags = {"DEPRECATED"};     // wiiflow: newest, so it is the featured app
+	c.apps[3].platforms = {"wii"};        // nes
+	c.apps[3].flags = {"WRITES_TO_NAND"}; // no filter looks at this flag
+	c.apps[4].platforms = {"wii", "vwii"};
+	c.finalize();
+	const AppEntry* dep = &c.apps[1];     // the installed one in this story: My apps and Downloads resolve it with find()
+	const AppEntry* wiiOnly = &c.apps[3];
+	const int all = (int)c.apps.size();
+
+	// The predicate.
+	BrowseFilter f;
+	CHECK(f.shows(*dep) && f.shows(*wiiOnly)); // the default hides nothing
+	f.showDeprecated = false;
+	CHECK(!f.shows(*dep) && f.shows(*wiiOnly));
+	f = {true, false, Console::VWii};
+	CHECK(f.shows(*dep) && !f.shows(*wiiOnly) && f.shows(c.apps[4]) && f.shows(c.apps[0])); // an unknown platform list is never hidden
+	f.console = Console::Wii;
+	CHECK(f.shows(*wiiOnly));
+
+	// The default view.
+	CHECK(c.viewGeneration() == 0 && c.count("") == all && c.featured() == dep);
+	c.setFilter(BrowseFilter{});
+	CHECK(c.viewGeneration() == 0); // the same filter: nothing to re-derive
+
+	// Deprecated hidden: gone from the lists, Search, the counts and the featured card; still found by slug.
+	const int games = c.count(dep->category);
+	CHECK(!c.search(dep->name).empty());
+	c.setFilter({false, true, Console::Wii});
+	CHECK(c.viewGeneration() == 1 && c.count("") == all - 1 && c.count(dep->category) == games - 1);
+	CHECK((int)c.inCategory("").size() == all - 1 && (int)c.inCategory(dep->category).size() == games - 1);
+	for (const AppEntry* a : c.inCategory("")) CHECK(a != dep);
+	for (const AppEntry* a : c.search(dep->name)) CHECK(a != dep);
+	CHECK(c.featured() && c.featured() != dep);
+	CHECK(c.find(dep->slug) == dep && (int)c.apps.size() == all);
+
+	// Both filters, on a vWii.
+	c.setFilter({false, false, Console::VWii});
+	CHECK(c.viewGeneration() == 2 && c.count("") == all - 2 && (int)c.inCategory("").size() == all - 2);
+	for (const AppEntry* a : c.search(wiiOnly->name)) CHECK(a != wiiOnly);
+	CHECK(c.find(wiiOnly->slug) == wiiOnly);
+	// The same settings on a Wii keep the Wii-only app.
+	c.setFilter({false, false, Console::Wii});
+	CHECK(c.count("") == all - 1);
+
+	// The filter survives finalize().
+	c.finalize();
+	CHECK(c.count("") == all - 1 && c.featured() != dep);
+
+	// Back on: everything returns, the featured app included.
+	const uint32_t before = c.viewGeneration();
+	c.setFilter(BrowseFilter{});
+	CHECK(c.viewGeneration() == before + 1 && c.count("") == all && c.count(dep->category) == games && c.featured() == dep);
+
+	// Everything hidden: no featured app, empty views.
+	for (AppEntry& a : c.apps) a.flags = {"DEPRECATED"};
+	c.finalize();
+	c.setFilter({false, true, Console::Wii});
+	CHECK(c.featured() == nullptr && c.count("") == 0 && c.inCategory("").empty());
+
+	// A hidden featured app that is not the newest: the card shows exactly the newest VISIBLE app (here the newest of all is hidden too).
+	Catalog g = sample();
+	g.featuredSlug = "nes";               // releaseDate 150
+	g.apps[1].flags = {"DEPRECATED"};     // wiiflow, 300: the newest
+	g.apps[3].flags = {"DEPRECATED"};     // nes
+	g.finalize();
+	CHECK(g.featured() == &g.apps[3]);    // shown while nothing is hidden
+	g.setFilter({false, true, Console::Wii});
+	CHECK(g.featured() == &g.apps[2]);    // snes9x, 200
+	g.setFilter(BrowseFilter{});
+	CHECK(g.featured() == &g.apps[3]);
+
+	// A replacement catalog's generation is past the old one's, filtered or not, so a surviving screen asks again.
+	for (const bool filtered : {false, true}) {
+		Catalog old = sample();
+		old.apps[0].flags = {"DEPRECATED"};
+		old.finalize();
+		if (filtered) old.setFilter({false, true, Console::Wii});
+		Catalog next = sample();
+		next.followView(old);
+		CHECK(next.viewGeneration() > old.viewGeneration());
+		const uint32_t followed = next.viewGeneration();
+		next.setFilter(old.filter()); // what installCatalog does next: never back to a number already seen
+		CHECK(next.viewGeneration() >= followed);
+		Catalog third = sample();
+		third.followView(next);
+		CHECK(third.viewGeneration() > next.viewGeneration());
+	}
+
+	// The mock catalog's four DEPRECATED apps, and its Wii-only ones on a vWii.
+	Catalog mock;
+	loadMockCatalog(mock);
+	mock.setFilter({false, true, Console::Wii});
+	CHECK(mock.find("MockDeprecated") && mock.find("MockAllFlags"));
+	CHECK(mock.count("") == (int)mock.apps.size() - 4);
+	mock.setFilter({true, false, Console::VWii});
+	for (const AppEntry* a : mock.inCategory("")) CHECK(!consolerules::unsupported(a->platforms, Console::VWii));
+	CHECK(mock.count("") < (int)mock.apps.size() && mock.find("MockWiiOnlyNand"));
+}
+
 int main() {
+	testBrowseFilter();
 	testSanitize();
 	testSlug();
 	testInstallable();

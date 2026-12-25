@@ -18,7 +18,9 @@ enum class Icon { ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Search, Dow
 	// Increment 28: the "Show apps on" row, a flat filled SD card (a clipped corner and three contacts).
 	Storage,
 	// Increment 28a: the "Check downloads" row, a flat download arrow over a tick.
-	Checksum };
+	Checksum,
+	// Increment 27: the two Catalog rows, flat: a filed-away box (deprecated apps) and an upright console on its stand (apps for other consoles).
+	Deprecated, Console };
 
 class Gfx {
 public:

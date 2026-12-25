@@ -111,6 +111,39 @@ static void testCheckDownloads() {
 	CHECK(u.save() && slurp(d.ini()) == "version=1\n# note\nfoo=bar\nmusicOn=1\ncheckDownloads=1\n");
 }
 
+// The two Catalog keys (M4 27): the same rules as checkDownloads, each on its own.
+static void testCatalogKeys() {
+	Dir d;
+	Settings s = Settings::load(d.path);
+	CHECK(s.showDeprecated && s.showUnsupported && s.save() && !there(d.ini()));
+	writeFileAtomic(d.ini(), "version=1\nmusicOn=1\n"); // a file from before the keys: on
+	s = Settings::load(d.path);
+	CHECK(s.showDeprecated && s.showUnsupported);
+	for (const char* v : {"0", "off", "OFF", "false", "no"}) {
+		writeFileAtomic(d.ini(), std::string("showDeprecated=") + v + "\n");
+		Settings t = Settings::load(d.path);
+		CHECK(!t.showDeprecated && t.showUnsupported);
+		writeFileAtomic(d.ini(), std::string("showUnsupported=") + v + "\n");
+		t = Settings::load(d.path);
+		CHECK(t.showDeprecated && !t.showUnsupported);
+	}
+	for (const char* v : {"1", "on", "true", "yes", "maybe", "", "2"}) { // the last three are garbage
+		const std::string text = std::string("showDeprecated=") + v + "\nshowUnsupported=" + v + "\n";
+		writeFileAtomic(d.ini(), text);
+		Settings t = Settings::load(d.path);
+		CHECK(t.showDeprecated && t.showUnsupported && t.save() && slurp(d.ini()) == text); // untouched
+	}
+	writeFileAtomic(d.ini(), "version=1\n# note\nfoo=bar\nmusicOn=1\n");
+	Settings t = Settings::load(d.path);
+	t.showDeprecated = false;
+	t.showUnsupported = false;
+	CHECK(t.save() && slurp(d.ini()) == "version=1\n# note\nfoo=bar\nmusicOn=1\nshowDeprecated=0\nshowUnsupported=0\n");
+	Settings u = Settings::load(d.path);
+	CHECK(!u.showDeprecated && !u.showUnsupported);
+	u.showDeprecated = true;
+	CHECK(u.save() && slurp(d.ini()) == "version=1\n# note\nfoo=bar\nmusicOn=1\nshowDeprecated=1\nshowUnsupported=0\n");
+}
+
 // App.cpp is not linked into any test, so this reads its source: queueing must copy the "Check downloads" setting into the job (JobSpec::checkMd5
 // defaults to on, so a lost assignment would silently ignore the switch). Comments and layout do not matter.
 static std::string codeOnly(const std::string& src) {
@@ -148,6 +181,32 @@ static void testQueueCopiesCheckDownloads() {
 	for (char c : code.substr(begin, code.find("\n}", begin) - begin))
 		if (c != ' ' && c != '\t' && c != '\r' && c != '\n') body += c;
 	CHECK(body.find("spec.checkMd5=settings_.checkDownloads;") != std::string::npos);
+}
+
+// An installed catalog starts unfiltered, so installCatalog must apply the filter; Settings applies it when it is left.
+static void testBrowseFilterIsApplied() {
+	auto bodyOf = [](const char* file, const char* from, const char* to) {
+		std::string src;
+		CHECK(readFileCapped(file, src, 4u << 20) == ReadStatus::Ok);
+		const std::string code = codeOnly(src);
+		const size_t begin = code.find(from);
+		CHECK(begin != std::string::npos);
+		if (begin == std::string::npos) return std::string();
+		std::string body;
+		for (char c : code.substr(begin, code.find(to, begin) - begin))
+			if (c != ' ' && c != '\t' && c != '\r' && c != '\n') body += c;
+		return body;
+	};
+	CHECK(bodyOf("src/App.cpp", "bool App::installCatalog(", "\n}").find("c.followView(catalog_);catalog_=std::move(c);applyBrowseFilter();") != std::string::npos);
+	// Neither App.cpp nor SettingsScreen.cpp is linked into a test: each setting must reach its own half of the filter and its own row.
+	CHECK(bodyOf("src/App.cpp", "void App::applyBrowseFilter()", "\n}")
+	          .find("catalog_.setFilter({settings_.showDeprecated,settings_.showUnsupported,platform::console()});") != std::string::npos);
+	CHECK(bodyOf("src/App.cpp", "void App::setShowDeprecated(", "\n}").find("settings_.showDeprecated=on;") != std::string::npos);
+	CHECK(bodyOf("src/App.cpp", "void App::setShowUnsupported(", "\n}").find("settings_.showUnsupported=on;") != std::string::npos);
+	const std::string rows = bodyOf("src/screens/SettingsScreen.cpp", "rows_.push_back(makeShowDeprecatedRow(", "rows_.push_back(makeHelpRow(");
+	CHECK(rows.find("makeShowDeprecatedRow({[&app]{returnapp.settings().showDeprecated;},[&app](boolon){app.setShowDeprecated(on);},}));") != std::string::npos);
+	CHECK(rows.find("makeShowUnsupportedRow({[&app]{returnapp.settings().showUnsupported;},[&app](boolon){app.setShowUnsupported(on);},}));") != std::string::npos);
+	CHECK(bodyOf("src/screens/SettingsScreen.cpp", "if (backButton(ui)", "app.pop();").find("app.applyBrowseFilter();") != std::string::npos);
 }
 
 static void testBadFiles() {
@@ -328,7 +387,9 @@ int main() {
 	testBool();
 	testDefaultsAndNoWrite();
 	testCheckDownloads();
+	testCatalogKeys();
 	testQueueCopiesCheckDownloads();
+	testBrowseFilterIsApplied();
 	testBadFiles();
 	testUnknownKeysSurvive();
 	testFailedWrite();

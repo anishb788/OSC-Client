@@ -166,4 +166,17 @@ struct CheckDownloadsHooks {
 };
 SettingRow makeCheckDownloadsRow(CheckDownloadsHooks h);
 
+// The two Catalog rows (M4 Increment 27): Catalog section, standard On / Off switches, deprecated first; two rows, so the layout draws the "CATALOG"
+// heading. A change takes effect when Settings is left (App::applyBrowseFilter). The strings are approved by the user.
+inline constexpr const char* kShowDeprecatedTitle = "Show deprecated apps";
+inline constexpr const char* kShowDeprecatedSubtitle = "Lists and Search include apps the shop marks as deprecated. Press A to switch.";
+inline constexpr const char* kShowUnsupportedTitle = "Show apps for other consoles";
+inline constexpr const char* kShowUnsupportedSubtitle = "Lists and Search include apps not made for your console. Press A to switch.";
+struct ShowAppsHooks {
+	std::function<bool()> get;          // the setting is on
+	std::function<void(bool)> set;
+};
+SettingRow makeShowDeprecatedRow(ShowAppsHooks h);
+SettingRow makeShowUnsupportedRow(ShowAppsHooks h);
+
 } // namespace settingsrows

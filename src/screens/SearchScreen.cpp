@@ -32,6 +32,11 @@ public:
 		}
 
 		app.topBar(ui, "Search", "Find apps by name, author or description");
+		// A Catalog setting changed while Settings was over this screen: the results are asked for again.
+		if (generation != app.catalog.viewGeneration()) {
+			generation = app.catalog.viewGeneration();
+			if (!query.empty()) update(app);
+		}
 
 		// Query field.
 		Rect field{m, theme::topBarH + 16, W - 2 * m, 48};
@@ -106,7 +111,7 @@ public:
 
 private:
 	void openResults(App& app) {
-		app.push(makeListScreen("“" + query + "”", results, kSearchSorts, SortMode::Relevance));
+		app.push(makeListScreen("“" + query + "”", [q = query](const Catalog& c) { return c.search(q); }, kSearchSorts, SortMode::Relevance));
 	}
 
 	// A keyboard key: a glossy rounded-rectangle button (pillButton, radius 10); `on` draws it latched (Shift).
@@ -161,6 +166,7 @@ private:
 
 	std::string query;
 	std::vector<const AppEntry*> results;
+	uint32_t generation = 0; // the catalog view `results` came from
 	bool dirty = false;
 	bool shift = false; // caps toggle for the on-screen letter keys
 };

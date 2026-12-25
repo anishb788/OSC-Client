@@ -56,9 +56,9 @@ public:
 		               {.style = Pill::Primary, .icon = Icon::Search, .fontSize = 19}))
 			app.push(makeSearchScreen());
 		if (pillButton(ui, makeId("home:popular"), R(L.popular), "Popular", {.fontSize = 17}))
-			app.push(makeListScreen("Popular", app.catalog.inCategory(""), kAllSorts, SortMode::Popular));
+			app.push(makeListScreen("Popular", [](const Catalog& c) { return c.inCategory(""); }, kAllSorts, SortMode::Popular));
 		if (pillButton(ui, makeId("home:newest"), R(L.newest), "Newest", {.fontSize = 17}))
-			app.push(makeListScreen("Newest", app.catalog.inCategory(""), kAllSorts, SortMode::Newest));
+			app.push(makeListScreen("Newest", [](const Catalog& c) { return c.inCategory(""); }, kAllSorts, SortMode::Newest));
 		// "Checking..." until the apps device's first scan has answered, then "N updates" when N > 0 (Increment 11; the index is App's).
 		const std::string updatesText = app.myAppsBadge();
 		if (pillButton(ui, makeId("home:myapps"), R(L.myApps), "My apps",
@@ -79,7 +79,7 @@ public:
 			       L.grid.y + (i / 2) * (L.tileH + homelayout::kTileGap), L.tileW, L.tileH};
 			Id id = makeId("home:tile:" + tiles[i].name, (uint32_t)i);
 			if (ui.item(id, r)) {
-				app.push(makeListScreen(tiles[i].label, app.catalog.inCategory(tiles[i].name), kAllSorts,
+				app.push(makeListScreen(tiles[i].label, [name = tiles[i].name](const Catalog& c) { return c.inCategory(name); }, kAllSorts,
 				                        SortMode::Popular));
 			}
 			drawTile(app, ui, r, ui.hover(id), L.wideTiles, tiles[i].name, tiles[i].label);

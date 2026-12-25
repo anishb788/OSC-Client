@@ -116,6 +116,30 @@ SettingRow makeCheckDownloadsRow(CheckDownloadsHooks h) {
 	return r;
 }
 
+namespace {
+SettingRow makeCatalogRow(const char* id, Icon icon, const char* title, const char* subtitle, ShowAppsHooks h) {
+	SettingRow r;
+	r.id = id;
+	r.icon = icon;
+	r.title = title;
+	r.section = Section::Catalog;
+	r.kind = Kind::Switch;
+	auto on = [h] { return !h.get || h.get(); }; // no getter: the default, on
+	r.subtitle = [subtitle] { return std::string(subtitle); };
+	r.get = on;
+	r.toggle = [h, on] { if (h.set) h.set(!on()); };
+	return r;
+}
+} // namespace
+
+SettingRow makeShowDeprecatedRow(ShowAppsHooks h) {
+	return makeCatalogRow("showdeprecated", Icon::Deprecated, kShowDeprecatedTitle, kShowDeprecatedSubtitle, std::move(h));
+}
+
+SettingRow makeShowUnsupportedRow(ShowAppsHooks h) {
+	return makeCatalogRow("showunsupported", Icon::Console, kShowUnsupportedTitle, kShowUnsupportedSubtitle, std::move(h));
+}
+
 float textWidth(float rowW, Kind kind, float labelW) {
 	const float trailing = kind == Kind::Switch ? kSwitchW + kSwitchLabelGap + (labelW > 0 ? labelW : kSwitchLabelW) : kChevron;
 	return std::max(0.0f, rowW - kPadL - kIconSlot - kIconGap - trailing - kPadR - kIconGap);

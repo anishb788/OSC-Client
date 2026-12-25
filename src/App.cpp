@@ -353,7 +353,7 @@ void App::openDevStartScreen() {
 	LOG("Dev start screen: %s", which.c_str());
 
 	if (which == "search") stack.push_back(makeSearchScreen());
-	else if (which == "list") stack.push_back(makeListScreen("Games", catalog.inCategory("games"), kAllSorts, SortMode::Popular));
+	else if (which == "list") stack.push_back(makeListScreen("Games", [](const Catalog& c) { return c.inCategory("games"); }, kAllSorts, SortMode::Popular));
 	else if (which == "detail" && catalog.featured()) stack.push_back(makeDetailScreen(*catalog.featured()));
 	else if (which.compare(0, 7, "detail:") == 0) {
 		// detail:<slug> opens that app (Increment 9); an unknown slug falls back to the featured app, with a log line.
@@ -393,6 +393,24 @@ void App::setCheckDownloads(bool on) {
 	if (settings_.checkDownloads == on) return;
 	settings_.checkDownloads = on; // the next queued job copies it; saved by saveSettings() (Back from Settings, exit)
 	LOG("Settings: Check downloads turned %s", on ? "on" : "off");
+}
+
+void App::setShowDeprecated(bool on) {
+	if (settings_.showDeprecated == on) return;
+	settings_.showDeprecated = on;
+	LOG("Settings: Show deprecated apps turned %s", on ? "on" : "off");
+}
+
+void App::setShowUnsupported(bool on) {
+	if (settings_.showUnsupported == on) return;
+	settings_.showUnsupported = on;
+	LOG("Settings: Show apps for other consoles turned %s", on ? "on" : "off");
+}
+
+void App::applyBrowseFilter() {
+	const uint32_t before = catalog_.viewGeneration();
+	catalog_.setFilter({settings_.showDeprecated, settings_.showUnsupported, platform::console()});
+	if (catalog_.viewGeneration() != before) LOG("Browse filter: %d of %d apps shown", catalog_.count(""), (int)catalog_.apps.size());
 }
 
 bool App::saveSettings() {
@@ -583,7 +601,9 @@ bool App::installCatalog(Catalog&& c, uint32_t token, bool fetchedFromNetwork) {
 		LOG("installCatalog refused: %s", why);
 		return false;
 	}
+	c.followView(catalog_);
 	catalog_ = std::move(c);
+	applyBrowseFilter(); // a new catalog starts unfiltered
 	loads.accepted(SDL_GetTicks(), fetchedFromNetwork);
 	fresh_->setGeneration(loads.generation()); // facts jobs stored before this point belong to the replaced catalog (pollFreshApps drops them)
 	LOG("installCatalog accepted, generation %u: %d apps%s", loads.generation(), (int)catalog_.apps.size(),

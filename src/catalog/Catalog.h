@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "catalog/InstallLimits.h"
+#include "core/Console.h"
 #include "core/NameRules.h"
 
 enum class PackageType { Unknown, Dol, Elf };
@@ -58,6 +59,17 @@ struct Category {
 
 enum class SortMode { Popular, Newest, Name, Relevance };
 
+// What browsing leaves out (M4 Increment 27, the two Catalog settings). It hides apps from browsing only (Home's featured card and counts, lists and
+// Search); find() and `apps` always hold everything, so My apps, Downloads, installs and an open Detail page are unaffected. The default hides nothing.
+struct BrowseFilter {
+	bool showDeprecated = true;      // false: apps with the DEPRECATED flag are left out
+	bool showUnsupported = true;     // false: apps consolerules::unsupported() on `console` are left out
+	Console console = Console::Wii;  // the console OpenShop runs on (platform::console())
+
+	bool shows(const AppEntry& a) const;
+	bool operator==(const BrowseFilter&) const = default;
+};
+
 class Catalog {
 public:
 	std::vector<Category> categories;
@@ -75,8 +87,18 @@ public:
 	// slug index, per-category counts and the featured app. Mutating `apps` afterwards requires calling it again.
 	void finalize();
 
-	const AppEntry* find(std::string_view slug) const;
-	const AppEntry* featured() const;
+	// Changes what browsing shows and recounts; a no-op for the filter already set. Screens that keep a list of apps compare viewGeneration() and
+	// ask again; the entries themselves are not touched, so pointers to them stay valid.
+	void setFilter(const BrowseFilter& f);
+	const BrowseFilter& filter() const { return filter_; }
+	uint32_t viewGeneration() const { return viewGeneration_; }
+	// For the catalog that is about to replace `previous`: moves this one's generation past it, so a screen that kept a number from the old
+	// catalog never mistakes the new one for it.
+	void followView(const Catalog& previous) { viewGeneration_ = previous.viewGeneration_ + 1; }
+
+	const AppEntry* find(std::string_view slug) const; // never filtered
+	// featured(), inCategory(), count() and search() are browsing views: they leave out what filter() hides.
+	const AppEntry* featured() const; // the shop's featured app, or the newest visible one when that is missing or hidden
 	const Category* category(std::string_view name) const;
 	std::string categoryDisplay(std::string_view name) const;
 
@@ -92,6 +114,11 @@ public:
 	std::vector<const AppEntry*> search(std::string_view query) const;
 
 private:
+	void rebuildViews(); // categoryCounts, visibleCount and featuredIdx, from apps, slugIndex and filter_
+
+	BrowseFilter filter_;
+	uint32_t viewGeneration_ = 0;
+	int visibleCount = 0;
 	// Derived by finalize(). Indices into `apps`, so Catalog stays safely copyable and movable.
 	std::map<std::string, size_t, std::less<>> slugIndex;
 	std::map<std::string, int, std::less<>> categoryCounts;

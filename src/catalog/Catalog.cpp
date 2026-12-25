@@ -61,6 +61,11 @@ bool AppEntry::hasFlag(std::string_view f) const {
 	return std::find(flags.begin(), flags.end(), f) != flags.end();
 }
 
+bool BrowseFilter::shows(const AppEntry& a) const {
+	if (!showDeprecated && a.hasFlag("DEPRECATED")) return false;
+	return showUnsupported || !consolerules::unsupported(a.platforms, console);
+}
+
 std::string sanitizeText(std::string_view s, bool singleLine) {
 	std::string out;
 	out.reserve(s.size());
@@ -132,16 +137,31 @@ void Catalog::finalize() {
 	one(featuredSlug);
 
 	slugIndex.clear();
+	for (size_t i = 0; i < apps.size(); i++) slugIndex.emplace(apps[i].slug, i); // first duplicate wins
+	rebuildViews();
+}
+
+void Catalog::setFilter(const BrowseFilter& f) {
+	if (f == filter_) return;
+	filter_ = f;
+	viewGeneration_++;
+	rebuildViews();
+}
+
+void Catalog::rebuildViews() {
 	categoryCounts.clear();
+	visibleCount = 0;
 	featuredIdx = (size_t)-1;
 	size_t newest = (size_t)-1;
 	for (size_t i = 0; i < apps.size(); i++) {
-		slugIndex.emplace(apps[i].slug, i); // first duplicate wins
+		if (!filter_.shows(apps[i])) continue;
 		categoryCounts[apps[i].category]++;
+		visibleCount++;
 		if (newest == (size_t)-1 || apps[i].releaseDate > apps[newest].releaseDate) newest = i;
 	}
 	auto it = slugIndex.find(featuredSlug);
-	featuredIdx = it != slugIndex.end() ? it->second : newest; // fall back to the newest app by releaseDate
+	// Fall back to the newest visible app by releaseDate.
+	featuredIdx = it != slugIndex.end() && filter_.shows(apps[it->second]) ? it->second : newest;
 }
 
 const AppEntry* Catalog::find(std::string_view slug) const {
@@ -165,12 +185,12 @@ std::string Catalog::categoryDisplay(std::string_view name) const {
 
 std::vector<const AppEntry*> Catalog::inCategory(std::string_view cat) const {
 	std::vector<const AppEntry*> out;
-	for (auto& a : apps) if (cat.empty() || a.category == cat) out.push_back(&a);
+	for (auto& a : apps) if ((cat.empty() || a.category == cat) && filter_.shows(a)) out.push_back(&a);
 	return out;
 }
 
 int Catalog::count(std::string_view cat) const {
-	if (cat.empty()) return (int)apps.size();
+	if (cat.empty()) return visibleCount;
 	auto it = categoryCounts.find(cat);
 	return it == categoryCounts.end() ? 0 : it->second;
 }
@@ -197,6 +217,7 @@ std::vector<const AppEntry*> Catalog::search(std::string_view query) const {
 	if (ws.empty()) return {};
 
 	for (auto& a : apps) {
+		if (!filter_.shows(a)) continue;
 		int total = 0;
 		for (auto& w : ws) {
 			int s = scoreWord(w, a);

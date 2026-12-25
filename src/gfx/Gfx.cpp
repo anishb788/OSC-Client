@@ -593,6 +593,26 @@ SDL_Texture* Gfx::iconTexture(Icon kind, int size) {
 			};
 			break;
 		}
+	case Icon::Deprecated: {
+		// An archive box: a lid above a narrower body with a handle slot cut out of it.
+		const V2 h0 = P(0.40f, 0.52f), h1 = P(0.60f, 0.52f);
+		f = [=](float x, float y) {
+			const float lid = boxDist(x, y, 0.5f * s, 0.23f * s, 0.40f * s, 0.11f * s, 0.04f * s);
+			const float body = boxDist(x, y, 0.5f * s, 0.64f * s, 0.33f * s, 0.24f * s, 0.05f * s);
+			return std::min(lid, std::max(body, -(segDist(x, y, h0, h1) - 0.05f * s)));
+		};
+		break;
+	}
+	case Icon::Console: {
+		// An upright console: a tall rounded slab with a disc slot cut out of it, on a wider stand.
+		const V2 d0 = P(0.50f, 0.20f), d1 = P(0.50f, 0.52f);
+		f = [=](float x, float y) {
+			const float slab = boxDist(x, y, 0.5f * s, 0.42f * s, 0.19f * s, 0.34f * s, 0.06f * s);
+			const float stand = boxDist(x, y, 0.5f * s, 0.86f * s, 0.34f * s, 0.06f * s, 0.05f * s);
+			return std::min(std::max(slab, -(segDist(x, y, d0, d1) - 0.04f * s)), stand);
+		};
+		break;
+	}
 	}
 	SDL_Texture* tex = maskTexture(size, size, f);
 	icons[key] = tex;

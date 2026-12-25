@@ -71,7 +71,10 @@ Settings Settings::load(const std::string& dataDir, const FileOps& ops) {
 		}
 		if (auto b = readBool(s.doc_, "musicOn", true)) s.musicOn = *b;
 		if (auto b = readBool(s.doc_, "checkDownloads", true)) s.checkDownloads = *b;
-		LOG("Settings: loaded %s (version %d, musicOn=%s, checkDownloads=%s)", s.path_.c_str(), s.version, s.musicOn ? "on" : "off", s.checkDownloads ? "on" : "off");
+		if (auto b = readBool(s.doc_, "showDeprecated", true)) s.showDeprecated = *b;
+		if (auto b = readBool(s.doc_, "showUnsupported", true)) s.showUnsupported = *b;
+		LOG("Settings: loaded %s (version %d, musicOn=%s, checkDownloads=%s, showDeprecated=%s, showUnsupported=%s)", s.path_.c_str(), s.version, s.musicOn ? "on" : "off",
+		    s.checkDownloads ? "on" : "off", s.showDeprecated ? "on" : "off", s.showUnsupported ? "on" : "off");
 	}
 	s.saved_ = s.doc_.serialize();
 
@@ -108,6 +111,8 @@ void Settings::applyFields(Ini& d) const {
 	};
 	write("musicOn", musicOn);
 	write("checkDownloads", checkDownloads);
+	write("showDeprecated", showDeprecated);
+	write("showUnsupported", showUnsupported);
 }
 
 bool Settings::save() {

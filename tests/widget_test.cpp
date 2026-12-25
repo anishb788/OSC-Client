@@ -244,6 +244,22 @@ void testAppsDeviceRowFits() {
 	for (const char* label : {"SD card", "USB drive"}) CHECK(env.t.width(Font::Bold, kLabelPt, label) <= kSwitchLabelWideW);
 }
 
+// M4 Increment 27: the Catalog rows' titles fit their column (never cut with "...") and their subtitles fit two lines, at 4:3 and 16:9.
+void testCatalogRowsFit() {
+	using namespace settingsrows;
+	Env env;
+	for (float W : {854.0f, 640.0f}) {
+		const int tw = (int)textWidth(W - 2 * columnInset(W), Kind::Switch);
+		for (const SettingRow& r : {makeShowDeprecatedRow({}), makeShowUnsupportedRow({})}) {
+			const int titleW = env.t.width(Font::Bold, kTitlePt, r.title);
+			const size_t lines = env.t.wrap(Font::Medium, kSubtitlePt, r.subtitleText(), tw, 0).size();
+			std::printf("catalog row %s at %g: title %d of %d px, subtitle %zu line(s)\n", r.id.c_str(), W, titleW, tw, lines);
+			CHECK(titleW <= tw);
+			CHECK(lines <= 2);
+		}
+	}
+}
+
 // M4 Increment 4d: the Credits row's subtitle fits two lines at 4:3; the Credits layout with the REAL font fits its columns at 640 and 854; a licence
 // text laid out with the real font never overflows the column, finishes in slices, and drawing a screenful makes only a screenful of text textures.
 void testCreditsAndLicenses() {
@@ -332,7 +348,7 @@ void testSettingRowInput() {
 
 // Both flat row icons draw something (a non-empty mask), and not the whole box (a real shape).
 void testRowIconsDraw() {
-	for (Icon icon : {Icon::Help, Icon::Heart, Icon::Storage, Icon::Checksum}) {
+	for (Icon icon : {Icon::Help, Icon::Heart, Icon::Storage, Icon::Checksum, Icon::Deprecated, Icon::Console}) {
 		Env env;
 		SDL_FillRect(env.s, nullptr, 0);
 		env.g.icon(icon, {100, 100, 32, 32}, Color{255, 255, 255, 255});
@@ -412,6 +428,7 @@ int main() {
 	testReplaceNeverTrimmed();
 	testSettingRowSubtitle();
 	testAppsDeviceRowFits();
+	testCatalogRowsFit();
 	testCreditsAndLicenses();
 	testSettingRowInput();
 	testSettingRowViewBand();

@@ -142,6 +142,11 @@ public:
 	const Settings& settings() const { return settings_; } // the stored choices (the Settings screen shows the saved music choice while there is no music file)
 	// "Check downloads" (M4 28a): applies at once in memory, for the jobs queued from now on; saveSettings() writes it.
 	void setCheckDownloads(bool on);
+	// The two Catalog settings (M4 27): changed in memory only; applyBrowseFilter() puts them into effect and saveSettings() writes them.
+	void setShowDeprecated(bool on);
+	void setShowUnsupported(bool on);
+	// Sets the catalog's browsing filter from the settings and the console. Called when Settings is left and for every installed catalog. No refetch.
+	void applyBrowseFilter();
 	// After shutdown() returned (it does not when a worker was given up on): destroys the App with the debug log still open, as a logged step. See App.cpp.
 	static void destroy(std::unique_ptr<App>& app);
 	// The one handover to the loader: the colour probe (exit-test mode) or the exit watchdog (exitwatch=), closes the debug log, then powers off (End::PowerOff: the Wii parks, it never returns) or
@@ -416,7 +421,9 @@ struct RefreshNotice {
 	std::string fetchedAt; // formatted date of the catalog that stays in use
 };
 std::unique_ptr<Screen> makeHomeScreen(std::optional<RefreshNotice> notice = std::nullopt);
-std::unique_ptr<Screen> makeListScreen(std::string title, std::vector<const AppEntry*> apps,
+// The apps a list shows. It is asked again whenever the catalog's view changes (Catalog::viewGeneration), so it must not capture entry pointers.
+using ListSource = std::function<std::vector<const AppEntry*>(const Catalog&)>;
+std::unique_ptr<Screen> makeListScreen(std::string title, ListSource source,
                                        std::vector<SortMode> sorts, SortMode initial,
                                        std::string emptyMessage = "No apps here yet.");
 std::unique_ptr<Screen> makeDetailScreen(const AppEntry& app);

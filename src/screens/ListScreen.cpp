@@ -14,7 +14,7 @@ const char* sortLabel(SortMode m) {
 	return "";
 }
 
-// Future in-session refresh: `base` and `apps` hold `const AppEntry*` into App::catalog, which is replaced
+// `source` is asked again when the browsing filter changes. Future in-session refresh: `base` and `apps` hold `const AppEntry*` into App::catalog, which is replaced
 // only while the LoadingScreen is the only screen, so a Refresh destroys this screen first (see App::catalog). A
 // refresh that kept the user's place would store slugs (or the category and sort mode and rebuild with
 // Catalog::inCategory / search) and resolve them again after a swap, or keep a shared_ptr<const Catalog> snapshot
@@ -22,16 +22,19 @@ const char* sortLabel(SortMode m) {
 // Paged list of apps, the way the shop pages through titles.
 class ListScreen : public Screen {
 public:
-	ListScreen(std::string title, std::vector<const AppEntry*> apps, std::vector<SortMode> sorts, SortMode initial,
-	           std::string empty)
-		: title(std::move(title)), base(std::move(apps)), sorts(std::move(sorts)), sort(initial),
-		  emptyMessage(std::move(empty)) {
-		resort();
-	}
+	ListScreen(std::string title, ListSource source, std::vector<SortMode> sorts, SortMode initial, std::string empty)
+		: title(std::move(title)), source(std::move(source)), sorts(std::move(sorts)), sort(initial),
+		  emptyMessage(std::move(empty)) {}
 
 	void draw(App& app, Ui& ui) override {
 		float W = (float)ui.g.width(), H = (float)ui.g.height();
 		const float side = 52;
+		// The first draw, and again after a Catalog setting changed what browsing shows (Settings opened over this list).
+		if (generation != app.catalog.viewGeneration()) {
+			generation = app.catalog.viewGeneration();
+			base = source(app.catalog);
+			resort();
+		}
 		int pages = std::max(1, ((int)apps.size() + kPerPage - 1) / kPerPage);
 		page = std::clamp(page, 0, pages - 1);
 
@@ -175,7 +178,9 @@ private:
 	}
 
 	std::string title;
-	std::vector<const AppEntry*> base; // order as given by the caller
+	ListSource source;
+	std::optional<uint32_t> generation; // the view `base` came from (empty = not asked yet)
+	std::vector<const AppEntry*> base; // order as given by `source`
 	std::vector<const AppEntry*> apps; // `base` sorted by `sort`
 	std::vector<SortMode> sorts;
 	SortMode sort;
@@ -185,8 +190,8 @@ private:
 };
 } // namespace
 
-std::unique_ptr<Screen> makeListScreen(std::string title, std::vector<const AppEntry*> apps,
+std::unique_ptr<Screen> makeListScreen(std::string title, ListSource source,
                                        std::vector<SortMode> sorts, SortMode initial, std::string emptyMessage) {
-	return std::make_unique<ListScreen>(std::move(title), std::move(apps), std::move(sorts), initial,
+	return std::make_unique<ListScreen>(std::move(title), std::move(source), std::move(sorts), initial,
 	                                    std::move(emptyMessage));
 }

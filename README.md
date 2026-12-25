@@ -82,6 +82,10 @@ once, saves, re-scans the new device, and is greyed out while a download is queu
 remembers its own). The dev option `--appsdevice` forces a device for one run. An `appsdevice.ini` left by an earlier version is
 moved into `settings.ini` on the next start and removed.
 
+Two switches under **Catalog** in Settings, both on by default, leave apps out of browsing (Home's featured card and counts, lists
+and Search): **Show deprecated apps** (`showDeprecated`) and **Show apps for other consoles** (`showUnsupported`). A change
+takes effect when you leave Settings, without reloading the catalog. My apps and Downloads always list installed apps.
+
 The rules at start-up:
 
 | Saved | SD card | USB drive | Used this session |
@@ -217,7 +221,7 @@ Everything lives in `sd:/apps/OpenShop/` (`sdcard/apps/OpenShop/` in Dolphin and
 ```
 boot.dol, meta.xml             the Homebrew Channel package (./dev package); an icon.png is optional and not yet provided
 LICENSE, THIRD_PARTY_NOTICES.txt, OFL.txt, SOURCE.txt   OpenShop's licence, the notices for the linked libraries and the font, and where the source is
-settings.ini                   the saved choices: version, musicOn (the 1 / F2 music switch) and appsDevice ("Show apps on": sd or usb, present once chosen); appsDevice is saved as soon as the row flips, the rest when you leave; never written on a launch that changes nothing
+settings.ini                   the saved choices: version, musicOn (the 1 / F2 music switch), checkDownloads, showDeprecated, showUnsupported and appsDevice ("Show apps on": sd or usb, present once chosen); appsDevice is saved as soon as the row flips, the rest when you leave; never written on a launch that changes nothing
 bgm.mp3 or bgm.ogg             optional background music (you provide it; 16 MB or smaller is loaded into memory, a larger file plays from the SD card and can crackle during downloads)
 cache/
   cache.json                   manifest: format, base URL, fetch time (the commit point of a cache write)

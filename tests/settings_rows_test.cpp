@@ -394,9 +394,43 @@ void testCheckDownloadsRow() {
 	}
 }
 
+// M4 Increment 27: the two Catalog rows.
+void testCatalogRows() {
+	bool deprecated = true, unsupported = true;
+	const SettingRow d = makeShowDeprecatedRow({[&] { return deprecated; }, [&](bool v) { deprecated = v; }});
+	const SettingRow u = makeShowUnsupportedRow({[&] { return unsupported; }, [&](bool v) { unsupported = v; }});
+	CHECK(d.id == "showdeprecated" && d.title == "Show deprecated apps" && d.kind == Kind::Switch && d.section == Section::Catalog && d.icon == Icon::Deprecated);
+	CHECK(u.id == "showunsupported" && u.title == "Show apps for other consoles" && u.kind == Kind::Switch && u.section == Section::Catalog && u.icon == Icon::Console);
+	CHECK(d.subtitleText() == kShowDeprecatedSubtitle && u.subtitleText() == kShowUnsupportedSubtitle);
+	for (const SettingRow* r : {&d, &u}) CHECK(r->isEnabled() && r->isOn() && !r->isWarning() && r->labelW == 0 && !r->switchLabel);
+	d.activate(); // each flips only its own setting, both ways
+	CHECK(!deprecated && unsupported && !d.isOn() && u.isOn());
+	u.activate();
+	CHECK(!deprecated && !unsupported);
+	d.activate();
+	u.activate();
+	CHECK(deprecated && unsupported);
+	// Missing callbacks never crash; with no getter a row reads as the default (on).
+	for (const SettingRow& r : {makeShowDeprecatedRow({}), makeShowUnsupportedRow({})}) {
+		CHECK(r.isOn() && r.isEnabled());
+		r.activate();
+	}
+	// Placement: after the Downloads rows, under a CATALOG heading, above INFO.
+	std::vector<SettingRow> rows{makeMusicRow({}), makeAppsDeviceRow({}), makeCheckDownloadsRow({}), d, u, makeHelpRow({}), makeCreditsRow({})};
+	for (float W : {854.0f, 640.0f}) {
+		const Layout l = layout(rows, W, 480);
+		CHECK((l.order == std::vector<int>{0, 1, 2, 3, 4, 5, 6}));
+		CHECK(l.headings.size() == 2 && l.headings[0].section == Section::Catalog && l.headings[1].section == Section::Info);
+		CHECK(std::string(sectionTitle(Section::Catalog)) == "CATALOG");
+		CHECK(near(l.headings[0].y, l.rect[2].bottom() + kRowGap) && near(l.rect[3].y, l.headings[0].y + kHeadingH));
+		CHECK(near(l.rect[4].y - l.rect[3].bottom(), kRowGap));
+	}
+}
+
 } // namespace
 
 int main() {
+	testCatalogRows();
 	testCheckDownloadsRow();
 	testAppsDeviceRow();
 	testCreditsRow();

@@ -206,6 +206,7 @@ void testTextWidth() {
 	CHECK(textWidth(10, Kind::Switch) == 0);
 	// The width is what is left of the row: more room in a wider row.
 	CHECK(textWidth(614, Kind::Switch) > textWidth(460, Kind::Switch));
+	CHECK(textWidth(614, Kind::Switch, kSwitchLabelWideW) < textWidth(614, Kind::Switch)); // a longer label leaves less room for the text
 }
 
 void testMusicRow() {
@@ -280,9 +281,86 @@ void testCreditsRow() {
 		CHECK(l.rect[0].bottom() < l.rect[1].y && l.rect[1].bottom() < l.rect[2].y);
 	}
 }
+
+// M4 Increment 28: the "Show apps on" row.
+AppsDeviceView view(AppsDev resolved, bool sd, bool usb, bool busy = false, bool notSaved = false) {
+	AppsDeviceView v;
+	v.resolved = resolved; v.sdMounted = sd; v.usbMounted = usb; v.busy = busy; v.notSaved = notSaved;
+	return v;
+}
+
+void testAppsDeviceRow() {
+	AppsDeviceView v = view(AppsDev::Sd, true, true);
+	std::vector<AppsDev> calls;
+	const SettingRow r = makeAppsDeviceRow({[&] { return v; }, [&](AppsDev d) { calls.push_back(d); }});
+	CHECK(r.id == "appsdevice" && r.title == "Show apps on" && r.kind == Kind::Switch && r.section == Section::Downloads && r.icon == Icon::Storage);
+	CHECK(r.labelW == kSwitchLabelWideW);
+	// Both mounted, on the SD card: enabled, off, "SD card", the normal subtitle; A asks for the USB drive.
+	CHECK(r.isEnabled() && !r.isOn() && std::string(r.switchLabel()) == "SD card" && r.subtitleText() == kAppsDeviceSubtitle);
+	r.activate();
+	CHECK(calls.size() == 1 && calls[0] == AppsDev::Usb);
+	// On the USB drive: on, "USB drive", and A goes back to the SD card.
+	v = view(AppsDev::Usb, true, true);
+	CHECK(r.isEnabled() && r.isOn() && std::string(r.switchLabel()) == "USB drive" && r.subtitleText() == kAppsDeviceSubtitle);
+	r.activate();
+	CHECK(calls.size() == 2 && calls[1] == AppsDev::Sd);
+	// No USB drive (including USB saved and the session fell back): "SD card", disabled, the fallback subtitle, A switches nothing.
+	v = view(AppsDev::Sd, true, false);
+	CHECK(!r.isEnabled() && !r.isOn() && std::string(r.switchLabel()) == "SD card" && r.subtitleText() == kAppsDeviceNoUsb);
+	r.activate();
+	CHECK(calls.size() == 2);
+	// No SD card: only "USB drive".
+	v = view(AppsDev::Usb, false, true);
+	CHECK(!r.isEnabled() && r.isOn() && std::string(r.switchLabel()) == "USB drive" && r.subtitleText() == kAppsDeviceNoSd);
+	// Neither mounted.
+	v = view(AppsDev::None, false, false);
+	CHECK(!r.isEnabled() && r.subtitleText() == kAppsDeviceNone && appsDeviceTarget(v) == AppsDev::None);
+	// Busy beats everything: disabled with M3's own wording, whichever device is in use.
+	for (AppsDev d : {AppsDev::Sd, AppsDev::Usb}) {
+		v = view(d, true, true, true);
+		CHECK(!r.isEnabled() && r.subtitleText() == "Finish or cancel downloads first" && r.isOn() == (d == AppsDev::Usb));
+		r.activate();
+	}
+	v = view(AppsDev::Sd, true, false, true);
+	CHECK(r.subtitleText() == kAppsDeviceBusy);
+	CHECK(calls.size() == 2); // activate() asks for nothing while busy
+	// The save failed: the switch worked for this session and the row says so; still switchable.
+	v = view(AppsDev::Usb, true, true, false, true);
+	CHECK(r.isEnabled() && r.isOn() && r.subtitleText() == kAppsDeviceNotSaved);
+	// Save failed beats the missing-device line.
+	v = view(AppsDev::Sd, true, false, false, true);
+	CHECK(!r.isEnabled() && r.subtitleText() == kAppsDeviceNotSaved);
+	// With both mounted the subtitle is the normal one on either device (USB with an SD card in included); busy, then not-saved, replace it.
+	for (AppsDev d : {AppsDev::Sd, AppsDev::Usb}) {
+		v = view(d, true, true);
+		CHECK(r.subtitleText() == kAppsDeviceSubtitle);
+		v.notSaved = true;
+		CHECK(r.subtitleText() == kAppsDeviceNotSaved);
+		v.busy = true;
+		CHECK(r.subtitleText() == kAppsDeviceBusy);
+	}
+	// Missing callbacks never crash.
+	const SettingRow empty = makeAppsDeviceRow({});
+	CHECK(!empty.isEnabled() && !empty.isOn() && empty.subtitleText() == kAppsDeviceNone);
+	empty.activate();
+	CHECK(std::string(kAppsDeviceNoUsb) == "No USB drive found. Showing the SD card.");
+	// Placement: directly under Background music with Help and Credits after it, and no heading for a section with one row.
+	const SettingRow music = makeMusicRow({});
+	std::vector<SettingRow> rows{makeHelpRow({}), r, music, makeCreditsRow({})};
+	for (float W : {854.0f, 640.0f}) {
+		const Layout l = layout(rows, W, 480);
+		CHECK(l.order.size() == 4 && l.order[0] == 2 && l.order[1] == 1 && l.order[2] == 0 && l.order[3] == 3);
+		CHECK(l.headings.size() == 1 && l.headings[0].section == Section::Info);
+		CHECK(near(l.rect[1].y - l.rect[2].bottom(), 14));
+		CHECK(l.rect[1].w == l.rect[2].w && l.rect[1].h == kRowH);
+		CHECK(l.scrolls()); // four rows and a heading are taller than the band; D-pad focus scrolls the rest into view
+	}
+}
+
 } // namespace
 
 int main() {
+	testAppsDeviceRow();
 	testCreditsRow();
 	testHelpRow();
 	testMusicRow();

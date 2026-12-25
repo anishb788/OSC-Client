@@ -171,6 +171,91 @@ static void testAppsDeviceStorage() {
 	removeDirIfEmpty(dir);
 }
 
+// M4 Increment 28: saveFailed(), noteSaved(), sdMounted() and usbMounted().
+static void testAppsDeviceSaveFailed() {
+	using S = install::AppsDeviceSetting;
+	std::string dir = tmpDir(), ini = dir + "/settings.ini";
+	S::Mounts both{true, true, "./sdcard", "./usbdrive"}, sdOnly{true, false, "./sdcard", ""}, usbOnly{false, true, "", "./usbdrive"};
+	// The mount flags are the ones given to init.
+	S m;
+	m.init(st(ini), both);
+	CHECK(m.sdMounted() && m.usbMounted());
+	m.init(st(ini), sdOnly);
+	CHECK(m.sdMounted() && !m.usbMounted());
+	m.init(st(ini), usbOnly);
+	CHECK(!m.sdMounted() && m.usbMounted());
+	m.init(st(ini), S::Mounts{});
+	CHECK(!m.sdMounted() && !m.usbMounted());
+	// A missing or garbage key leaves the flag clear.
+	std::remove(ini.c_str());
+	S a;
+	a.init(st(ini), both);
+	CHECK(!a.saveFailed());
+	writeFileAtomic(ini, "appsDevice=floppy\n");
+	S b;
+	b.init(st(ini), both);
+	CHECK(!b.saveFailed());
+	// A failed save sets it, a later successful set() clears it.
+	writeFileAtomic(ini, "appsDevice=sd\n");
+	static bool ok = false;
+	S c;
+	c.init(st(ini), both, std::nullopt, [] { return ok; });
+	CHECK(c.set(Device::Usb) == S::SetResult::SwitchedNotSaved && c.saveFailed());
+	ok = true;
+	CHECK(c.set(Device::Usb) == S::SetResult::Switched && !c.saveFailed());
+	// A later successful write of settings.ini (App::saveSettings reports it with noteSaved) clears it too; a failed one does not.
+	ok = false;
+	writeFileAtomic(ini, "appsDevice=usb\n");
+	S d;
+	d.init(st(ini), both, std::nullopt, [] { return ok; });
+	CHECK(d.set(Device::Sd) == S::SetResult::SwitchedNotSaved && d.saveFailed());
+	d.noteSaved(false);
+	CHECK(d.saveFailed());
+	d.noteSaved(true);
+	CHECK(!d.saveFailed());
+	// The UsbMissing fallback (saved usb, on the SD card), then set(Sd) with a failing save: the stored usb stays, so it stays true.
+	writeFileAtomic(ini, "appsDevice=usb\n");
+	S e;
+	e.init(st(ini), sdOnly, std::nullopt, [] { return false; });
+	CHECK(e.fallback() == Fallback::UsbMissing && !e.saveFailed());
+	CHECK(e.set(Device::Sd) == S::SetResult::SwitchedNotSaved && e.saveFailed() && e.saved() == Device::Sd);
+	removeTree(ini, dir, {"/tmp"});
+	removeDirIfEmpty(dir);
+}
+
+// The start-up rule (user decision 2026-12-25): the saved choice wins; otherwise the SD card; otherwise the USB drive. Every stored value x mounts, and
+// nothing is written at start-up.
+static void testAppsDeviceMatrix() {
+	using S = install::AppsDeviceSetting;
+	std::string dir = tmpDir(), ini = dir + "/settings.ini";
+	struct Cell { Device device; Fallback fallback; };
+	const Cell sd{Device::Sd, Fallback::None}, usb{Device::Usb, Fallback::None}, noUsb{Device::Sd, Fallback::UsbMissing}, noSd{Device::Usb, Fallback::NoSd},
+	    none{Device::None, Fallback::None};
+	struct Row { const char* file; Device saved; Cell both, sdOnly, usbOnly, neither; };
+	const Row rows[] = {
+	    {nullptr, Device::Sd, sd, sd, noSd, none},
+	    {"appsDevice=floppy\n", Device::Sd, sd, sd, noSd, none},
+	    {"appsDevice=sd\n", Device::Sd, sd, sd, noSd, none},
+	    {"appsDevice=usb\n", Device::Usb, usb, noUsb, usb, none},
+	};
+	for (const Row& row : rows) {
+		const Cell* want[4] = {&row.both, &row.sdOnly, &row.usbOnly, &row.neither};
+		for (int m = 0; m < 4; m++) {
+			const bool hasSd = m == 0 || m == 1, hasUsb = m == 0 || m == 2;
+			std::remove(ini.c_str());
+			if (row.file) writeFileAtomic(ini, row.file);
+			S a;
+			a.init(st(ini), S::Mounts{hasSd, hasUsb, hasSd ? "./sdcard" : "", hasUsb ? "./usbdrive" : ""});
+			CHECK(a.saved() == row.saved && a.resolved() == want[m]->device && a.fallback() == want[m]->fallback && !a.saveFailed());
+			CHECK(row.file ? slurp(ini) == row.file : !std::filesystem::exists(ini));
+			const install::Resolution got = install::resolveAppsDevice(row.saved, hasSd, hasUsb);
+			CHECK(got.device == want[m]->device && got.fallback == want[m]->fallback);
+		}
+	}
+	std::remove(ini.c_str());
+	removeDirIfEmpty(dir);
+}
+
 static void testAppsDeviceSetting() {
 	using S = install::AppsDeviceSetting;
 	std::string dir = tmpDir(), ini = dir + "/settings.ini";
@@ -5537,6 +5622,8 @@ int main() {
 	testResolver();
 	testAppsDeviceStorage();
 	testAppsDeviceSetting();
+	testAppsDeviceMatrix();
+	testAppsDeviceSaveFailed();
 	testAppsDeviceDevOptions();
 	testRefreshDevOptions();
 	testAppsDeviceMore();

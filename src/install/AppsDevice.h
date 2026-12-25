@@ -67,6 +67,16 @@ public:
 	Device resolved() const { return resolved_; } // what is in use this session
 	Fallback fallback() const { return fallback_; }
 	bool overridden() const { return overridden_; }
+	// Mount state read at start-up (M4 Increment 28: the Settings row offers only a device that is mounted).
+	bool sdMounted() const { return mounts_.sd; }
+	bool usbMounted() const { return mounts_.usb; }
+	// The last switch could not be written to settings.ini (it holds for this session only); the next successful set() clears it.
+	bool saveFailed() const { return persisted_ != saved_; }
+	// App::saveSettings() reports each write of settings.ini here: after a successful one the stored value is whatever the store
+	// holds now, so a failed switch is no longer "not remembered" once a later save (Back from Settings, exit) has written it.
+	void noteSaved(bool ok) {
+		if (ok && store_) persisted_ = parseDeviceId(store_->raw("appsDevice").value_or("")).value_or(Device::Sd);
+	}
 	// The resolved device's root, BY VALUE (set() reassigns it, so a reference would dangle). Empty for None: check
 	// hasAppsDevice() and never concatenate onto an empty root ("" + "/apps/x" would be a path on the filesystem root).
 	// Jobs copy the root into their JobSpec at queue time (Increments 8/9) and never re-read it later.

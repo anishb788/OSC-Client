@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Settings screen (M4 Increment 4b), opened from the top bar's gear capsule (App::openSettings). The rows are plain data (ui/SettingsRows.h) laid
 // out by the pure layout code and drawn by settingRow, so a later setting (Help, Credits, the debug overlay, ...) is one more entry in rows_ and no
-// change to the drawing code. Today: Background music. The switch reads audio::musicEnabled() every frame and a click or A calls
+// change to the drawing code. Today: Background music, Show apps on (applies at once), Help and Credits. The switch reads audio::musicEnabled() every frame and a click or A calls
 // audio::toggleMusic(), the same state the `1` / F2 button changes (that button is handled globally, never by the row). Leaving the screen
 // saves settings.ini through App::saveSettings(), which writes only when something changed.
 #include <algorithm>
@@ -28,6 +28,23 @@ public:
 			[] { return audio::musicEnabled(); },
 			[&app] { return app.settings().musicOn; },
 			[] { audio::toggleMusic(); },
+		}));
+		rows_.push_back(makeAppsDeviceRow({
+			[&app] {
+				AppsDeviceView v;
+				v.resolved = app.appsDevice() == install::Device::Sd ? AppsDev::Sd : app.appsDevice() == install::Device::Usb ? AppsDev::Usb : AppsDev::None;
+				v.sdMounted = app.appsSdMounted();
+				v.usbMounted = app.appsUsbMounted();
+				v.busy = app.jobsBusy();
+				v.notSaved = app.appsDeviceSaveFailed();
+				return v;
+			},
+			[&app](AppsDev to) {
+				// Applies at once: App::setAppsDevice() saves settings.ini and starts the re-scan (Home's My apps reads "Checking..." until it ends).
+				std::string why;
+				const auto r = app.setAppsDevice(to == AppsDev::Usb ? install::Device::Usb : install::Device::Sd, &why);
+				if (r == install::AppsDeviceSetting::SetResult::Refused) audio::play(audio::Sfx::Error);
+			},
 		}));
 		rows_.push_back(makeHelpRow([&app] { app.push(makeHelpScreen()); })); // pushing Help does not save; Back from Settings does
 		rows_.push_back(makeCreditsRow([&app] { app.push(makeCreditsScreen()); })); // likewise; Info now has two rows, so the "INFO" heading shows

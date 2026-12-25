@@ -14,7 +14,7 @@
 namespace settingsrows {
 
 // The order sections appear in. Info (Help, Credits) is last, always, whatever order the rows are listed in.
-enum class Section { Audio, Display, Catalog, Downloads, Info };
+enum class Section { Audio, Downloads, Display, Catalog, Info };
 inline constexpr int kSectionCount = 5;
 // The heading's text, in capitals as sectionLabel() draws it.
 const char* sectionTitle(Section s);
@@ -34,6 +34,10 @@ struct SettingRow {
 	std::function<bool()> get;              // the switch is on
 	std::function<void()> toggle;           // called when the row is activated and enabled
 	std::function<bool()> enabled;          // empty = always enabled. Disabled: the row still takes focus and plays the error sound on A
+	// A Switch whose two positions have names of their own (the "Show apps on" row: off = "SD card", on = "USB drive"). Empty = "Off" / "On" (the
+	// width kSwitchLabelW); with it set, `labelW` is the width the longer name needs, so the title column narrows to match.
+	std::function<const char*()> switchLabel; // static text, so drawing builds no string per frame
+	float labelW = 0;
 	// Navigate (also what a not-yet-built Cycler or Stepper does):
 	std::function<void()> action;
 
@@ -54,13 +58,15 @@ inline constexpr float kRowH = 76, kRowGap = 14, kFirstTop = 84, kBottomPad = 28
 inline constexpr float kHeadingH = 26;                 // the heading's line, above the first row of a section that has one
 inline constexpr float kPadL = 20, kIconSlot = 44, kIconGap = 16, kPadR = 20;
 inline constexpr float kSwitchW = 64, kSwitchH = 34, kKnob = 28, kSwitchLabelGap = 8, kSwitchLabelW = 30;
+inline constexpr float kSwitchLabelWideW = 84;           // the "SD card" / "USB drive" label of the Show apps on row
 inline constexpr float kChevron = 20;
 inline constexpr int kTitlePt = 19, kSubtitlePt = 14, kLabelPt = 16;
 
 // The column's side inset: 120 at 854, a narrower inset at 4:3 (which lays out at 640 wide) so the two-line subtitle still fits.
 float columnInset(float W);
 // The width of the title / subtitle column inside a row of width `rowW` (what is left of the icon slot and the trailing control).
-float textWidth(float rowW, Kind kind);
+// `labelW` is the switch label's width (0 = the standard "On" / "Off" width).
+float textWidth(float rowW, Kind kind, float labelW = 0);
 
 struct Heading {
 	Section section;
@@ -105,5 +111,35 @@ SettingRow makeHelpRow(std::function<void()> open);
 // Credits both in the Info section the layout draws the "INFO" heading (4a's rule: a heading for a section with more than one row).
 inline constexpr const char* kCreditsSubtitle = "The Open Shop Channel, app authors, fonts and libraries";
 SettingRow makeCreditsRow(std::function<void()> open);
+
+// The "Show apps on" row (M4 Increment 28): Downloads section, which sits right after Audio, so the row is directly under Background music with no heading
+// of its own. A Switch whose two positions are "SD card" (off) and "USB drive" (on). It only shows and flips M3's setting: the state comes in through
+// `AppsDeviceView` (what App::appsDevice() and friends say) and the flip goes out through `switchTo`; App::setAppsDevice() saves, re-scans and
+// refuses while a job is queued or running. The row shows the device in USE, not the saved one: with USB saved and no drive it shows "SD card".
+// The text constants are approved by the user; kAppsDeviceBusy is M3's own refusal reason.
+inline constexpr const char* kAppsDeviceSubtitle = "Which apps show as installed, and where new apps go. Press A to switch.";
+inline constexpr const char* kAppsDeviceNoUsb = "No USB drive found. Showing the SD card.";
+inline constexpr const char* kAppsDeviceNoSd = "No SD card found. Showing the USB drive.";
+inline constexpr const char* kAppsDeviceNone = "No SD card or USB drive found.";
+inline constexpr const char* kAppsDeviceBusy = "Finish or cancel downloads first";
+inline constexpr const char* kAppsDeviceNotSaved = "Couldn't remember this choice. Switching again tries to save it.";
+enum class AppsDev { None, Sd, Usb };
+struct AppsDeviceView {
+	AppsDev resolved = AppsDev::None;   // the device in use this session
+	bool sdMounted = false, usbMounted = false;
+	bool busy = false;                  // a job is queued or running (Jobs::busy)
+	bool notSaved = false;              // the last switch could not be written to settings.ini
+};
+// The device the row would switch to, or None when it cannot switch (nothing in use, or the other device is not mounted).
+AppsDev appsDeviceTarget(const AppsDeviceView& v);
+// The row can be used: a target exists and no job is queued or running.
+bool appsDeviceCanSwitch(const AppsDeviceView& v);
+// The subtitle for a state: busy first, then not-saved, then the fallbacks, then the normal text.
+std::string appsDeviceSubtitle(const AppsDeviceView& v);
+struct AppsDeviceHooks {
+	std::function<AppsDeviceView()> view;
+	std::function<void(AppsDev)> switchTo;   // called with the target; the caller reports a refusal
+};
+SettingRow makeAppsDeviceRow(AppsDeviceHooks h);
 
 } // namespace settingsrows

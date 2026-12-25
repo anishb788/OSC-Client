@@ -182,6 +182,10 @@ public:
 	install::Device appsDevice() const { return appsDevice_.resolved(); }
 	install::Device savedAppsDevice() const { return appsDevice_.saved(); }
 	install::Fallback appsDeviceFallback() const { return appsDevice_.fallback(); }
+	bool appsSdMounted() const { return appsDevice_.sdMounted(); }
+	bool appsUsbMounted() const { return appsDevice_.usbMounted(); }
+	bool appsDeviceSaveFailed() const { return appsDevice_.saveFailed(); }
+	bool jobsBusy() const { return jobs_.busy(); }
 	// Saves the choice and switches to it. Refused (with a UI-ready `reason`) when the device is not mounted or while a job is queued or
 	// running (Jobs::busy: a Scan job does not count). SwitchedNotSaved: switched for this session but the save failed (UI: "Couldn't
 	// remember this choice"). A switch clears the InstalledIndex and queues a new Scan for the selected device (the Home pill reads

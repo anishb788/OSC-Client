@@ -74,23 +74,26 @@ MD5 the catalog gives; the MD5 detects a damaged or truncated download, it does 
 
 ### Where apps are installed ("Show apps on")
 
-One saved setting, **Show apps on**: *SD card* (the default) or *USB drive*. Installing, updating, deleting and the My apps list
-all work on that one device; there is no per-download choice. The choice is kept as the line `appsDevice=sd` or `appsDevice=usb` in `settings.ini` next to the app (a row in
-Settings arrives with M4; until then the file, or `--appsdevice` in the dev options, is the way to change it). An
-`appsdevice.ini` left by an earlier version is moved into `settings.ini` on the next start and removed. The rules at
-start-up:
+**Show apps on** is *SD card* or *USB drive*. Installing, updating, deleting and the My apps list all work on that one device;
+there is no per-download choice. **The default is the SD card, or the USB drive when there is no SD card**, whichever device
+OpenShop was started from. The **Show apps on** row in Settings, directly under Background music, overrides that: it flips at
+once, saves, re-scans the new device, and is greyed out while a download is queued or running. The choice is kept as the line
+`appsDevice=sd` or `appsDevice=usb` in `settings.ini` next to the app (so if both devices hold a copy of OpenShop, each
+remembers its own). The dev option `--appsdevice` forces a device for one run. An `appsdevice.ini` left by an earlier version is
+moved into `settings.ini` on the next start and removed.
+
+The rules at start-up:
 
 | Saved | SD card | USB drive | Used this session |
 |---|---|---|---|
-| SD | present | any | SD card |
+| SD or nothing | present | any | SD card |
 | USB | any | present | USB drive |
 | USB | present | missing | **SD card** (the saved choice stays USB; a toast says "No USB drive found, showing apps on the SD card") |
 | any | missing | present | **USB drive** (a Wii mini has no SD slot) |
 | any | missing | missing | none: installs say "No SD card or USB drive found" |
 
-The device is fixed for the session; it cannot be switched while a download is queued or running ("Finish or cancel downloads
-first"). Each device keeps its own records in `<device>:/apps/OpenShop/installed/`, so a record never claims files on the other one.
-On the Wii the app starts from whichever device the Homebrew Channel loaded it from, but "Show apps on" decides where apps go.
+The start-up choice is made once, from the drives mounted at that moment (a drive plugged in later is noticed at the next start).
+You can switch in Settings at any time except while a download is queued or running ("Finish or cancel downloads first"). Each device keeps its own records in `<device>:/apps/OpenShop/installed/`, so a record never claims files on the other one.
 
 ## Development
 
@@ -214,7 +217,7 @@ Everything lives in `sd:/apps/OpenShop/` (`sdcard/apps/OpenShop/` in Dolphin and
 ```
 boot.dol, meta.xml             the Homebrew Channel package (./dev package); an icon.png is optional and not yet provided
 LICENSE, THIRD_PARTY_NOTICES.txt, OFL.txt, SOURCE.txt   OpenShop's licence, the notices for the linked libraries and the font, and where the source is
-settings.ini                   the saved choices: version, musicOn (the 1 / F2 music switch) and appsDevice ("Show apps on": sd or usb); written when you leave, never on a launch that changes nothing
+settings.ini                   the saved choices: version, musicOn (the 1 / F2 music switch) and appsDevice ("Show apps on": sd or usb, present once chosen); appsDevice is saved as soon as the row flips, the rest when you leave; never written on a launch that changes nothing
 bgm.mp3 or bgm.ogg             optional background music (you provide it; 16 MB or smaller is loaded into memory, a larger file plays from the SD card and can crackle during downloads)
 cache/
   cache.json                   manifest: format, base URL, fetch time (the commit point of a cache write)

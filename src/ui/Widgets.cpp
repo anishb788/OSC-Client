@@ -380,7 +380,7 @@ bool backButton(Ui& ui, std::string_view label) {
 	return clicked || ui.pressed(BTN_BACK);
 }
 
-void toggleSwitch(Ui& ui, Rect track, bool on, bool enabled, float t) {
+void toggleSwitch(Ui& ui, Rect track, bool on, bool enabled, float t, std::string_view named, float labelW) {
 	using namespace settingsrows;
 	const float k = std::clamp(t, 0.0f, 1.0f);
 	const theme::Gloss& gloss = !enabled ? theme::glossDisabled : (k > 0.5f ? theme::glossPrimary : theme::glossSwitchOff);
@@ -389,9 +389,9 @@ void toggleSwitch(Ui& ui, Rect track, bool on, bool enabled, float t) {
 	const Rect knob{track.x + pad + k * (track.w - kKnob - 2 * pad), track.y + pad, kKnob, kKnob};
 	ui.g.softShadow(knob, kKnob / 2, 0.7f);
 	ui.g.circle(knob.cx(), knob.cy(), kKnob / 2, enabled ? theme::white : Color{246, 248, 250});
-	const std::string_view label = on ? "On" : "Off";
+	const std::string_view label = !named.empty() ? named : on ? "On" : "Off";
 	const Color c = !enabled ? theme::muted : on ? theme::accentDark : theme::textMuted;
-	ui.t.drawIn(Font::Bold, kLabelPt, label, {track.right() + kSwitchLabelGap, track.y, kSwitchLabelW + 4, track.h}, c);
+	ui.t.drawIn(Font::Bold, kLabelPt, label, {track.right() + kSwitchLabelGap, track.y, (labelW > 0 ? labelW : kSwitchLabelW) + 4, track.h}, c);
 }
 
 namespace {
@@ -431,7 +431,7 @@ bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std:
 
 	// Text: widths come from the card at rest (r), not from g, which grows under the pointer (see pillButton).
 	const float tx = slot.right() + kIconGap;
-	const int tw = (int)textWidth(r.w, row.kind);
+	const int tw = (int)textWidth(r.w, row.kind, row.labelW);
 	static std::unordered_map<std::string, std::string> titleCache;
 	static std::unordered_map<std::string, std::vector<std::string>> lineCache;
 	const std::string& title = cachedText(titleCache, kTitlePt, tw, row.title, [&] { return ui.t.ellipsize(Font::Bold, kTitlePt, row.title, tw); });
@@ -453,8 +453,9 @@ bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std:
 	if (row.kind == Kind::Switch) {
 		const bool on = row.isOn();
 		const float t = ui.ease(makeId("settingrow:knob", id), on ? 1.0f : 0.0f);
-		const float w = kSwitchW + kSwitchLabelGap + kSwitchLabelW;
-		toggleSwitch(ui, {g.right() - kPadR - w, g.cy() - kSwitchH / 2, kSwitchW, kSwitchH}, on, enabled, t);
+		const float lw = row.labelW > 0 ? row.labelW : kSwitchLabelW;
+		const float w = kSwitchW + kSwitchLabelGap + lw;
+		toggleSwitch(ui, {g.right() - kPadR - w, g.cy() - kSwitchH / 2, kSwitchW, kSwitchH}, on, enabled, t, row.switchLabel ? row.switchLabel() : "", row.labelW);
 	} else {
 		ui.g.icon(Icon::ChevronRight, {g.right() - kPadR - kChevron, g.cy() - kChevron / 2, kChevron, kChevron}, theme::accentDark);
 	}

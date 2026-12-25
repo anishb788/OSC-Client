@@ -392,7 +392,9 @@ void App::openDevStartScreen() {
 bool App::saveSettings() {
 	// The HOME menu's pause is not the user's choice (musicEnabled() ignores it). Without a music file the stored choice stays as it was.
 	if (audio::hasMusic()) settings_.musicOn = audio::musicEnabled();
-	return settings_.save();
+	const bool ok = settings_.save();
+	appsDevice_.noteSaved(ok);
+	return ok;
 }
 
 void App::shutdown() {

@@ -571,6 +571,16 @@ SDL_Texture* Gfx::iconTexture(Icon kind, int size) {
 			};
 			break;
 		}
+		case Icon::Storage: {
+			// An SD card: a filled body with the top-right corner cut off, and three contact slots cut out of it near the top.
+			const V2 poly[5] = {P(0.24f, 0.10f), P(0.60f, 0.10f), P(0.80f, 0.30f), P(0.80f, 0.90f), P(0.24f, 0.90f)};
+			const V2 c0a = P(0.35f, 0.20f), c0b = P(0.35f, 0.40f), c1a = P(0.47f, 0.20f), c1b = P(0.47f, 0.40f), c2a = P(0.59f, 0.20f), c2b = P(0.59f, 0.40f);
+			f = [=](float x, float y) {
+				const float slots = std::min({segDist(x, y, c0a, c0b), segDist(x, y, c1a, c1b), segDist(x, y, c2a, c2b)}) - 0.035f * s;
+				return std::max(polyDist(x, y, poly, 5), -slots);
+			};
+			break;
+		}
 	}
 	SDL_Texture* tex = maskTexture(size, size, f);
 	icons[key] = tex;

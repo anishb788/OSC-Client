@@ -14,7 +14,9 @@ enum class Icon { ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Search, Dow
 	// Delete pill (M3 Increment 12): a bin outline.
 	Trash,
 	// Settings rows (M4 Increment 4a): flat filled icons in the icon blue, no badge. Help is a filled circle with the "?" cut out of it; Heart is filled.
-	Help, Heart };
+	Help, Heart,
+	// Increment 28: the "Show apps on" row, a flat filled SD card (a clipped corner and three contacts).
+	Storage };
 
 class Gfx {
 public:

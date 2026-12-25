@@ -164,7 +164,7 @@ void testFillMatchesGradient(float sx) {
 
 // The Settings row icons (Help, Heart) have a mask: drawing one leaves ink, but not a solid square.
 void testRowIcons(float sx) {
-	for (Icon ic : {Icon::Help, Icon::Heart}) {
+	for (Icon ic : {Icon::Help, Icon::Heart, Icon::Storage}) {
 		Canvas c(sx);
 		c.g.icon(ic, {100, 50, 48, 48}, theme::white);
 		int ink = 0;

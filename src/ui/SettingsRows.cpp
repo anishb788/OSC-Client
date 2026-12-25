@@ -11,9 +11,9 @@ namespace settingsrows {
 const char* sectionTitle(Section s) {
 	switch (s) {
 	case Section::Audio: return "AUDIO";
+	case Section::Downloads: return "DOWNLOADS";
 	case Section::Display: return "DISPLAY";
 	case Section::Catalog: return "CATALOG";
-	case Section::Downloads: return "DOWNLOADS";
 	case Section::Info: return "INFO";
 	}
 	return "";
@@ -62,8 +62,44 @@ float columnInset(float W) {
 	return std::max(24.0f, std::round(W * 0.08f)); // 51 at 640
 }
 
-float textWidth(float rowW, Kind kind) {
-	const float trailing = kind == Kind::Switch ? kSwitchW + kSwitchLabelGap + kSwitchLabelW : kChevron;
+AppsDev appsDeviceTarget(const AppsDeviceView& v) {
+	if (v.resolved == AppsDev::Sd) return v.usbMounted ? AppsDev::Usb : AppsDev::None;
+	if (v.resolved == AppsDev::Usb) return v.sdMounted ? AppsDev::Sd : AppsDev::None;
+	return AppsDev::None;
+}
+
+bool appsDeviceCanSwitch(const AppsDeviceView& v) { return !v.busy && appsDeviceTarget(v) != AppsDev::None; }
+
+std::string appsDeviceSubtitle(const AppsDeviceView& v) {
+	if (v.busy) return kAppsDeviceBusy;
+	if (v.notSaved) return kAppsDeviceNotSaved;
+	if (v.resolved == AppsDev::None) return kAppsDeviceNone;
+	if (appsDeviceTarget(v) == AppsDev::None) return v.resolved == AppsDev::Sd ? kAppsDeviceNoUsb : kAppsDeviceNoSd;
+	return kAppsDeviceSubtitle;
+}
+
+SettingRow makeAppsDeviceRow(AppsDeviceHooks h) {
+	SettingRow r;
+	r.id = "appsdevice";
+	r.icon = Icon::Storage;
+	r.title = "Show apps on";
+	r.section = Section::Downloads;
+	r.kind = Kind::Switch;
+	r.labelW = kSwitchLabelWideW;
+	auto view = [h] { return h.view ? h.view() : AppsDeviceView{}; };
+	r.subtitle = [view] { return appsDeviceSubtitle(view()); };
+	r.get = [view] { return view().resolved == AppsDev::Usb; };
+	r.switchLabel = [view] { return view().resolved == AppsDev::Usb ? "USB drive" : "SD card"; };
+	r.enabled = [view] { return appsDeviceCanSwitch(view()); };
+	r.toggle = [h, view] {
+		const AppsDeviceView v = view();
+		if (appsDeviceCanSwitch(v) && h.switchTo) h.switchTo(appsDeviceTarget(v)); // busy or no other device: nothing is asked of App
+	};
+	return r;
+}
+
+float textWidth(float rowW, Kind kind, float labelW) {
+	const float trailing = kind == Kind::Switch ? kSwitchW + kSwitchLabelGap + (labelW > 0 ? labelW : kSwitchLabelW) : kChevron;
 	return std::max(0.0f, rowW - kPadL - kIconSlot - kIconGap - trailing - kPadR - kIconGap);
 }
 

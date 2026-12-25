@@ -39,7 +39,7 @@ std::vector<Block> controls() {
 }
 
 std::vector<Block> installing() {
-	// CONTENT PASS: Increment 28 ("Show apps on" becomes a Settings row) and 28a ("Check downloads") change this topic.
+	// CONTENT PASS: Increment 28a ("Check downloads") changes this topic.
 	return {
 		{K::Heading, "Downloading an app"},
 		{K::Para, "Open an app from Home, a list or Search, then press Download. The app is saved on your SD card or USB drive. "
@@ -66,9 +66,13 @@ std::vector<Block> installing() {
 		          "Cancel stops a running download. Remove takes a waiting one off the list. Retry tries a failed one again. "
 		          "Clear finished empties the Finished list."},
 		{K::Heading, "Where apps go"},
-		{K::Para, "OpenShop shows and installs apps on one device at a time: the SD card, or the USB drive when there is no SD card. "
+		{K::Para, "OpenShop shows and installs apps on one device at a time: the SD card, or the USB drive when there's no SD card. "
+		          "Settings > Show apps on overrides this, and OpenShop remembers your choice. "
 		          "Apps on the other device are not listed. The questions before a download say where it goes, "
 		          "for example \"Installs to: SD card\"."},
+		{K::Para, "You can't switch while a download is waiting or running. If the USB drive isn't plugged in when OpenShop starts, "
+		          "it uses the SD card, and a Wii with no SD card uses the USB drive. "
+		          "Plugging a drive in later has no effect until you restart OpenShop."},
 		{K::Heading, "Deleting an app"},
 		{K::Para, "Open the app's page, from My apps or anywhere in the shop, and press Delete. OpenShop asks first, and Cancel is selected."},
 		{K::Para, "For apps that may have saved files, a second question asks how much to delete. \"Only what OpenShop installed\" keeps "

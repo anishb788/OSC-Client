@@ -231,6 +231,19 @@ void testSettingRowSubtitle() {
 	CHECK(env.t.wrap(Font::Medium, kSubtitlePt, "Put bgm.mp3 in the OpenShop folder to play music.", w640, 0).size() <= 2);
 }
 
+// M4 Increment 28: the Show apps on row's two labels fit their column, and its subtitles fit two lines, at 4:3 and 16:9 with the real font.
+void testAppsDeviceRowFits() {
+	using namespace settingsrows;
+	Env env;
+	for (float W : {854.0f, 640.0f}) {
+		const int tw = (int)textWidth(W - 2 * columnInset(W), Kind::Switch, kSwitchLabelWideW);
+		for (const char* sub : {kAppsDeviceSubtitle, kAppsDeviceNoUsb, kAppsDeviceNoSd, kAppsDeviceNone, kAppsDeviceBusy, kAppsDeviceNotSaved})
+			CHECK(env.t.wrap(Font::Medium, kSubtitlePt, sub, tw, 0).size() <= 2);
+		CHECK(env.t.width(Font::Bold, kTitlePt, "Show apps on") <= tw);
+	}
+	for (const char* label : {"SD card", "USB drive"}) CHECK(env.t.width(Font::Bold, kLabelPt, label) <= kSwitchLabelWideW);
+}
+
 // M4 Increment 4d: the Credits row's subtitle fits two lines at 4:3; the Credits layout with the REAL font fits its columns at 640 and 854; a licence
 // text laid out with the real font never overflows the column, finishes in slices, and drawing a screenful makes only a screenful of text textures.
 void testCreditsAndLicenses() {
@@ -319,7 +332,7 @@ void testSettingRowInput() {
 
 // Both flat row icons draw something (a non-empty mask), and not the whole box (a real shape).
 void testRowIconsDraw() {
-	for (Icon icon : {Icon::Help, Icon::Heart}) {
+	for (Icon icon : {Icon::Help, Icon::Heart, Icon::Storage}) {
 		Env env;
 		SDL_FillRect(env.s, nullptr, 0);
 		env.g.icon(icon, {100, 100, 32, 32}, Color{255, 255, 255, 255});
@@ -398,6 +411,7 @@ int main() {
 	testAgeSweep();
 	testReplaceNeverTrimmed();
 	testSettingRowSubtitle();
+	testAppsDeviceRowFits();
 	testCreditsAndLicenses();
 	testSettingRowInput();
 	testSettingRowViewBand();

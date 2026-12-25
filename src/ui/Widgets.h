@@ -50,9 +50,9 @@ bool progressCapsule(Ui& ui, Id id, Rect r, std::string_view label, float fracti
 void drawToast(Ui& ui, const toasts::Toast& t, float presence);
 // The toggle switch of a Settings row (M4 Increment 4a). `track` is the 64x34 capsule (settingsrows::kSwitchW x kSwitchH); the 28 px white knob sits
 // 3 px inside it and slides with `t` (0 = off .. 1 = on, from Ui::ease), and the bold "On" / "Off" label is drawn to the right of the track (8 px
-// away, 30 px wide). The track is the glossy blue when on, a muted grey when off, a drained grey when `enabled` is false (the knob still shows the
+// away, 30 px wide); a non-empty `label` replaces the text, in a `labelW` px wide slot (the "Show apps on" row's "SD card" / "USB drive"). The track is the glossy blue when on, a muted grey when off, a drained grey when `enabled` is false (the knob still shows the
 // stored state). The knob is the only round element; the switch registers no item: the row it sits in is the focus target.
-void toggleSwitch(Ui& ui, Rect track, bool on, bool enabled, float t);
+void toggleSwitch(Ui& ui, Rect track, bool on, bool enabled, float t, std::string_view label = {}, float labelW = 0);
 // One Settings row (M4 Increment 4a): the white card (radius 16) with the focus ring, a flat blue icon, a bold title over a muted subtitle (wrapped to
 // two lines, then cut), and the trailing control for the row's kind (a switch, or a chevron for Navigate). Takes focus as one unit and plays the
 // hover and select sounds like any card. Returns true when the row is activated (A or a click on it), never for `1` (the music button is global).

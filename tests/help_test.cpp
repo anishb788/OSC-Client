@@ -79,9 +79,13 @@ void testWording() {
 	}
 	// The topic that describes installs names the shipped features, in the words the screens use.
 	const std::string inst = allText(Topic::Installing);
-	for (const char* need : {"Download", "Update", "Update all", "Download anyway", "Delete", "Replace", "Retry", "Cancel", "Remove", "SD card", "USB drive",
+	for (const char* need : {"Show apps on", "Download", "Update", "Update all", "Download anyway", "Delete", "Replace", "Retry", "Cancel", "Remove", "SD card", "USB drive",
 	                         "downloaded and checked", "nothing is removed", "removed completely", "Clear finished", "Nothing was changed"})
 		CHECK(inst.find(need) != std::string::npos);
+	for (const char* need : {"the SD card, or the USB drive when there's no SD card", "Show apps on overrides this", "remembers your choice",
+	                         "a Wii with no SD card uses the USB drive"})
+		CHECK(inst.find(need) != std::string::npos);
+	CHECK(inst.find("Homebrew Channel lists") == std::string::npos); // removed by the user (2026-12-25)
 	const std::string tr = allText(Topic::Troubleshooting);
 	for (const char* need : {"The shop's file doesn't match its listing right now", "The download was damaged", "No SD card or USB drive found", "Not enough space",
 	                         "isn't connected to the internet", "Couldn't refresh", "Could not load the catalog"})

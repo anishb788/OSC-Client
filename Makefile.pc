@@ -3,9 +3,10 @@
 # Link rule: every binary that links src/catalog/Catalog.cpp must also link src/catalog/ArchiveUrl.cpp,
 # src/core/NameRules.cpp and src/install/Rules.cpp
 # (installRefusal() calls oscapi::isAllowedDownloadUrl).
+include $(dir $(lastword $(MAKEFILE_LIST)))app.mk
 CXX      ?= g++
 BUILD    := build-pc
-TARGET   := $(BUILD)/openshop
+TARGET   := $(BUILD)/$(PC_NAME)
 PKGS     := sdl2 SDL2_ttf SDL2_mixer SDL2_image jansson libzip
 
 # WERROR=1 turns any warning into an error (the zero-warning rule).
@@ -18,15 +19,15 @@ endif
 SANFLAGS :=
 ifeq ($(SAN),1)
 BUILD    := build-pc-san
-TARGET   := $(BUILD)/openshop
+TARGET   := $(BUILD)/$(PC_NAME)
 SANFLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined -fno-var-tracking-assignments
 endif
 
-DEFS     :=
+DEFS     := $(APP_DEFS)
 ifeq ($(DEBUGTOOLS),1)
 DEFS     += -DOPENSHOP_DEBUGTOOLS
 BUILD    := $(BUILD)-debug
-TARGET   := $(BUILD)/openshop
+TARGET   := $(BUILD)/$(PC_NAME)
 endif
 
 CXXFLAGS := -std=gnu++20 -g -O1 $(WARN) $(SANFLAGS) $(DEFS) -Isrc -MMD -MP $(shell pkg-config --cflags $(PKGS))
@@ -54,13 +55,24 @@ $(STAMP): $(STAMPDEP)
 	@mkdir -p $(BUILD)
 	@printf '%s\n' '$(CXXFLAGS) $(CFLAGS_C) $(TESTCXX)' | cmp -s - $@ || printf '%s\n' '$(CXXFLAGS) $(CFLAGS_C) $(TESTCXX)' > $@
 
-SRCS := $(shell find src -name '*.cpp')
+# Sorted so the link order does not depend on the file system.
+SRCS := $(sort $(shell find src -name '*.cpp'))
 # Vendored C sources (src/third_party/md5): compiled with the same warning flags, as C.
-CSRCS := $(shell find src -name '*.c')
+CSRCS := $(sort $(shell find src -name '*.c'))
 OBJS := $(SRCS:%.cpp=$(BUILD)/%.o) $(CSRCS:%.c=$(BUILD)/%.o) $(BUILD)/src/assets.o
 
 $(TARGET): $(OBJS)
 	$(CXX) $(SANFLAGS) -o $@ $^ $(LDLIBS)
+
+# The build time (app.mk): recompiled after any other object, or when SOURCE_DATE_EPOCH changes.
+TIMESTAMP := $(BUILD)/.buildtime
+$(TIMESTAMP): $(STAMPDEP)
+	@mkdir -p $(BUILD)
+	@printf '%s\n' '$(SOURCE_DATE_EPOCH)' | cmp -s - $@ || printf '%s\n' '$(SOURCE_DATE_EPOCH)' > $@
+BUILDINFO := $(BUILD)/src/core/BuildInfo.o
+$(BUILDINFO): src/core/BuildInfo.cpp $(filter-out $(BUILD)/src/core/BuildInfo.o,$(OBJS)) $(STAMP) $(TIMESTAMP)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -DOPENSHOP_BUILD_TIME=$(BUILD_TIME) -c $< -o $@
 
 $(BUILD)/%.o: %.cpp $(STAMP)
 	@mkdir -p $(dir $@)
@@ -80,7 +92,7 @@ $(BUILD)/src/assets.o: src/assets.S $(wildcard assets/fonts/*.ttf) assets/fonts/
 # apart from the app's: they are built without DEFS, so a DEBUGTOOLS build dir never gets the debug log hooks in tests.
 # Fixtures under tests/fixtures/ are read at run time, so they are not build dependencies.
 # -DOPENSHOP_TESTS=1: the test-only hooks (install::Installer::Config) exist in test objects only, never in the app.
-TESTCXX := -std=gnu++20 -g -O1 $(WARN) $(SANFLAGS) -DOPENSHOP_TESTS=1 -Isrc -Itests -pthread -MMD -MP $(shell pkg-config --cflags sdl2 SDL2_image jansson libzip)
+TESTCXX := -std=gnu++20 -g -O1 $(WARN) $(SANFLAGS) -DOPENSHOP_TESTS=1 $(APP_DEFS) -Isrc -Itests -pthread -MMD -MP $(shell pkg-config --cflags sdl2 SDL2_image jansson libzip)
 SDLLIBS := $(shell pkg-config --libs sdl2)
 JANSSONLIBS := $(shell pkg-config --libs jansson)
 

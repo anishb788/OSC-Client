@@ -6,7 +6,7 @@
 namespace creditscontent {
 
 creditslayout::Header header() {
-	return {"OpenShop", std::string(OPENSHOP_VERSION) + " \xC2\xB7 an Open Shop Channel client"};
+	return {kAppName, std::string(OPENSHOP_VERSION) + " \xC2\xB7 an Open Shop Channel client"};
 }
 
 const std::vector<creditslayout::Block>& blocks() {

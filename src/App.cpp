@@ -198,7 +198,12 @@ bool App::init(int argc, char** argv) {
 		icons_ = std::make_unique<IconCache>(&worker_, gfx.renderer(), std::move(ic));
 		ui.icons = icons_.get();
 	}
-	LOG("OpenShop %s, User-Agent: %s", OPENSHOP_VERSION, userAgent());
+	{
+		const time_t built = (time_t)kBuildTime;
+		char when[32] = "unknown";
+		if (const tm* utc = gmtime(&built)) strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S UTC", utc);
+		LOG("%s %s, built %s, User-Agent: %s", kAppName, OPENSHOP_VERSION, when, userAgent());
+	}
 	LOG("libzip %s", zip_libzip_version()); // proves the archive library is linked (M3 installs use it)
 	LOG("Dev options: %s", opts.describe().c_str());
 	{
@@ -1419,7 +1424,7 @@ void App::quitOrAsk() { exitRequested(quitflow::Source::WindowClose); }
 
 void App::openExitMenu() {
 	Dialog d;
-	d.title = std::string(platform::exitLabel()) + " OpenShop?";
+	d.title = std::string(platform::exitLabel()) + " " + kAppName + "?";
 #ifdef __wii__
 	d.message = "You will return to the Homebrew Channel.";
 #else
@@ -1447,7 +1452,7 @@ void App::askStopQuestion() {
 		(v.kind == install::JobKind::Delete ? deletes : downloads) = true;
 	}
 	Dialog d;
-	d.title = std::string(platform::exitLabel()) + " OpenShop?";
+	d.title = std::string(platform::exitLabel()) + " " + kAppName + "?";
 	d.message = quitflow::questionText(downloads, deletes);
 	d.buttons = {"Cancel", std::string("Stop and ") + (platform::exitLabel()[0] == 'E' ? "exit" : "quit")};
 	d.cancelIndex = 0;

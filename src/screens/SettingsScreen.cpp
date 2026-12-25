@@ -130,7 +130,7 @@ private:
 	static constexpr uint32_t kRowIdSalt = 0x5e77; // keeps these row ids apart from other screens' ids
 	static constexpr float kVersionBoxW = 200;  // right-aligned version text box in the bottom bar
 	std::vector<SettingRow> rows_;
-	std::string versionText_ = std::string("OpenShop ") + OPENSHOP_VERSION;
+	std::string versionText_ = std::string(kAppName) + " " + OPENSHOP_VERSION;
 	int focused_ = -1;
 	std::shared_ptr<bool> refocusCheck_ = std::make_shared<bool>(false); // the "turn off" question was answered
 	bool openedDialog_ = false;                                          // a row opened a dialog in this frame

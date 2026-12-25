@@ -3,6 +3,7 @@
 #include <cmath>
 
 #include "core/Log.h"
+#include "core/Version.h"
 #include "gfx/Theme.h"
 
 namespace {
@@ -48,9 +49,9 @@ bool Gfx::init(bool widescreen, int pcWindowScale) {
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
 #ifdef __wii__
 	(void)pcWindowScale;
-	win = SDL_CreateWindow("OpenShop", 0, 0, 640, 480, 0);
+	win = SDL_CreateWindow(kAppName, 0, 0, 640, 480, 0);
 #else
-	win = SDL_CreateWindow("OpenShop", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+	win = SDL_CreateWindow(kAppName, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
 	                       W * pcWindowScale, H * pcWindowScale, SDL_WINDOW_RESIZABLE);
 #endif
 	if (!win) { LOG("SDL_CreateWindow: %s", SDL_GetError()); return false; }

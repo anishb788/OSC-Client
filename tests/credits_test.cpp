@@ -31,7 +31,7 @@ std::string lower(std::string s) {
 
 void testContent() {
 	const Header h = creditscontent::header();
-	CHECK(h.title == "OpenShop");
+	CHECK(h.title == kAppName);
 	CHECK(h.sub == std::string(OPENSHOP_VERSION) + " \xC2\xB7 an Open Shop Channel client");
 	const auto& b = creditscontent::blocks();
 	CHECK(b.size() == 4);

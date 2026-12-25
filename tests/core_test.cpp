@@ -9,6 +9,7 @@
 #include "core/DevOptions.h"
 #include "core/PathRoot.h"
 #include "core/StackProbe.h"
+#include "core/Version.h"
 
 static int failures = 0;
 #define CHECK(cond) \
@@ -382,7 +383,31 @@ static void testRootOf() {
 	CHECK(pathroot::indexOf(nest, "a/c", cwd) == 0);
 }
 
+// The version comes from the VERSION file (run from the repo root, as `make test` does), and the User-Agent keeps its exact form
+// (decision Q3: the product token stays "OpenShop", whatever APP_NAME is).
+static void testVersionAndUserAgent() {
+	std::string file;
+	if (FILE* f = std::fopen("VERSION", "rb")) {
+		char buf[64];
+		file.assign(buf, std::fread(buf, 1, sizeof buf, f));
+		std::fclose(f);
+	}
+	while (!file.empty() && (file.back() == '\n' || file.back() == '\r')) file.pop_back();
+	CHECK(!file.empty() && file == OPENSHOP_VERSION);
+	CHECK(std::string(userAgent()) == std::string("OpenShop/") + OPENSHOP_VERSION + " (Linux; Open Shop Channel client)");
+
+	// The Wii string is behind __wii__, which no host build can compile, so its line in the source is pinned exactly.
+	std::string header;
+	if (FILE* f = std::fopen("src/core/Version.h", "rb")) {
+		char buf[4096];
+		for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) header.append(buf, n);
+		std::fclose(f);
+	}
+	CHECK(header.find("#ifdef __wii__\n\treturn \"OpenShop/\" OPENSHOP_VERSION \" (Nintendo Wii; Open Shop Channel client)\";\n#else\n") != std::string::npos);
+}
+
 int main() {
+	testVersionAndUserAgent();
 	testProbeExclusive();
 	testRootOf();
 	testProbeOptions();

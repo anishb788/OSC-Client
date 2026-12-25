@@ -7,7 +7,11 @@ ifeq ($(strip $(DEVKITPPC)),)
 $(error "Please set DEVKITPPC in your environment. export DEVKITPPC=<path to>devkitPPC")
 endif
 
+# Found before the next include: APP_NAME, the version and the build time (also from the inner make pass in build/).
+APP_MK	:=	$(dir $(firstword $(MAKEFILE_LIST)))app.mk
+
 include $(DEVKITPPC)/wii_rules
+include $(APP_MK)
 
 #---------------------------------------------------------------------------------
 # TARGET is the name of the output
@@ -15,12 +19,13 @@ include $(DEVKITPPC)/wii_rules
 # SOURCES is a list of directories containing source code
 # INCLUDES is a list of directories containing extra header files
 #---------------------------------------------------------------------------------
-TARGET		:=	OpenShop
+TARGET		:=	$(APP_NAME)
 BUILD		:=	build
 # Every directory under src/, found at make time, so a new source folder can't be silently left out of the Wii build.
 # Objects land flattened in build/ by file name, so two .cpp files must never share a basename.
+# Sorted, like the file lists below, so the link order (and so the binary) does not depend on the file system.
 # (The inner make pass runs inside build/, where src/ does not exist and SOURCES is unused: hence 2>/dev/null.)
-SOURCES		:=	$(shell find src -type d 2>/dev/null)
+SOURCES		:=	$(sort $(shell find src -type d 2>/dev/null))
 DATA		:=
 INCLUDES	:=	src
 
@@ -51,12 +56,13 @@ endif
 # DEBUGTOOLS=1 (e.g. `./dev build DEBUGTOOLS=1`) builds the hardware test build: on-screen network test bench and
 # debuglog.txt (see src/core/DebugLog.h). Objects are tracked against the flags through build/.flags (see below), so
 # switching DEBUGTOOLS or WERROR rebuilds by itself.
-DEFS	:=
+DEFS	:=	$(APP_DEFS)
 ifeq ($(DEBUGTOOLS),1)
 DEFS	+=	-DOPENSHOP_DEBUGTOOLS
 endif
 
-CFLAGS	= -g -O2 $(WARN) $(DEFS) $(MACHDEP) $(INCLUDE) $(PKG_CFLAGS) $(LIBZIP_CFLAGS)
+# __FILE__ is relative to the project, so the .dol does not depend on where the checkout is (debug info keeps the full paths).
+CFLAGS	= -g -O2 -fmacro-prefix-map=$(ROOTDIR)/= $(WARN) $(DEFS) $(MACHDEP) $(INCLUDE) $(PKG_CFLAGS) $(LIBZIP_CFLAGS)
 CXXFLAGS	=	$(CFLAGS) -std=gnu++20
 ASFLAGS	=	-g $(MACHDEP) -Wa,-I$(ROOTDIR)
 
@@ -91,10 +97,10 @@ export DEPSDIR	:=	$(CURDIR)/$(BUILD)
 #---------------------------------------------------------------------------------
 # automatically build a list of object files for our project
 #---------------------------------------------------------------------------------
-CFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
-CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
-sFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
-SFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.S)))
+CFILES		:=	$(sort $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c))))
+CPPFILES	:=	$(sort $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp))))
+sFILES		:=	$(sort $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s))))
+SFILES		:=	$(sort $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.S))))
 BINFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.*)))
 
 #---------------------------------------------------------------------------------
@@ -157,6 +163,11 @@ $(OUTPUT).elf: $(OFILES)
 
 $(OFILES_SOURCES) : $(HFILES) $(FLAGS_STAMP)
 
+# The build time (app.mk): recompiled after any other object, or when SOURCE_DATE_EPOCH changes.
+BuildInfo.o: BuildInfo.cpp $(filter-out BuildInfo.o,$(OFILES)) $(FLAGS_STAMP) .buildtime
+	@echo $(notdir $<)
+	$(SILENTCMD)$(CXX) -MMD -MP -MF $(DEPSDIR)/BuildInfo.d $(CXXFLAGS) -DOPENSHOP_BUILD_TIME=$(BUILD_TIME) -c $< -o $@
+
 # .incbin'd assets are not seen by the compiler's dependency tracking.
 assets.o : $(wildcard $(ROOTDIR)/assets/fonts/*.ttf) $(ROOTDIR)/assets/fonts/OFL.txt $(ROOTDIR)/LICENSE $(ROOTDIR)/THIRD_PARTY_NOTICES.txt
 
@@ -185,6 +196,8 @@ STAMPDEP := FORCE
 endif
 $(FLAGS_STAMP): $(STAMPDEP)
 	@printf '%s\n' '$(DEFS) | $(WARN) | $(MACHDEP)' | cmp -s - $@ || printf '%s\n' '$(DEFS) | $(WARN) | $(MACHDEP)' > $@
+.buildtime: $(STAMPDEP)
+	@printf '%s\n' '$(SOURCE_DATE_EPOCH)' | cmp -s - $@ || printf '%s\n' '$(SOURCE_DATE_EPOCH)' > $@
 
 #---------------------------------------------------------------------------------
 endif

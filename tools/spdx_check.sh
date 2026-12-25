@@ -14,7 +14,7 @@ base="${1:-}"
 git rev-parse --verify -q "$base^{commit}" >/dev/null || { echo "spdx_check: unknown commit $base"; exit 2; }
 missing=0 count=0
 while IFS= read -r f; do
-	case "$f" in src/third_party/*|tests/fixtures/*|*.png|*.ttf|*.gitkeep|*.md|*.json|*.txt|*.xml) continue ;; esac
+	case "$f" in src/third_party/*|tests/fixtures/*|VERSION|*.png|*.ttf|*.gitkeep|*.md|*.json|*.txt|*.xml) continue ;; esac
 	[[ -f "$f" ]] || continue
 	count=$((count + 1))
 	head -5 "$f" | grep -q "SPDX-License-Identifier: GPL-3.0-or-later" || { echo "missing: $f"; missing=$((missing + 1)); }

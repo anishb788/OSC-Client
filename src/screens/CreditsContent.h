@@ -9,7 +9,7 @@
 
 namespace creditscontent {
 
-// "OpenShop" and, muted beside it, "<version> · an Open Shop Channel client" (the version is OPENSHOP_VERSION).
+// The app name and, muted beside it, "<version> · an Open Shop Channel client" (the version is OPENSHOP_VERSION).
 creditslayout::Header header();
 // APP CATALOG, APPS, FONT, BUILT WITH, in that order (two columns, left to right).
 const std::vector<creditslayout::Block>& blocks();

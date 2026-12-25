@@ -252,7 +252,7 @@ private:
 		if (deleting) {
 			ui.t.drawIn(Font::Bold, 13, "Deleting…", line2, theme::orange);
 		} else if (update) {
-			// "v0.2.0 → v0.3.0 · 19.4 MB": the new version in bold.
+			// "v1.0 → v1.1 · 19.4 MB": the new version in bold.
 			const std::string had = (row.installed.empty() ? std::string("unknown") : row.installed) + " → ";
 			const float hw = (float)ui.t.width(Font::Medium, 13, had);
 			ui.t.drawIn(Font::Medium, 13, had, {line2.x, line2.y, std::min(hw + 2, line2.w), line2.h}, theme::textMuted);

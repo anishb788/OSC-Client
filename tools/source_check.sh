@@ -8,13 +8,13 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fails=0
 check() { if "$@"; then :; else echo "FAIL: $*"; fails=$((fails + 1)); fi; }
-mkdir -p "$T/src/core"
-cp "$HERE/dev" "$T/dev"; cp "$HERE/src/core/Version.h" "$T/src/core/Version.h"
+cp "$HERE/dev" "$HERE/app.mk" "$HERE/VERSION" "$T/"
 cd "$T"
 git init -q . && git config user.email t@example.invalid && git config user.name t
 printf 'build/\n' > .gitignore
 git add -A && git commit -qm one
 export DEVKITPPC=/nonexistent # no container query: "native devkitPro"
+unset SOURCE_DATE_EPOCH       # SOURCE.txt then records the commit's time
 run() { ./dev source "$@" 2>&1; }
 
 # no remote: refused, nothing invented
@@ -29,10 +29,14 @@ git update-ref refs/remotes/origin/main HEAD
 out="$(run)"; rc=$?
 check test $rc -eq 0
 check test -z "$(grep 'remote-tracking' <<<"$out")"
+check grep -qx "OpenShop $(cat VERSION) - where to get the source" <<<"$out"
 check grep -q "Project:  https://example.invalid/owner/repo" <<<"$out"
 check test -z "$(grep -c 'secret-token' <<<"$out" | grep -v '^0$')"
 check grep -q "Commit:   $(git rev-parse HEAD)" <<<"$out"
 check grep -q "Tag:      none" <<<"$out"
+check grep -q "Build time: $(git log -1 --format=%ct) (SOURCE_DATE_EPOCH)" <<<"$out"
+check grep -q "run SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) ./dev package" <<<"$out"
+check grep -q "Build time: 12345 (SOURCE_DATE_EPOCH)" <<<"$(SOURCE_DATE_EPOCH=12345 run)"
 check test -z "$(grep 'DEV PACKAGE' <<<"$out")"
 git tag v9.9.9
 out="$(run)"; check grep -q "Version:  v9.9.9" <<<"$out"; check grep -q "Tag:      v9.9.9" <<<"$out"

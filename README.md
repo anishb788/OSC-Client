@@ -11,7 +11,7 @@ installs. The M3 checks that need a real console (USB on a Wii, vWii, Wii mini, 
 see the hardware list in `.claude/epics/m3-app-installation/epic.md`.
 
 The catalog, icons and app archives come from `http://hbb1.oscwii.org` over **plain HTTP**. Every request identifies itself with the
-User-Agent `OpenShop/0.2.0 (Nintendo Wii; Open Shop Channel client)` (`Linux;` on PC). Each archive is checked against the size and
+User-Agent `OpenShop/<version> (Nintendo Wii; Open Shop Channel client)` (`Linux;` on PC). Each archive is checked against the size and
 MD5 the catalog gives; the MD5 detects a damaged or truncated download, it does not protect against someone altering it on the way.
 
 ## Features so far

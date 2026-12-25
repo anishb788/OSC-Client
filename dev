@@ -98,13 +98,17 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
-TARGET=OpenShop
-PC_BIN=./build-pc/openshop # the binary launch_pc starts; pc_build switches it to build-pc-debug/openshop for a DEBUGTOOLS build
+# APP_NAME from app.mk: the Wii build's file names and apps/ folder. PC_NAME is the PC binary's (app.mk lower-cases it too).
+read_app_name() { sed -n 's/^APP_NAME[[:space:]]*:=[[:space:]]*\([A-Za-z0-9_.-]*\)[[:space:]]*$/\1/p' app.mk | tr -d '\r'; }
+TARGET="$(read_app_name)"
+[[ -n "$TARGET" ]] || { echo "APP_NAME not found in app.mk" >&2; exit 1; }
+PC_NAME="${TARGET,,}"
+PC_BIN=./build-pc/$PC_NAME # the binary launch_pc starts; pc_build switches it to build-pc-debug/ for a DEBUGTOOLS build
 DKP_IMAGE="${DKP_IMAGE:-docker.io/devkitpro/devkitppc:latest}"
 DOLPHIN_APP=org.DolphinEmu.dolphin-emu
 WATCH_INTERVAL="${WATCH_INTERVAL:-1}"
 DOLPHIN_STOP_TIMEOUT="${DOLPHIN_STOP_TIMEOUT:-10}"
-WATCH_PATHS=(src assets Makefile Makefile.pc)
+WATCH_PATHS=(src assets Makefile Makefile.pc app.mk VERSION)
 # ./sdcard is what the user and the PC build use. Dolphin's sync folder is the real directory
 # .dolphin/sdcard (./sdcard is a symlink to it), so the Flatpak only needs write access to .dolphin/.
 SD_DIR="$ROOT/sdcard"
@@ -135,10 +139,11 @@ dkp() {
 		local engine; engine="$(container_cmd)"
 		local tty=(); [[ -t 0 && -t 1 ]] && tty=(-it)
 		local userns=(); [[ "$engine" == podman ]] && userns=(--userns=keep-id)
+		local sde=(); [[ -n "${SOURCE_DATE_EPOCH:-}" ]] && sde=(-e "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH") # the build time (app.mk)
 		# Mount the project at the same path so debug info / error paths match the host.
 		"$engine" run --rm "${tty[@]}" "${userns[@]}" \
 			-v "$ROOT:$ROOT" -w "$ROOT" \
-			-e WIILOAD="${WIILOAD:-}" \
+			-e WIILOAD="${WIILOAD:-}" "${sde[@]}" \
 			"$DKP_IMAGE" "$@"
 	fi
 }
@@ -152,7 +157,18 @@ probe_make_args() {
 	fi
 }
 
+# The name is read once, at the top, and names the files this script launches, stops and packages. A make override, or an app.mk edit while
+# watching, would build one name and launch another, so both are refused.
+check_app_name() {
+	local a
+	for a in "$@"; do
+		if [[ "$a" == APP_NAME=* ]]; then err "APP_NAME can't be overridden through ./dev: edit app.mk (read its warning), or run make yourself"; return 1; fi
+	done
+	[[ "$(read_app_name)" == "$TARGET" ]] || { err "APP_NAME in app.mk changed since ./dev started: restart ./dev"; return 1; }
+}
+
 build() {
+	check_app_name "$@" || return 1
 	probe_make_args "$@"
 	[[ ${#PROBE_ARGS[@]} -eq 0 ]] || info "--commitprobe / --claimprobe / --undeclared / --stalemd5 / --delete / --updateall / --devjobask / --console / --quitafter etc.: building the DEBUGTOOLS variant"
 	info "Building $TARGET"
@@ -268,11 +284,16 @@ launch_dolphin() {
 	echo $! > build/.dolphin.pid
 }
 
-# Copy hbc/meta.xml to $1, with <version> taken from OPENSHOP_VERSION in src/core/Version.h
-# so the two can't drift apart.
+# The version number, from the VERSION file.
+app_version() {
+	local ver; ver="$(tr -d '\r' 2>/dev/null < VERSION)"
+	[[ "$ver" =~ ^[0-9A-Za-z.+-]+$ ]] || { err "VERSION must hold one version number"; return 1; }
+	echo "$ver"
+}
+
+# Copy hbc/meta.xml to $1, with <version> taken from VERSION so the two can't drift apart.
 install_meta() {
-	local ver; ver="$(sed -n 's/^#define OPENSHOP_VERSION "\(.*\)"/\1/p' src/core/Version.h)"
-	[[ -n "$ver" ]] || { err "OPENSHOP_VERSION not found in src/core/Version.h"; return 1; }
+	local ver; ver="$(app_version)" || return 1
 	sed "s|<version>[^<]*</version>|<version>$ver</version>|" hbc/meta.xml > "$1"
 }
 
@@ -412,12 +433,13 @@ pc_build() {
 		echo "    sudo apt install libsdl2-dev libsdl2-ttf-dev libsdl2-mixer-dev libjansson-dev libsdl2-image-dev libzip-dev" >&2
 		return 1
 	fi
+	check_app_name "$@" || return 1
 	probe_make_args "$@"
 	# The DEBUGTOOLS variant (--undeclared, the probes, or a hand-passed DEBUGTOOLS=1) builds into build-pc-debug, so launch_pc must start that one.
-	local built=build-pc/openshop
-	PC_BIN=./build-pc/openshop
-	if [[ ${#PROBE_ARGS[@]} -ne 0 ]] || [[ " $* " == *" DEBUGTOOLS=1 "* ]]; then built=build-pc-debug/openshop; PC_BIN=./build-pc-debug/openshop; fi
-	[[ $built == build-pc/openshop ]] || info "Building the DEBUGTOOLS variant (--undeclared and the probes need it) into build-pc-debug"
+	local built=build-pc/$PC_NAME
+	PC_BIN=./build-pc/$PC_NAME
+	if [[ ${#PROBE_ARGS[@]} -ne 0 ]] || [[ " $* " == *" DEBUGTOOLS=1 "* ]]; then built=build-pc-debug/$PC_NAME; PC_BIN=./build-pc-debug/$PC_NAME; fi
+	[[ $built == build-pc/$PC_NAME ]] || info "Building the DEBUGTOOLS variant (--undeclared and the probes need it) into build-pc-debug"
 	info "Building $TARGET (Linux)"
 	if make -f Makefile.pc -j"$(nproc)" ${PROBE_ARGS[@]+"${PROBE_ARGS[@]}"} "$@"; then ok "Built $built"
 	else err "Build failed"; return 1; fi
@@ -427,8 +449,8 @@ stop_pc() {
 	if [[ -f build-pc/.pid ]]; then
 		local pid; pid="$(cat build-pc/.pid)"
 		rm -f build-pc/.pid
-		# The pid file can be stale (the pid may have been reused), so only kill an actual openshop.
-		if [[ "$pid" =~ ^[0-9]+$ && "$(cat "/proc/$pid/comm" 2>/dev/null)" == openshop ]]; then
+		# The pid file can be stale (the pid may have been reused), so only kill an actual copy of the app.
+		if [[ "$pid" =~ ^[0-9]+$ && "$(cat "/proc/$pid/comm" 2>/dev/null)" == "${PC_NAME:0:15}" ]]; then
 			# With a download running, the first TERM only opens the "Stop and exit?" question; a second one (a second close request) answers it.
 			kill "$pid" >/dev/null 2>&1 || true
 			local i; for i in $(seq 1 25); do pid_alive "$pid" || break; (( i == 5 )) && kill "$pid" >/dev/null 2>&1; sleep 0.2; done
@@ -501,6 +523,9 @@ source_facts() {
 	SRC_COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)" || { err "no commit yet: the exact commit cannot be recorded"; return 1; }
 	[[ -n "$(git -C "$ROOT" branch -r --contains HEAD 2>/dev/null)" ]] && SRC_PUBLISHED=1
 	SRC_TAG="$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null || true)"
+	# The build time (app.mk): the commit's, unless the caller set one. Exported for the build and recorded in SOURCE.txt, so the same commit
+	# gives the same boot.dol again.
+	export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=%ct)}"
 	# `git describe --dirty` ignores new files; porcelain status does not (ignored files, like build output and sdcard/, never show up).
 	if [[ "$SRC_DESC" == *-dirty || -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]]; then
 		SRC_DIRTY=1
@@ -512,7 +537,7 @@ source_facts() {
 # SOURCE.txt for the zip. $1 = output file, $2 = 1 for a dev package.
 write_source_txt() {
 	local out="$1" devpkg="$2" ver image
-	ver="$(sed -n 's/^#define OPENSHOP_VERSION "\(.*\)"/\1/p' src/core/Version.h)"
+	ver="$(app_version)" || return 1
 	image="native devkitPro (\$DEVKITPPC)"
 	if [[ -z "${DEVKITPPC:-}" ]]; then
 		local id; id="$("$(container_cmd)" image inspect --format '{{.Id}}' "$DKP_IMAGE" 2>/dev/null || true)"
@@ -536,7 +561,9 @@ write_source_txt() {
 		echo "  Commit:   $SRC_COMMIT"
 		echo "  Tag:      ${SRC_TAG:-none (this commit has no tag)}"
 		echo
-		echo "Check out that commit and run ./dev package to rebuild it. The build runs in $image;"
+		echo "  Build time: $SOURCE_DATE_EPOCH (SOURCE_DATE_EPOCH)"
+		echo
+		echo "Check out that commit and run SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH ./dev package to rebuild it. The build runs in $image;"
 		echo "the libraries it links, and where their licences are, are listed in THIRD_PARTY_NOTICES.txt."
 	} > "$out"
 }

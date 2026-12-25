@@ -43,8 +43,8 @@ struct MyAppsRow {
 	std::string slug;      // the catalog slug ("" for Not in catalog)
 	std::string dir;       // the folder under apps/ (the row's identity)
 	std::string name;      // display-safe (shownName), the catalog's name, else meta.xml's, else the folder
-	std::string installed; // "v0.2.0" (versionLabel of the installed version), "" = unknown
-	std::string available; // Update: "v0.3.0" (the catalog's)
+	std::string installed; // "v1.0" (versionLabel of the installed version), "" = unknown
+	std::string available; // Update: "v1.1" (the catalog's)
 	std::string sizeText;  // Update: "19.4 MB" (the download), "" when unknown
 };
 
@@ -66,8 +66,8 @@ std::string tabLabel(MyAppsTab tab, const MyAppsCounts& c);
 // "7 installed on SD card · 2 updates" ("1 update", no tail at 0). While the scan is out "Checking your SD card…"; without an apps device
 // "No SD card or USB drive".
 std::string myAppsSubtitle(const InstalledIndex& ix, bool hasAppsDevice, Device device);
-// The second line of a row: "v0.2.0 → v0.3.0 · 19.4 MB" is returned as parts by the screen (the new version is bold); this is the plain text of an
-// Update row, used by the tests and as the fallback: "unknown → v0.3.0" when the installed version is not known.
+// The second line of a row: "v1.0 → v1.1 · 19.4 MB" is returned as parts by the screen (the new version is bold); this is the plain text of an
+// Update row, used by the tests and as the fallback: "unknown → v1.1" when the installed version is not known.
 std::string updateLineText(const MyAppsRow& r);
 const char* sectionTitle(MyRowKind k);
 

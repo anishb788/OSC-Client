@@ -6,8 +6,9 @@ Channel (oscwii.org), provided by the Open Shop Channel and the OSC Team. OpenSh
 or endorsed by them.
 
 OpenShop itself is free software under the GNU General Public License, version 3 or (at your option) any later
-version (SPDX: GPL-3.0-or-later). See LICENSE. The source code of this build, the project's URL and the exact commit
-it was built from, is named in SOURCE.txt (next to this file in the package) and in the "Source" section of the README.
+version (SPDX: GPL-3.0-or-later). See LICENCES/OpenShop-GPL-3.0-or-later.txt. The source code of this build, the
+project's URL and the exact commit it was built from, is named in SOURCE.txt (in the app folder) and in the "Source"
+section of the README.
 
 The Wii build (boot.dol) statically links the libraries below. The list comes from the linker map of the build
 (archive members actually pulled in), not from the package list. The texts are the ones shipped with the devkitPro
@@ -32,8 +33,8 @@ say exactly which and where, and where nothing ships at all.
   newlib                                    no licence file ships; per-file notices in its headers
   libstdc++, libgcc                         GNU GPL version 3 with the GCC Runtime Library Exception
 
-Font: M PLUS Rounded 1c by the M+ FONTS Project, SIL Open Font License 1.1 (see assets/fonts/OFL.txt, also
-reproduced in the package as OFL.txt).
+Font: M PLUS Rounded 1c by the M+ FONTS Project, SIL Open Font License 1.1 (see LICENCES/OFL-1.1.txt in the app
+folder).
 
 Portions of this software are copyright (c) The FreeType Project (www.freetype.org). All rights reserved.
 

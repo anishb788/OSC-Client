@@ -107,8 +107,8 @@ You can switch in Settings at any time except while a download is queued or runn
 ./dev run --screen detail   # start on a screen: home, search, list, detail, detail:<slug>, downloads, myapps, settings, dialog
 ./dev pc --mock --offline --refresh   # dev options (see the header of ./dev)
 ./dev run --install TinyLoad --perf   # queue a real install of one app, with frame-time and heap logging
-./dev package            # dist/OpenShop.zip for the Homebrew Channel (refuses a work tree with uncommitted changes)
-./dev package --dev      # the same for a dirty tree: dist/OpenShop-dev.zip, marked "DEV PACKAGE - NOT A RELEASE" in SOURCE.txt
+./dev package            # dist/OpenShop-<version>.zip for the Homebrew Channel (refuses a work tree with uncommitted changes)
+./dev package --dev      # the same for a dirty tree: dist/OpenShop-<version>-dev.zip, marked "DEV PACKAGE - NOT A RELEASE" in SOURCE.txt
 ./dev source [--dev]     # print the SOURCE.txt that package would write
 ./dev build              # Wii build only (add WERROR=1 to fail on warnings, DEBUGTOOLS=1 for the hardware test build)
 ./dev wiiload            # send the .dol to a real Wii running HBC (WIILOAD=tcp:<wii-ip>)
@@ -220,7 +220,8 @@ Everything lives in `sd:/apps/OpenShop/` (`sdcard/apps/OpenShop/` in Dolphin and
 
 ```
 boot.dol, meta.xml             the Homebrew Channel package (./dev package); an icon.png is optional and not yet provided
-LICENSE, THIRD_PARTY_NOTICES.txt, OFL.txt, SOURCE.txt   OpenShop's licence, the notices for the linked libraries and the font, and where the source is
+LICENCES/                      OpenShop-GPL-3.0-or-later.txt, OFL-1.1.txt (the font), THIRD_PARTY_NOTICES.txt (the linked libraries)
+SOURCE.txt                     where the source of this boot.dol is
 settings.ini                   the saved choices: version, musicOn (the 1 / F2 music switch), checkDownloads, showDeprecated, showUnsupported and appsDevice ("Show apps on": sd or usb, present once chosen); appsDevice is saved as soon as the row flips, the rest when you leave; never written on a launch that changes nothing
 bgm.mp3 or bgm.ogg             optional background music (you provide it; 16 MB or smaller is loaded into memory, a larger file plays from the SD card and can crackle during downloads)
 cache/
@@ -276,7 +277,7 @@ OpenShop is free software (GPL-3.0-or-later). Its source lives at <https://githu
 this checkout). Every release zip made by `./dev package` has a `SOURCE.txt` in the app folder with that URL and the exact commit (and tag) the
 `boot.dol` was built from, so the code you run can be found, read and rebuilt (`./dev package` in a checkout of that commit). `./dev
 package` refuses to make a release from a work tree with uncommitted changes, from a commit that is on no remote-tracking branch (push it
-first), or when `origin` is not an http(s) URL; `./dev package --dev` makes a clearly marked `OpenShop-dev.zip` instead. Vendored sources keep their licence texts (`src/third_party/md5/`), and `THIRD_PARTY_NOTICES.txt` lists
+first), or when `origin` is not an http(s) URL; `./dev package --dev` makes a clearly marked `OpenShop-<version>-dev.zip` instead. Vendored sources keep their licence texts (`src/third_party/md5/`), and `THIRD_PARTY_NOTICES.txt` lists
 every library the Wii build links and where its licence comes from.
 
 ## Credits
@@ -291,7 +292,7 @@ Font: M PLUS Rounded 1c by the M+ FONTS Project (SIL Open Font License 1.1, `ass
 OpenShop isn't affiliated with or endorsed by the Open Shop Channel. The Wii build statically links SDL2,
 SDL2_ttf, SDL2_image, SDL2_mixer, FreeType, HarfBuzz, libpng, zlib, bzip2, Brotli, libogg, Opus, opusfile,
 libmodplug, jansson, libzip, a vendored public-domain MD5, and from devkitPro libogc, libfat, wiiuse, bte (lwBT), libwiikeyboard, aesnd, newlib,
-libstdc++ and libgcc. `THIRD_PARTY_NOTICES.txt`, which `./dev package` copies next to `boot.dol`, says for each of them
+libstdc++ and libgcc. `THIRD_PARTY_NOTICES.txt`, which `./dev package` copies into the `LICENCES` folder, says for each of them
 where its licence text or notice comes from. libogc's LICENSE covers only libogc; for libfat, wiiuse and aesnd the
 devkitPPC image ships no licence text, and the notice file says so. libstdc++ and libgcc are GPLv3 with the GCC Runtime
 Library Exception.

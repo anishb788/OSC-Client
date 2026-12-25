@@ -79,10 +79,11 @@
 #   Dolphin); on PC they are exported as OPENSHOP_START / _MOCK / _OFFLINE / _REFRESH / _FAIL / _TOPBAR / _MOCKDELAY / _RATELIMIT / _CACHETTL / _API / _ICONS / _AUTOREFRESH / _PERF / _HEAPPROBE / _STACKPROBE / _COMMITPROBE / _COMMITPROBE_FILES / _COMMITPROBE_STACK / _CLAIMPROBE / _NETTEST / _NETTESTBG / _NETTESTQUIT / _APPS_DEVICE / _APPS_DEVICE_SWAP / _DEVJOBS / _DEV_INSTALL / _TEST_BAD_MD5.
 #   Dolphin's virtual SD card is synced with ./sdcard (put bgm.mp3 in sdcard/apps/OpenShop/).
 #   ./sdcard is a symlink to .dolphin/sdcard; .dolphin/ is the only repo dir Dolphin may write to.
-#   ./dev package [--dev]     clean release build (never DEBUGTOOLS) into dist/OpenShop.zip for the Homebrew Channel (SD:/apps/OpenShop). The zip holds
-#                             boot.dol, meta.xml, LICENSE, THIRD_PARTY_NOTICES.txt, OFL.txt and SOURCE.txt (the project URL from `git remote get-url origin`, the exact commit
-#                             and tag). A release REFUSES a work tree with uncommitted changes (or no origin remote); --dev builds one anyway into dist/OpenShop-dev.zip,
-#                             with a "DEV PACKAGE - NOT A RELEASE" marker at the top of SOURCE.txt
+#   ./dev package [--dev]     clean release build (never DEBUGTOOLS) into dist/OpenShop-<version>.zip for the Homebrew Channel (SD:/apps/OpenShop). The zip holds
+#                             boot.dol, meta.xml (from hbc/meta.xml.in), LICENCES/ (OpenShop-GPL-3.0-or-later.txt, OFL-1.1.txt, THIRD_PARTY_NOTICES.txt) and
+#                             SOURCE.txt (the project URL from `git remote get-url origin`, the exact commit and tag). A release REFUSES a work tree with uncommitted
+#                             changes (or no origin remote); --dev builds one anyway into dist/OpenShop-<version>-dev.zip, with a "DEV PACKAGE - NOT A RELEASE"
+#                             marker at the top of SOURCE.txt
 #   ./dev source [--dev]      print the SOURCE.txt that package would write (exit 3 for a dirty tree without --dev)
 #   ./dev wiiload             send the .dol to a real Wii running HBC (set WIILOAD=tcp:<wii-ip>)
 #   ./dev headers             copy SDK headers to .devkitpro/ for editor IntelliSense
@@ -108,7 +109,7 @@ DKP_IMAGE="${DKP_IMAGE:-docker.io/devkitpro/devkitppc:latest}"
 DOLPHIN_APP=org.DolphinEmu.dolphin-emu
 WATCH_INTERVAL="${WATCH_INTERVAL:-1}"
 DOLPHIN_STOP_TIMEOUT="${DOLPHIN_STOP_TIMEOUT:-10}"
-WATCH_PATHS=(src assets Makefile Makefile.pc app.mk VERSION)
+WATCH_PATHS=(src assets hbc Makefile Makefile.pc app.mk VERSION)
 # ./sdcard is what the user and the PC build use. Dolphin's sync folder is the real directory
 # .dolphin/sdcard (./sdcard is a symlink to it), so the Flatpak only needs write access to .dolphin/.
 SD_DIR="$ROOT/sdcard"
@@ -291,10 +292,37 @@ app_version() {
 	echo "$ver"
 }
 
-# Copy hbc/meta.xml to $1, with <version> taken from VERSION so the two can't drift apart.
+# Render hbc/meta.xml.in to $1: the name from app.mk, the version from VERSION, and the release date (HBC format YYYYMMDDhhmmss, UTC) from
+# SOURCE_DATE_EPOCH when set, else now. package sets it to the commit's time, so a package's release date is the commit's, not the time it
+# was packaged, and the same commit gives the same file. The template's one-line comments (its SPDX header) are left out: the Homebrew
+# Channel gets no comments to parse. If any comment or @placeholder is left, it fails and $1 is not written. APP_NAME and the version can
+# hold nothing sed or XML would read.
 install_meta() {
-	local ver; ver="$(app_version)" || return 1
-	sed "s|<version>[^<]*</version>|<version>$ver</version>|" hbc/meta.xml > "$1"
+	local ver epoch stamp xml
+	ver="$(app_version)" || return 1
+	epoch="${SOURCE_DATE_EPOCH:-$(date +%s)}"
+	[[ "$epoch" =~ ^(0|[1-9][0-9]*)$ ]] || { err "SOURCE_DATE_EPOCH must be a whole number of seconds, without a leading zero"; return 1; }
+	stamp="$(date -u -d "@$epoch" +%Y%m%d%H%M%S)" || return 1
+	xml="$(sed -e 's/\r$//' -e '/^[[:space:]]*<!--.*-->[[:space:]]*$/d' -e "s|@APP_NAME@|$TARGET|g" -e "s|@VERSION@|$ver|g" -e "s|@RELEASE_DATE@|$stamp|g" hbc/meta.xml.in)" || return 1
+	if grep -qE '<!--|-->|@[A-Za-z0-9_]+@' <<<"$xml"; then err "hbc/meta.xml.in: a comment or placeholder would be left in meta.xml"; return 1; fi
+	printf '%s\n' "$xml" > "$1"
+}
+
+# The licence texts, one file per licence, into $1 (the package's LICENCES/ folder): byte copies of the repository files, which stay the
+# single source (src/assets.S embeds them for the Licenses screen). Fails if a text that screen shows has no identical copy there.
+install_licences() {
+	local dir="$1" src f found checked=0
+	mkdir -p "$dir"
+	cp LICENSE "$dir/OpenShop-GPL-3.0-or-later.txt"
+	cp assets/fonts/OFL.txt "$dir/OFL-1.1.txt"
+	cp THIRD_PARTY_NOTICES.txt "$dir/THIRD_PARTY_NOTICES.txt"
+	while IFS= read -r src; do
+		found=0
+		for f in "$dir"/*; do cmp -s "$src" "$f" && found=1; done
+		(( found )) || { err "$src is shown on the Licenses screen (src/assets.S) but has no identical copy in LICENCES/"; return 1; }
+		checked=$(( checked + 1 ))
+	done < <(tr -d '\r' < src/assets.S | sed -n 's/^[[:space:]]*\.incbin "\([^"]*\)".*/\1/p' | grep -v '\.ttf$')
+	(( checked )) || { err "no licence text found in src/assets.S: the LICENCES/ copies were not checked"; return 1; }
 }
 
 # Dev options (see top of file) as key=value lines for the Wii build's devstart file.
@@ -418,7 +446,7 @@ prepare_sd() {
 	setup_sd_dirs
 	check_sd_size
 	mkdir -p "$APP_DIR"
-	install_meta "$APP_DIR/meta.xml"
+	install_meta "$APP_DIR/meta.xml" || return 1
 	apply_settings
 	local text; text="$(devstart_text)"
 	if [[ -n "$text" ]]; then echo "$text" > "$APP_DIR/devstart"
@@ -553,7 +581,7 @@ write_source_txt() {
 		fi
 		echo "OpenShop $ver - where to get the source"
 		echo
-		echo "OpenShop is free software (GPL-3.0-or-later, see LICENSE). The complete corresponding source code of the boot.dol in this"
+		echo "OpenShop is free software (GPL-3.0-or-later, see LICENCES/OpenShop-GPL-3.0-or-later.txt). The complete corresponding source code of the boot.dol in this"
 		echo "package is available from:"
 		echo
 		echo "  Project:  $SRC_URL"
@@ -564,12 +592,12 @@ write_source_txt() {
 		echo "  Build time: $SOURCE_DATE_EPOCH (SOURCE_DATE_EPOCH)"
 		echo
 		echo "Check out that commit and run SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH ./dev package to rebuild it. The build runs in $image;"
-		echo "the libraries it links, and where their licences are, are listed in THIRD_PARTY_NOTICES.txt."
+		echo "the libraries it links, and where their licences are, are listed in LICENCES/THIRD_PARTY_NOTICES.txt."
 	} > "$out"
 }
 
 package() {
-	# --dev: a package from a work tree with changes, marked as such everywhere (dist/OpenShop-dev.zip, SOURCE.txt). A release refuses a dirty tree.
+	# --dev: a package from a work tree with changes, marked as such everywhere (the zip's -dev name, SOURCE.txt). A release refuses a dirty tree.
 	local devpkg=0 a
 	for a in "$@"; do
 		case "$a" in
@@ -586,8 +614,9 @@ package() {
 		err "refusing to package a release: commit $SRC_COMMIT is not on any remote-tracking branch of origin (git branch -r --contains HEAD is empty), so SOURCE.txt would name source nobody can download. Push it and fetch, or run ./dev package --dev"
 		return 1
 	fi
-	local zip="dist/$TARGET.zip"
-	(( devpkg )) && zip="dist/$TARGET-dev.zip"
+	local ver; ver="$(app_version)" || return 1
+	local zip="dist/$TARGET-$ver.zip"
+	(( devpkg )) && zip="dist/$TARGET-$ver-dev.zip"
 	# Always a clean release build: objects and flags from an earlier DEBUGTOOLS / WERROR build must never reach the zip.
 	# DEBUGTOOLS=0 on the command line also beats a DEBUGTOOLS exported in the shell.
 	info "Clean release build for the package ($SRC_DESC)"
@@ -600,16 +629,23 @@ package() {
 	local stage="build/package/apps/$TARGET"
 	rm -rf build/package && mkdir -p "$stage" dist
 	cp "$TARGET.dol" "$stage/boot.dol"
-	install_meta "$stage/meta.xml"
+	install_meta "$stage/meta.xml" || return 1
 	[[ -f hbc/icon.png ]] && cp hbc/icon.png "$stage/"
 	# OpenShop's own licence plus the texts the statically linked libraries and the bundled font require us to pass on, and where the source is.
-	cp LICENSE THIRD_PARTY_NOTICES.txt "$stage/"
-	cp assets/fonts/OFL.txt "$stage/OFL.txt"
+	install_licences "$stage/LICENCES" || return 1
 	write_source_txt "$stage/SOURCE.txt" "$devpkg"
+	# On the same machine and toolchain image, the same commit and SOURCE_DATE_EPOCH give the same zip: fixed permissions, file times set to
+	# the build time (zip cannot hold one before 1980) and written as UTC; Python's zipfile adds the entries in sorted order. Elsewhere the
+	# zip can differ: the host's zlib (or zlib-ng) does the compression, and SOURCE.txt names the container image id.
+	local mtime=$SOURCE_DATE_EPOCH
+	(( mtime >= 315532800 )) || mtime=315532800
+	find build/package -type d -exec chmod u=rwx,go=rx,g-s {} + # a plain 755 keeps a directory's setgid bit
+	find build/package -type f -exec chmod 644 {} +
+	find build/package -exec touch -d "@$mtime" {} +
 	rm -f "$zip"
-	(cd build/package && python3 -m zipfile -c "$ROOT/$zip" apps)
+	(cd build/package && TZ=UTC python3 -I -m zipfile -c "$ROOT/$zip" apps)
 	ok "$zip (extract to SD card root)"
-	python3 -m zipfile -l "$zip"
+	python3 -I -m zipfile -l "$zip"
 }
 
 headers() {

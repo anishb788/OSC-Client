@@ -16,7 +16,7 @@ inline constexpr const char* kAppName = OPENSHOP_APP_NAME;
 extern const long long kBuildTime;
 
 // User-Agent sent with every HTTP request (Open Shop Channel asks clients to identify themselves).
-// `./dev` writes VERSION into the copy of hbc/meta.xml it installs and packages.
+// `./dev` renders hbc/meta.xml.in with VERSION into the meta.xml it installs and packages.
 inline constexpr const char* userAgent() {
 #ifdef __wii__
 	return "OpenShop/" OPENSHOP_VERSION " (Nintendo Wii; Open Shop Channel client)";

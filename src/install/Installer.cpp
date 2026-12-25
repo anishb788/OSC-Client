@@ -330,7 +330,7 @@ Refresh refreshAfterMismatch(const Installer::Config& c, RunCtx& ctx, JobSpec& s
 	}
 	LOG("install %s: catalog changed for %s: md5 %s->%s; downloading again (%llu->%llu bytes%s)", spec.slug.c_str(), spec.slug.c_str(), spec.md5.c_str(),
 	    next.md5.c_str(), (unsigned long long)spec.archiveSize, (unsigned long long)next.archiveSize, spec.url == next.url ? "" : ", another URL");
-	accepted = std::move(app); // given to App (and the SD cache) only once the second download matches (runInstall)
+	accepted = std::move(app); // given to App (and the SD cache) only once the second download passes the checks (runInstall; with "Check downloads" off, the size alone)
 	cacheBody = std::move(body);
 	spec = std::move(next);
 	return Refresh::Changed;
@@ -670,7 +670,7 @@ ReplacePrep prepareReplace(const Installer::Config& c, const JobSpec& spec, RunC
 // existing apps/<dir> of the archive that is not recorded anywhere but is named like the slug (user decision 2026-11-25), takes
 // Commit's update path (park, rename, carry the other files over). With neither, apps/<dir> is created.
 TaskOutcome extractAndCommit(const Installer::Config& c, const JobSpec& spec, RunCtx& ctx, ScrubGuard& guard, int64_t id, Device device,
-                             const std::string& zipPath) {
+                             const std::string& zipPath, const std::string& archiveMd5) {
 	const std::string& root = spec.targetRoot;
 	const std::string stage = stagingAbs(root, id);
 
@@ -879,7 +879,7 @@ TaskOutcome extractAndCommit(const Installer::Config& c, const JobSpec& spec, Ru
 	in.jobId = id;
 	in.slug = spec.slug;
 	in.version = spec.version;
-	in.archiveMd5 = spec.md5;
+	in.archiveMd5 = archiveMd5; // the digest of the file actually installed (with "Check downloads" off it may differ from the listing's)
 	for (char& ch : in.archiveMd5) ch = static_cast<char>(ch >= 'A' && ch <= 'F' ? ch - 'A' + 'a' : ch);
 	in.installedAt = static_cast<int64_t>(std::time(nullptr));
 	in.update = update;
@@ -987,9 +987,10 @@ TaskOutcome runInstall(const Installer::Config& c, const JobSpec& specIn, RunCtx
 	// A second ROUND happens only when the download does not match the catalog AND the shop's current catalog says the app changed (see Installer.h,
 	// STALE CATALOG): once per job, from zero, verified against the new values.
 	bool refreshed = false;
-	std::optional<FreshApp> accepted; // the shop's new facts, published for App once the download that used them matched
+	std::optional<FreshApp> accepted; // the shop's new facts, published for App once the download that used them passed the checks (with "Check downloads" off, the size only, not the MD5)
 	std::string cacheBody;            // the contents body they came from: the SD cache gets it at the same moment (net worker job)
 	std::shared_ptr<DownloadShared> sh;
+	std::string archiveMd5; // the digest of the download that passed the checks
 	for (;;) {
 		ctx.cell.setStage(Stage::Downloading);
 		ctx.cell.setProgress(0, spec.archiveSize);
@@ -1052,7 +1053,9 @@ TaskOutcome runInstall(const Installer::Config& c, const JobSpec& specIn, RunCtx
 			FileStat st;
 			const Presence pres = presenceOf(zipPath, c.fileOps, &st);
 			const bool onDisk = pres == Presence::Present && !st.isDir && st.size == spec.archiveSize;
-			if (bytes != spec.archiveSize || !sameHex(digest, spec.md5) || !onDisk) {
+			const bool md5Ok = sameHex(digest, spec.md5);
+			// "Check downloads" off (spec.checkMd5 false): the digest alone never fails the job; the size checks stay.
+			if (bytes != spec.archiveSize || (spec.checkMd5 && !md5Ok) || !onDisk) {
 				LOG("install %s: damaged download: %llu of %llu bytes, md5 %s, expected %s, on disk %s", spec.slug.c_str(), (unsigned long long)bytes,
 				    (unsigned long long)spec.archiveSize, digest.c_str(), spec.md5.c_str(), onDisk ? "yes" : "no");
 				// Delete the file (the guard removes the whole staging dir anyway; this is the explicit step the plan names).
@@ -1060,9 +1063,16 @@ TaskOutcome runInstall(const Installer::Config& c, const JobSpec& specIn, RunCtx
 				if (rm != 0) LOG("install %s: could not delete the damaged download (the staging removal on return retries)", spec.slug.c_str());
 				mismatch = true;
 			} else {
-				LOG("install %s: download complete, %llu bytes, md5 matches the catalog's", spec.slug.c_str(), (unsigned long long)bytes);
+				if (spec.checkMd5)
+					LOG("install %s: download complete, %llu bytes, md5 matches the catalog's", spec.slug.c_str(), (unsigned long long)bytes);
+				else if (md5Ok)
+					LOG("install %s: download complete, %llu bytes, md5 %s matches the listing's (Check downloads is off)", spec.slug.c_str(), (unsigned long long)bytes,
+					    digest.c_str());
+				else
+					LOG("install %s: md5 %s differs from the listing's %s; not compared (Check downloads is off)", spec.slug.c_str(), digest.c_str(), spec.md5.c_str());
+				archiveMd5 = digest;
 				if (accepted && c.fresh) c.fresh->put(std::move(*accepted)); // the app's in-memory entry (and later installs) take the new facts
-				if (!cacheBody.empty() && c.worker && !c.catalogCacheDir.empty()) // the SD cache too, now that the shop's data proved right (the net worker writes it)
+				if (!cacheBody.empty() && c.worker && !c.catalogCacheDir.empty()) // the SD cache too, now that a download made with the shop's data passed the checks: MD5 and size, or the size only with "Check downloads" off (the net worker writes it)
 					c.worker->submit(net::JobClass::Catalog, "install-refresh-cache:" + spec.slug, makeReplaceContentsJob(cacheConfigOf(c), std::move(cacheBody)));
 				break;
 			}
@@ -1104,7 +1114,7 @@ TaskOutcome runInstall(const Installer::Config& c, const JobSpec& specIn, RunCtx
 	}
 #endif
 	if (ctx.cell.cancelled()) return {JobState::Cancelled, {}};
-	TaskOutcome o = extractAndCommit(c, spec, ctx, guard, id, device, zipPath);
+	TaskOutcome o = extractAndCommit(c, spec, ctx, guard, id, device, zipPath, archiveMd5);
 	if (o.state == JobState::Done) learnedFacts(specIn, spec, o);
 	return o;
 }

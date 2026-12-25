@@ -436,16 +436,20 @@ bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std:
 	static std::unordered_map<std::string, std::vector<std::string>> lineCache;
 	const std::string& title = cachedText(titleCache, kTitlePt, tw, row.title, [&] { return ui.t.ellipsize(Font::Bold, kTitlePt, row.title, tw); });
 	const std::string sub = row.subtitleText();
+	const bool warning = row.isWarning();
+	const float indent = warning ? kWarnIcon + kWarnIconGap : 0.0f;
+	const int sw = tw - (int)indent;
 	static const std::vector<std::string> noLines;
 	const std::vector<std::string>& lines = sub.empty() ? noLines
-		: cachedText(lineCache, kSubtitlePt, tw, sub, [&] { return ui.t.wrap(Font::Medium, kSubtitlePt, sub, tw, 2); });
+		: cachedText(lineCache, kSubtitlePt, sw, sub, [&] { return ui.t.wrap(Font::Medium, kSubtitlePt, sub, sw, 2); });
 	const float titleH = (float)ui.t.lineHeight(Font::Bold, kTitlePt), subH = (float)ui.t.lineHeight(Font::Medium, kSubtitlePt);
 	const float block = titleH + (lines.empty() ? 0.0f : 2.0f + subH * (float)lines.size());
 	float y = std::round(g.cy() - block / 2);
 	ui.t.draw(Font::Bold, kTitlePt, title, tx, y, enabled ? theme::text : theme::muted);
 	y += titleH + 2;
+	if (warning && !lines.empty()) ui.g.icon(Icon::Warning, {tx, y + (subH - kWarnIcon) / 2, kWarnIcon, kWarnIcon}, theme::warn);
 	for (const std::string& ln : lines) {
-		ui.t.draw(Font::Medium, kSubtitlePt, ln, tx, y, theme::textMuted);
+		ui.t.draw(Font::Medium, kSubtitlePt, ln, tx + indent, y, warning ? theme::warn : theme::textMuted);
 		y += subH;
 	}
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Settings screen (M4 Increment 4b), opened from the top bar's gear capsule (App::openSettings). The rows are plain data (ui/SettingsRows.h) laid
 // out by the pure layout code and drawn by settingRow, so a later setting (Help, Credits, the debug overlay, ...) is one more entry in rows_ and no
-// change to the drawing code. Today: Background music, Show apps on (applies at once), Help and Credits. The switch reads audio::musicEnabled() every frame and a click or A calls
+// change to the drawing code. Today: Background music, Show apps on (applies at once), Check downloads (turning it off asks first), Help and Credits. The switch reads audio::musicEnabled() every frame and a click or A calls
 // audio::toggleMusic(), the same state the `1` / F2 button changes (that button is handled globally, never by the row). Leaving the screen
 // saves settings.ini through App::saveSettings(), which writes only when something changed.
 #include <algorithm>
@@ -46,6 +46,11 @@ public:
 				if (r == install::AppsDeviceSetting::SetResult::Refused) audio::play(audio::Sfx::Error);
 			},
 		}));
+		rows_.push_back(makeCheckDownloadsRow({
+			[&app] { return app.settings().checkDownloads; },
+			[&app] { app.setCheckDownloads(true); },
+			[this, &app] { askCheckDownloadsOff(app); },
+		}));
 		rows_.push_back(makeHelpRow([&app] { app.push(makeHelpScreen()); })); // pushing Help does not save; Back from Settings does
 		rows_.push_back(makeCreditsRow([&app] { app.push(makeCreditsScreen()); })); // likewise; Info now has two rows, so the "INFO" heading shows
 	}
@@ -59,6 +64,10 @@ public:
 		ui.g.pushClip({0, lay.viewTop, W, lay.viewBottom - lay.viewTop});
 		for (const Heading& h : lay.headings) sectionLabel(ui, h.x + 4, h.y + 4, sectionTitle(h.section));
 		const Rect band{0, lay.viewTop, W, lay.viewBottom - lay.viewTop}; // the pointer reaches a row only inside the band, not through a bar
+		// The "turn off" question was answered: the D-pad focus goes back to its row (a dialog opening and closing forgets the focus).
+		if (*refocusCheck_ && !ui.pointerMode()) ui.setFocus(makeId("checkdownloads", kRowIdSalt));
+		*refocusCheck_ = false;
+		openedDialog_ = false;
 		int focusedNow = -1;
 		for (int idx : lay.order) {
 			const Id id = makeId(rows_[idx].id, kRowIdSalt);
@@ -78,7 +87,8 @@ public:
 
 		// Bottom bar: Back on the left, the version on the right.
 		drawBottomBar(ui);
-		if (backButton(ui)) {
+		// A row and B can act in the same frame. When the row opened a dialog, Back (still drawn) is ignored: the screen must not leave under its question.
+		if (backButton(ui) && !openedDialog_) {
 			app.saveSettings(); // writes only if something changed
 			app.pop();
 		}
@@ -87,11 +97,34 @@ public:
 	}
 
 private:
+	// Turning "Check downloads" off asks first, in the style of Delete's first dialog: Cancel is focused and is B, and Confirm and clicks are ignored for a
+	// moment. The callback holds nothing of this screen (the refocus flag is shared), so an answer is harmless even if the screen is gone.
+	void askCheckDownloadsOff(App& app) {
+		Dialog d;
+		d.title = kCheckOffTitle;
+		d.message = kCheckOffBody;
+		d.buttons = {kCheckOffCancel, kCheckOffConfirm};
+		d.cancelIndex = 0;
+		d.focusIndex = 0;
+		d.destructiveIndex = 1;
+		d.maxBodyLines = 12;
+		d.noTrim = true; // the whole warning is always shown
+		d.armDelayMs = 250;
+		d.onChoose = [&app, refocus = refocusCheck_](int i) {
+			if (i == 1) app.setCheckDownloads(false);
+			*refocus = true;
+		};
+		app.showDialog(std::move(d));
+		openedDialog_ = true;
+	}
+
 	static constexpr uint32_t kRowIdSalt = 0x5e77; // keeps these row ids apart from other screens' ids
 	static constexpr float kVersionBoxW = 200;  // right-aligned version text box in the bottom bar
 	std::vector<SettingRow> rows_;
 	std::string versionText_ = std::string("OpenShop ") + OPENSHOP_VERSION;
 	int focused_ = -1;
+	std::shared_ptr<bool> refocusCheck_ = std::make_shared<bool>(false); // the "turn off" question was answered
+	bool openedDialog_ = false;                                          // a row opened a dialog in this frame
 	float shown_ = 0, target_ = 0;
 };
 } // namespace

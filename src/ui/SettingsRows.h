@@ -33,6 +33,7 @@ struct SettingRow {
 	// Switch:
 	std::function<bool()> get;              // the switch is on
 	std::function<void()> toggle;           // called when the row is activated and enabled
+	std::function<bool()> warn;             // empty = never. True: the subtitle is drawn in the warning colour behind a warning icon
 	std::function<bool()> enabled;          // empty = always enabled. Disabled: the row still takes focus and plays the error sound on A
 	// A Switch whose two positions have names of their own (the "Show apps on" row: off = "SD card", on = "USB drive"). Empty = "Off" / "On" (the
 	// width kSwitchLabelW); with it set, `labelW` is the width the longer name needs, so the title column narrows to match.
@@ -49,6 +50,7 @@ struct SettingRow {
 	}
 	bool isEnabled() const { return !enabled || enabled(); }
 	bool isOn() const { return get && get(); }
+	bool isWarning() const { return warn && warn(); }
 	std::string subtitleText() const { return subtitle ? subtitle() : std::string(); }
 };
 
@@ -60,6 +62,7 @@ inline constexpr float kPadL = 20, kIconSlot = 44, kIconGap = 16, kPadR = 20;
 inline constexpr float kSwitchW = 64, kSwitchH = 34, kKnob = 28, kSwitchLabelGap = 8, kSwitchLabelW = 30;
 inline constexpr float kSwitchLabelWideW = 84;           // the "SD card" / "USB drive" label of the Show apps on row
 inline constexpr float kChevron = 20;
+inline constexpr float kWarnIcon = 14, kWarnIconGap = 4; // the warning icon before a warning subtitle; it narrows that subtitle's column
 inline constexpr int kTitlePt = 19, kSubtitlePt = 14, kLabelPt = 16;
 
 // The column's side inset: 120 at 854, a narrower inset at 4:3 (which lays out at 640 wide) so the two-line subtitle still fits.
@@ -85,7 +88,8 @@ struct Layout {
 	bool scrolls() const { return maxScroll > 0; }
 };
 
-// Lays the rows out for a W x H screen, scrolled by `scroll` (clamped). A heading appears only for a section with more than one row.
+// Lays the rows out for a W x H screen, scrolled by `scroll` (clamped). A heading appears only for a section with more than one row, and never
+// for Downloads (its rows sit directly under Background music).
 Layout layout(const std::vector<SettingRow>& rows, float W, float H, float scroll = 0);
 // The scroll offset that keeps row `index` (and its heading, if it opens a section) inside the view; `scroll` is returned unchanged when it
 // already is. Clamped. An index out of range returns the clamped `scroll`.
@@ -141,5 +145,25 @@ struct AppsDeviceHooks {
 	std::function<void(AppsDev)> switchTo;   // called with the target; the caller reports a refusal
 };
 SettingRow makeAppsDeviceRow(AppsDeviceHooks h);
+
+// The "Check downloads" row (M4 Increment 28a): Downloads section, listed after "Show apps on", a standard On / Off Switch for the MD5 comparison of
+// each download with the listing. Turning it on happens at once; turning it off only asks (`askTurnOff`), and the caller opens the question with the
+// texts below. Strings are proposals until the user approves them.
+inline constexpr const char* kCheckDownloadsOn = "Compares each download with the shop's checksum. A damaged file isn't installed.";
+inline constexpr const char* kCheckDownloadsOff = "Off: damaged downloads are installed anyway.";
+inline constexpr const char* kCheckOffTitle = "Turn off download checks?";
+inline constexpr const char* kCheckOffBody =
+	"OpenShop compares each download with the checksum in the shop's listing. If they differ, the file was damaged on the way or isn't the one the shop "
+	"lists, and OpenShop doesn't install it.\n\n"
+	"With this off, those files are installed anyway. A damaged app may not start or may not work right. OpenShop still checks each file's size, and still "
+	"refuses broken archives and archives that would put files in the wrong places.";
+inline constexpr const char* kCheckOffCancel = "Cancel";
+inline constexpr const char* kCheckOffConfirm = "Turn off";
+struct CheckDownloadsHooks {
+	std::function<bool()> get;         // the setting is on
+	std::function<void()> turnOn;
+	std::function<void()> askTurnOff;  // asks first; nothing changes until the user confirms
+};
+SettingRow makeCheckDownloadsRow(CheckDownloadsHooks h);
 
 } // namespace settingsrows

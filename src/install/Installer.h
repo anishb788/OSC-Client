@@ -26,6 +26,12 @@
 // RETRY: one automatic retry from zero after NoNetwork, Dns, Connect, Timeout or a 5xx (Messages::isRetryable), after
 // retryDelayMs. A damaged download (checksum or size mismatch) is never retried blindly; the user retries.
 //
+// CHECK DOWNLOADS (M4 28a): with JobSpec::checkMd5 false, a digest that differs from the listing's is only logged: no "damaged", no refresh, and the
+// file goes on to validation and the commit; the record holds the digest of that file. Every size check, the allowlist and every archive check are
+// unchanged, and a size mismatch takes the road below as before (a second round after a changed catalog then compares the size only).
+// So wherever STALE CATALOG below says the second download "verified" or "matches" before the new facts reach the cache and App, with the check off that
+// means its size only.
+//
 // STALE CATALOG (user decision 2026-12-03): a mismatch may only mean that the catalog this job was queued from (or the SD cache it came from) is
 // older than the file on the server. So BEFORE failing as "damaged", the job refreshes that one app from the shop: it submits ONE Catalog-class
 // HttpGetJob for <catalogBaseUrl>/contents (the existing endpoint; there is no per-app one), which on the NET worker parses the body

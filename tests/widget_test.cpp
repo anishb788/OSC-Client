@@ -332,7 +332,7 @@ void testSettingRowInput() {
 
 // Both flat row icons draw something (a non-empty mask), and not the whole box (a real shape).
 void testRowIconsDraw() {
-	for (Icon icon : {Icon::Help, Icon::Heart, Icon::Storage}) {
+	for (Icon icon : {Icon::Help, Icon::Heart, Icon::Storage, Icon::Checksum}) {
 		Env env;
 		SDL_FillRect(env.s, nullptr, 0);
 		env.g.icon(icon, {100, 100, 32, 32}, Color{255, 255, 255, 255});

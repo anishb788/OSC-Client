@@ -39,7 +39,6 @@ std::vector<Block> controls() {
 }
 
 std::vector<Block> installing() {
-	// CONTENT PASS: Increment 28a ("Check downloads") changes this topic.
 	return {
 		{K::Heading, "Downloading an app"},
 		{K::Para, "Open an app from Home, a list or Search, then press Download. The app is saved on your SD card or USB drive. "
@@ -102,7 +101,6 @@ std::vector<Block> music() {
 }
 
 std::vector<Block> troubleshooting() {
-	// CONTENT PASS: Increment 28a ("Check downloads" can turn off the listing check) changes the "listing" entry.
 	return {
 		{K::Heading, "The Wii isn't connected to the internet"},
 		{K::Para, "Check your connection in the Wii's settings, then press the Refresh button (the circular arrows) in the top bar. While OpenShop can't reach the shop "
@@ -114,7 +112,7 @@ std::vector<Block> troubleshooting() {
 		{K::Para, "Refresh didn't work, so OpenShop keeps the catalog it already had and says when that copy is from. Try again later."},
 		{K::Heading, "The shop's file doesn't match its listing right now"},
 		{K::Para, "The shop's file for this app and its listing disagree for the moment. This usually clears up when the shop "
-		          "catches up. Wait a while, then try again."},
+		          "catches up. Wait a while, then try again. If you need the app now, turning off Check downloads installs the file anyway."},
 		{K::Heading, "The download was damaged"},
 		{K::Para, "The file that arrived wasn't the one expected, often after a poor connection. Press Try again."},
 		{K::Heading, "No SD card or USB drive found"},

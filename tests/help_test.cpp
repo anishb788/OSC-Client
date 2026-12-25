@@ -90,6 +90,8 @@ void testWording() {
 	for (const char* need : {"The shop's file doesn't match its listing right now", "The download was damaged", "No SD card or USB drive found", "Not enough space",
 	                         "isn't connected to the internet", "Couldn't refresh", "Could not load the catalog"})
 		CHECK(tr.find(need) != std::string::npos);
+	CHECK(tr.find("If you need the app now, turning off Check downloads installs the file anyway.") != std::string::npos);
+	CHECK(inst.find("Check downloads") == std::string::npos); // only Troubleshooting mentions the setting (C4)
 	for (const char* need : {"Install anyway", "Update anyway", "Up next", "Finished", "the download arrow", "the circular arrows",
 	                         "My settings are forgotten", "also keeps files in a folder this app needs", "can't be removed completely",
 	                         "has no saved copy of the catalog", "queues the updates"})

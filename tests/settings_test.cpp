@@ -85,6 +85,71 @@ static void testDefaultsAndNoWrite() {
 	CHECK(u.save() && slurp(d.ini()) == "version=1\n# hand written\nMusicOn=1\n");
 }
 
+// "Check downloads" (M4 28a): on by default, every spelling of a switch, garbage gives on, and a save keeps what this version does not know.
+static void testCheckDownloads() {
+	Dir d;
+	Settings s = Settings::load(d.path);
+	CHECK(s.checkDownloads && s.save() && !there(d.ini()));
+	writeFileAtomic(d.ini(), "version=1\nmusicOn=1\n"); // a file from before the key: on
+	CHECK(Settings::load(d.path).checkDownloads);
+	for (const char* v : {"0", "off", "OFF", "false", "no"}) {
+		writeFileAtomic(d.ini(), std::string("checkDownloads=") + v + "\n");
+		CHECK(!Settings::load(d.path).checkDownloads);
+	}
+	for (const char* v : {"1", "on", "On", "true", "yes", "maybe", "", "2"}) { // the last three are garbage
+		writeFileAtomic(d.ini(), std::string("checkDownloads=") + v + "\n");
+		Settings t = Settings::load(d.path);
+		CHECK(t.checkDownloads && t.save() && slurp(d.ini()) == std::string("checkDownloads=") + v + "\n"); // untouched
+	}
+	writeFileAtomic(d.ini(), "version=1\n# note\nfoo=bar\nmusicOn=1\n");
+	Settings t = Settings::load(d.path);
+	t.checkDownloads = false;
+	CHECK(t.save() && slurp(d.ini()) == "version=1\n# note\nfoo=bar\nmusicOn=1\ncheckDownloads=0\n");
+	Settings u = Settings::load(d.path);
+	CHECK(!u.checkDownloads);
+	u.checkDownloads = true;
+	CHECK(u.save() && slurp(d.ini()) == "version=1\n# note\nfoo=bar\nmusicOn=1\ncheckDownloads=1\n");
+}
+
+// App.cpp is not linked into any test, so this reads its source: queueing must copy the "Check downloads" setting into the job (JobSpec::checkMd5
+// defaults to on, so a lost assignment would silently ignore the switch). Comments and layout do not matter.
+static std::string codeOnly(const std::string& src) {
+	std::string out;
+	for (size_t i = 0; i < src.size(); i++) {
+		const char c = src[i];
+		if (c == '/' && i + 1 < src.size() && src[i + 1] == '/') {
+			while (i < src.size() && src[i] != '\n') i++;
+			out += '\n';
+		} else if (c == '/' && i + 1 < src.size() && src[i + 1] == '*') {
+			const size_t end = src.find("*/", i + 2);
+			i = end == std::string::npos ? src.size() : end + 1;
+		} else if (c == '"' || c == '\'') { // a literal is copied whole: "http://..." is not a comment
+			out += c;
+			for (i++; i < src.size() && src[i] != c; i++) {
+				if (src[i] == '\\' && i + 1 < src.size()) out += src[i++];
+				out += src[i];
+			}
+			out += c;
+		} else {
+			out += c;
+		}
+	}
+	return out;
+}
+
+static void testQueueCopiesCheckDownloads() {
+	std::string src;
+	CHECK(readFileCapped("src/App.cpp", src, 4u << 20) == ReadStatus::Ok); // the tests run from the repository root
+	const std::string code = codeOnly(src);
+	const size_t begin = code.find("App::queueInstallImpl(const AppEntry");
+	CHECK(begin != std::string::npos);
+	if (begin == std::string::npos) return;
+	std::string body;
+	for (char c : code.substr(begin, code.find("\n}", begin) - begin))
+		if (c != ' ' && c != '\t' && c != '\r' && c != '\n') body += c;
+	CHECK(body.find("spec.checkMd5=settings_.checkDownloads;") != std::string::npos);
+}
+
 static void testBadFiles() {
 	Dir d;
 	// Garbage: defaults, and the garbage survives a real save.
@@ -262,6 +327,8 @@ int main() {
 	testIni();
 	testBool();
 	testDefaultsAndNoWrite();
+	testCheckDownloads();
+	testQueueCopiesCheckDownloads();
 	testBadFiles();
 	testUnknownKeysSurvive();
 	testFailedWrite();

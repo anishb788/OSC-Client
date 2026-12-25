@@ -357,9 +357,47 @@ void testAppsDeviceRow() {
 	}
 }
 
+// M4 Increment 28a: the "Check downloads" row.
+void testCheckDownloadsRow() {
+	bool on = true;
+	int turnedOn = 0, asked = 0;
+	const SettingRow r = makeCheckDownloadsRow({[&] { return on; }, [&] { turnedOn++; on = true; }, [&] { asked++; }});
+	CHECK(r.id == "checkdownloads" && r.title == "Check downloads" && r.kind == Kind::Switch && r.section == Section::Downloads && r.icon == Icon::Checksum);
+	CHECK(r.labelW == 0 && !r.switchLabel); // the standard On / Off switch
+	// On: the normal subtitle, no warning; A only asks, and the setting is unchanged until the question is answered.
+	CHECK(r.isEnabled() && r.isOn() && !r.isWarning() && r.subtitleText() == "Compares each download with the shop's checksum. A damaged file isn't installed.");
+	r.activate();
+	CHECK(asked == 1 && turnedOn == 0 && r.isOn());
+	// Off: the warning subtitle; A turns it on with no question.
+	on = false;
+	CHECK(r.isEnabled() && !r.isOn() && r.isWarning() && r.subtitleText() == "Off: damaged downloads are installed anyway.");
+	r.activate();
+	CHECK(asked == 1 && turnedOn == 1 && r.isOn() && !r.isWarning());
+	// Missing callbacks never crash; with no getter it reads as the default (on).
+	const SettingRow empty = makeCheckDownloadsRow({});
+	CHECK(empty.isOn() && !empty.isWarning() && empty.isEnabled());
+	empty.activate();
+	// The question's texts.
+	CHECK(std::string(kCheckOffTitle) == "Turn off download checks?" && std::string(kCheckOffCancel) == "Cancel" && std::string(kCheckOffConfirm) == "Turn off");
+	CHECK(std::string(kCheckOffBody).find("\n\nWith this off, those files are installed anyway.") != std::string::npos);
+	// Other rows never warn.
+	CHECK(!makeMusicRow({}).isWarning() && !makeAppsDeviceRow({}).isWarning());
+	// Placement: Background music, Show apps on, Check downloads, then INFO; two Downloads rows still draw no heading.
+	std::vector<SettingRow> rows{makeMusicRow({}), makeAppsDeviceRow({}), r, makeHelpRow({}), makeCreditsRow({})};
+	for (float W : {854.0f, 640.0f}) {
+		const Layout l = layout(rows, W, 480);
+		CHECK((l.order == std::vector<int>{0, 1, 2, 3, 4}));
+		CHECK(l.headings.size() == 1 && l.headings[0].section == Section::Info);
+		CHECK(near(l.rect[1].y - l.rect[0].bottom(), 14) && near(l.rect[2].y - l.rect[1].bottom(), 14));
+		CHECK(l.rect[2].w == l.rect[1].w && l.rect[2].h == kRowH);
+		CHECK(near(scrollToReveal(rows, W, 480, 0, 2), l.rect[2].bottom() + kBottomPad - l.viewBottom > 0 ? l.rect[2].bottom() + kBottomPad - l.viewBottom : 0));
+	}
+}
+
 } // namespace
 
 int main() {
+	testCheckDownloadsRow();
 	testAppsDeviceRow();
 	testCreditsRow();
 	testHelpRow();

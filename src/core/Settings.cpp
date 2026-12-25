@@ -70,7 +70,8 @@ Settings Settings::load(const std::string& dataDir, const FileOps& ops) {
 			} else s.version = (int)n;
 		}
 		if (auto b = readBool(s.doc_, "musicOn", true)) s.musicOn = *b;
-		LOG("Settings: loaded %s (version %d, musicOn=%s)", s.path_.c_str(), s.version, s.musicOn ? "on" : "off");
+		if (auto b = readBool(s.doc_, "checkDownloads", true)) s.checkDownloads = *b;
+		LOG("Settings: loaded %s (version %d, musicOn=%s, checkDownloads=%s)", s.path_.c_str(), s.version, s.musicOn ? "on" : "off", s.checkDownloads ? "on" : "off");
 	}
 	s.saved_ = s.doc_.serialize();
 
@@ -100,11 +101,13 @@ Settings Settings::load(const std::string& dataDir, const FileOps& ops) {
 }
 
 void Settings::applyFields(Ini& d) const {
-	// musicOn: written when it differs from what the file says (or the default when the file has no such key), so the spelling a user
+	// A switch is written when it differs from what the file says (or the default when the file has no such key), so the spelling a user
 	// typed stays and an untouched launch writes nothing.
-	auto cur = readBool(d, "musicOn", true);
-	const bool now = cur.value_or(true);
-	if (now != musicOn) d.set("musicOn", musicOn ? "1" : "0");
+	auto write = [&d](const char* key, bool value) {
+		if (readBool(d, key, true).value_or(true) != value) d.set(key, value ? "1" : "0");
+	};
+	write("musicOn", musicOn);
+	write("checkDownloads", checkDownloads);
 }
 
 bool Settings::save() {

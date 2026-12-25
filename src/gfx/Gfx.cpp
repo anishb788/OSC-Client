@@ -581,6 +581,18 @@ SDL_Texture* Gfx::iconTexture(Icon kind, int size) {
 			};
 			break;
 		}
+		case Icon::Checksum: {
+			// A download arrow (a stem and a filled head) above a thick tick.
+			const V2 s0 = P(0.5f, 0.11f), s1 = P(0.5f, 0.36f);
+			const V2 head[3] = {P(0.27f, 0.32f), P(0.73f, 0.32f), P(0.50f, 0.55f)};
+			const V2 k0 = P(0.22f, 0.71f), k1 = P(0.42f, 0.87f), k2 = P(0.79f, 0.63f);
+			f = [=](float x, float y) {
+				const float arrow = std::min(segDist(x, y, s0, s1) - 0.085f * s, polyDist(x, y, head, 3) - 0.02f * s);
+				const float tick = std::min(segDist(x, y, k0, k1), segDist(x, y, k1, k2)) - 0.07f * s;
+				return std::min(arrow, tick);
+			};
+			break;
+		}
 	}
 	SDL_Texture* tex = maskTexture(size, size, f);
 	icons[key] = tex;

@@ -98,6 +98,24 @@ SettingRow makeAppsDeviceRow(AppsDeviceHooks h) {
 	return r;
 }
 
+SettingRow makeCheckDownloadsRow(CheckDownloadsHooks h) {
+	SettingRow r;
+	r.id = "checkdownloads";
+	r.icon = Icon::Checksum;
+	r.title = "Check downloads";
+	r.section = Section::Downloads;
+	r.kind = Kind::Switch;
+	auto on = [h] { return !h.get || h.get(); }; // no getter: the default, on
+	r.subtitle = [on] { return std::string(on() ? kCheckDownloadsOn : kCheckDownloadsOff); };
+	r.get = on;
+	r.warn = [on] { return !on(); };
+	r.toggle = [h, on] {
+		const auto& act = on() ? h.askTurnOff : h.turnOn;
+		if (act) act();
+	};
+	return r;
+}
+
 float textWidth(float rowW, Kind kind, float labelW) {
 	const float trailing = kind == Kind::Switch ? kSwitchW + kSwitchLabelGap + (labelW > 0 ? labelW : kSwitchLabelW) : kChevron;
 	return std::max(0.0f, rowW - kPadL - kIconSlot - kIconGap - trailing - kPadR - kIconGap);
@@ -131,7 +149,8 @@ Raw place(const std::vector<SettingRow>& rows, float W, float H) {
 		bool first = true;
 		for (int i = 0; i < n; i++) {
 			if ((int)rows[i].section != s) continue;
-			if (first && count > 1) {
+			// Downloads has no heading even with two rows: they sit directly under Background music (user decision 2026-12-23).
+			if (first && count > 1 && rows[i].section != Section::Downloads) {
 				raw.headTop[i] = y;
 				l.headings.push_back({rows[i].section, l.colX, y});
 				y += kHeadingH;

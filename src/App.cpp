@@ -389,6 +389,12 @@ void App::openDevStartScreen() {
 #define EXIT_STEP(...) do {} while (0)
 #endif
 
+void App::setCheckDownloads(bool on) {
+	if (settings_.checkDownloads == on) return;
+	settings_.checkDownloads = on; // the next queued job copies it; saved by saveSettings() (Back from Settings, exit)
+	LOG("Settings: Check downloads turned %s", on ? "on" : "off");
+}
+
 bool App::saveSettings() {
 	// The HOME menu's pause is not the user's choice (musicEnabled() ignores it). Without a music file the stored choice stays as it was.
 	if (audio::hasMusic()) settings_.musicOn = audio::musicEnabled();
@@ -769,6 +775,7 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 	};
 	if (!jobs_.running()) return refuse(install::installErrorText(install::InstallError::Unavailable));
 	install::JobSpec spec = install::makeInstallSpec(app, appsRoot(), install::deviceId(appsDevice()), devBadMd5);
+	spec.checkMd5 = settings_.checkDownloads; // the job keeps the value it was queued with (M4 28a)
 	const install::PreflightResult pf = install::queueTimeCheck(spec, appsDevice(), SDL_GetTicks());
 	if (!pf.ok()) return refuse(pf.message);
 	// (Increment 10) The flags that need a confirmation (WRITES_TO_NAND, DEPRECATED) are asked about in ONE dialog before anything is

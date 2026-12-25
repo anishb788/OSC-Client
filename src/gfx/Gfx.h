@@ -16,7 +16,9 @@ enum class Icon { ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Search, Dow
 	// Settings rows (M4 Increment 4a): flat filled icons in the icon blue, no badge. Help is a filled circle with the "?" cut out of it; Heart is filled.
 	Help, Heart,
 	// Increment 28: the "Show apps on" row, a flat filled SD card (a clipped corner and three contacts).
-	Storage };
+	Storage,
+	// Increment 28a: the "Check downloads" row, a flat download arrow over a tick.
+	Checksum };
 
 class Gfx {
 public:

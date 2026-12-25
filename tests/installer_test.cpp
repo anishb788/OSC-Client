@@ -2,6 +2,7 @@
 // Host tests for the Install runner (M3 Increment 8): the download through the real net worker against loopback servers (no network
 // needed), MD5 verification, retry rules, redirect refusal, cancel, space and network pre-flight at job start, a real ENOSPC
 // (/dev/full) and the claim and journal contract, all inside real install::Jobs on real SDL threads (no SDL_Init).
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -927,6 +928,139 @@ static void testFullInstall() {
 	CHECK(m2.status == LoadStatus::Ok && m2.manifest.dirs.size() == 1 && m2.manifest.dirs[0].files.size() == 3);
 	CHECK(m2.manifest.dirs[0].created); // the old value is kept on update
 	CHECK(!rig.anyStaging() && !rig.journal());
+}
+
+// ---- "Check downloads" off (M4 28a, JobSpec::checkMd5 = false) --------------------------------------------------------------------------------
+
+// Runs `fn` with stderr (where LOG() writes) redirected to a file, and returns what was written.
+template <typename Fn> static std::string loggedBy(Fn fn) {
+	Temp t;
+	const std::string path = t.path + "/log.txt";
+	std::fflush(stderr);
+	const int keep = dup(2);
+	const int fd = open(path.c_str(), O_CREAT | O_WRONLY | O_APPEND, 0600);
+	CHECK(keep >= 0 && fd >= 0);
+	dup2(fd, 2);
+	close(fd);
+	fn();
+	std::fflush(stderr);
+	dup2(keep, 2);
+	close(keep);
+	const std::string out = fileText(path);
+	std::fputs(out.c_str(), stderr); // failures printed meanwhile must not be lost
+	return out;
+}
+
+static void testCheckDownloadsOff() {
+	CHECK(JobSpec{}.checkMd5 && makeInstallSpec(AppEntry{}, "root", "sd", true).checkMd5); // on unless the queue says otherwise
+	{ // a wrong MD5: installed, both digests logged, the catalog never asked, and the record holds the real digest
+		LoopbackServer srv, cat;
+		Temp scratch;
+		Rig rig(true, true, 20, /*full=*/true, cat.url("/api/v4"));
+		const std::string zb = buildZipBytes(scratch, kApp);
+		cat.addRoute("/api/v4/contents", contentsJson("testapp", md5OfBody(zb), zb.size()));
+		JobSpec s = fullSpec(rig, srv, zb);
+		s.md5 = flipDigit(md5OfBody(zb));
+		s.checkMd5 = false;
+		Outcome o;
+		const std::string log = loggedBy([&] { o = rig.run(s); });
+		CHECK(o.found && o.state == JobState::Done && o.error.empty() && !o.cardMaybeChanged);
+		CHECK(log.find("md5 " + md5OfBody(zb) + " differs from the listing's " + s.md5 + "; not compared (Check downloads is off)") != std::string::npos);
+		CHECK(log.find("damaged") == std::string::npos);
+		CHECK(cat.requests().empty() && srv.requests().size() == 1 && rig.fresh->take().empty());
+		CHECK(fileText(rig.root + "/apps/fullapp/boot.dol") == patternBody(150000));
+		const ManifestLoad ml = loadManifest(rig.root, s.slug, "sd");
+		CHECK(ml.status == LoadStatus::Ok && ml.manifest.archiveMd5 == md5OfBody(zb) && ml.manifest.archiveMd5 != s.md5);
+		CHECK(!rig.anyStaging() && !rig.journal());
+		// dev badmd5 (noRefresh) installs too, and a matching digest says so.
+		s.noRefresh = true;
+		CHECK(rig.run(s).state == JobState::Done);
+		s.md5 = md5OfBody(zb);
+		const std::string same = loggedBy([&] { o = rig.run(s); });
+		CHECK(o.state == JobState::Done && same.find("matches the listing's (Check downloads is off)") != std::string::npos);
+	}
+	{ // two jobs in line, each with the value it was queued with
+		LoopbackServer srv;
+		Rig rig;
+		const std::string body = patternBody(100000);
+		JobSpec off = rig.spec(srv.url("/len/100000"), body);
+		off.md5 = flipDigit(off.md5);
+		JobSpec on = off;
+		on.slug = "otherapp";
+		off.checkMd5 = false;
+		const JobId a = rig.jobs.add(JobKind::Install, off), b = rig.jobs.add(JobKind::Install, on);
+		CHECK(a != 0 && b != 0 && pump(rig.jobs, [&] { return rig.jobs.queue().activeCount() == 0; }, 15000));
+		int seen = 0;
+		for (const JobView& v : rig.jobs.snapshot().history) {
+			if (v.id == a) { seen++; CHECK(v.state == JobState::Done); }
+			if (v.id == b) { seen++; CHECK(v.state == JobState::Failed && v.error == kDamaged); }
+		}
+		CHECK(seen == 2);
+	}
+	{ // the size checks are unchanged
+		LoopbackServer srv;
+		Rig rig;
+		const std::string body = patternBody(100000);
+		auto off = [&](JobSpec s) { s.checkMd5 = false; return rig.run(s); };
+		Outcome o = off(rig.spec(srv.url("/len/100000"), body, 100001)); // Content-Length differs from the listing
+		CHECK(o.state == JobState::Failed && o.error == downloadErrorText(HttpError::TooLarge));
+		o = off(rig.spec(srv.url("/chunked/100000/4096"), body, 99999)); // one byte too many
+		CHECK(o.state == JobState::Failed && o.error == downloadErrorText(HttpError::TooLarge));
+		o = off(rig.spec(srv.url("/chunked/100000/4096"), body, 100010)); // short
+		CHECK(o.state == JobState::Failed && o.error == kDamaged);
+		CHECK(!rig.anyStaging() && !rig.journal() && rig.verified.empty());
+	}
+	{ // a size mismatch still asks the shop: unchanged listing -> ListingMismatch (a short body)
+		LoopbackServer srv, cat;
+		const std::string body = patternBody(100000);
+		cat.addRoute("/api/v4/contents", contentsJson("testapp", md5OfBody(body), 100010));
+		Rig rig(true, true, 20, false, cat.url("/api/v4"));
+		rig.mapTo = srv.url("/chunked/100000/4096");
+		JobSpec s = rig.spec(srv.url("/chunked/100000/4096"), body, 100010);
+		s.checkMd5 = false;
+		const Outcome o = rig.run(s);
+		CHECK(o.state == JobState::Failed && o.error == kListingMismatch && cat.requests().size() == 1 && srv.requests().size() == 1);
+	}
+	{ // a changed listing -> a second download, whose size alone is compared
+		LoopbackServer srv, cat;
+		const std::string body = patternBody(100000);
+		cat.addRoute("/api/v4/contents", contentsJson("testapp", std::string(32, 'a'), 100000));
+		Rig rig(true, true, 20, false, cat.url("/api/v4"));
+		rig.mapTo = srv.url("/len/100000");
+		JobSpec s = rig.spec(srv.url("/len/100000"), body, 100001);
+		s.checkMd5 = false;
+		const Outcome o = rig.run(s);
+		CHECK(o.state == JobState::Done && cat.requests().size() == 1 && srv.requests().size() == 2 && rig.verified.size() == 1);
+	}
+	{ // hostile archives are still refused, with the same answer as with the check on
+		LoopbackServer srv;
+		Temp scratch;
+		Rig rig(true, true, 20, /*full=*/true);
+		const std::vector<std::string> hostile = {
+		    "apps/OpenShop/settings.ini",      // OpenShop's own folder
+		    "../escaped-28a",                  // traversal out of the card
+		    "apps/fullapp/../../escaped-28a",  // traversal from inside the app
+		    "/escaped-28a",                    // an absolute path
+		    "sd:/escaped-28a",                 // ... and with a device
+		    "private/escaped-28a",             // a system root
+		    "title/escaped-28a",
+		};
+		for (const std::string& name : hostile) {
+			const std::string zb = buildZipBytes(scratch, {zfile("apps/fullapp/boot.dol", patternBody(100)), zfile(name, "x")});
+			const Outcome checked = rig.run(fullSpec(rig, srv, zb));
+			JobSpec s = fullSpec(rig, srv, zb);
+			s.md5 = flipDigit(md5OfBody(zb));
+			s.checkMd5 = false;
+			Outcome o;
+			const std::string log = loggedBy([&] { o = rig.run(s); });
+			CHECK(log.find("not compared (Check downloads is off)") != std::string::npos); // it got past the MD5 and was refused as an archive
+			CHECK(checked.state == JobState::Failed && o.state == JobState::Failed);
+			CHECK(!o.error.empty() && o.error != kDamaged && o.error == checked.error);
+			CHECK(!there(rig.root + "/apps/fullapp") && !there(rig.root + "/apps/OpenShop/settings.ini"));
+			CHECK(!there(rig.root + "/escaped-28a") && !there(rig.root + "/../escaped-28a") && !there(rig.root + "/private") && !there(rig.root + "/title"));
+			CHECK(!rig.anyStaging() && !rig.journal());
+		}
+	}
 }
 
 // The reported folder is the archive's, not the slug: an app "fullapp" whose archive ships apps/Odd Name/ reports "Odd Name"; a failed
@@ -2266,6 +2400,7 @@ int main() {
 	testSpecAndState();
 	testSuccess();
 	testBadMd5AndSizes();
+	testCheckDownloadsOff();
 	testStaleCatalog();
 	testRedirectNeverFollowed();
 	testRetryRules();

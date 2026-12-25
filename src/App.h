@@ -140,6 +140,8 @@ public:
 	// Runs on every way out, and when "Show apps on" changes. Returns false if a needed write failed.
 	bool saveSettings();
 	const Settings& settings() const { return settings_; } // the stored choices (the Settings screen shows the saved music choice while there is no music file)
+	// "Check downloads" (M4 28a): applies at once in memory, for the jobs queued from now on; saveSettings() writes it.
+	void setCheckDownloads(bool on);
 	// After shutdown() returned (it does not when a worker was given up on): destroys the App with the debug log still open, as a logged step. See App.cpp.
 	static void destroy(std::unique_ptr<App>& app);
 	// The one handover to the loader: the colour probe (exit-test mode) or the exit watchdog (exitwatch=), closes the debug log, then powers off (End::PowerOff: the Wii parks, it never returns) or

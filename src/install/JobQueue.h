@@ -110,6 +110,9 @@ struct JobSpec {
 	bool scanRefresh = false;       // Scan only (Increment 12): a quiet re-scan after a finished Install/Update/Delete; its result replaces the index in place (no "Checking...")
 	uint32_t scanEpoch = 0;         // Scan only: AppsDeviceSetting::epoch() the scan started under (its result is dropped when that has moved on)
 	std::string device;             // "sd" | "usb": which device targetRoot is (the journal is bound to it)
+	// Install / Update: compare the download's MD5 with `md5` ("Check downloads", M4 28a), copied from the setting when the job is queued. False: a
+	// different digest is only logged. The size checks and every archive check stay on whatever it says.
+	bool checkMd5 = true;
 	bool noRefresh = false;         // dev badmd5=1: the expected MD5 was spoiled on purpose, so a mismatch must NOT be "healed" by asking the shop again (Installer.h, STALE CATALOG)
 	// Install / Update (Increment 19): the installed apps whose folder this app needs and the user agreed to REPLACE (removed completely, after the download
 	// is checked). The job never trusts it: it recomputes the owners from the card at job time and refuses (nothing changed) when a record cannot be read.

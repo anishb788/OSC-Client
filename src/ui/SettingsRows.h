@@ -11,6 +11,7 @@
 #include "core/MusicLibrary.h"
 #include "core/Types.h"
 #include "gfx/Gfx.h"
+#include "gfx/TextSize.h"
 
 namespace settingsrows {
 
@@ -69,6 +70,7 @@ struct SettingRow {
 
 // Geometry (layout units; the Wii squeezes 854 wide to 640 on its own). 854x480: column x = 120 to W - 120, first row top 84, rows 76 tall, 14 apart,
 // between the 56 px top bar and the 64 px bottom bar.
+// Increment 9: the row height (76: a title and two subtitle lines at Normal) has to follow the text scale.
 inline constexpr float kRowH = 76, kRowGap = 14, kFirstTop = 84, kBottomPad = 28;
 inline constexpr float kHeadingH = 26;                 // the heading's line, above the first row of a section that has one
 inline constexpr float kPadL = 20, kIconSlot = 44, kIconGap = 16, kPadR = 20;
@@ -78,7 +80,9 @@ inline constexpr float kChevron = 20;
 inline constexpr float kStepBtn = 36, kStepGap = 4;      // Stepper: - [value] +, three 36 px slots
 inline constexpr float kCyclerBtn = 30, kCyclerLabelW = 96; // Cycler: < [choice] >
 inline constexpr float kWarnIcon = 14, kWarnIconGap = 4; // the warning icon before a warning subtitle; it narrows that subtitle's column
-inline constexpr int kTitlePt = 19, kSubtitlePt = 14, kLabelPt = 16;
+inline int titlePt() { return textsize::pt(textsize::Role::Prominent); }
+inline int subtitlePt() { return textsize::pt(textsize::Role::Hint); }
+inline int labelPt() { return textsize::pt(textsize::Role::Item); }
 
 // The width a row's trailing control takes.
 float trailingWidth(Kind kind, float labelW = 0);

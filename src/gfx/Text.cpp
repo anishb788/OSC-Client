@@ -1,5 +1,6 @@
 #include "gfx/Text.h"
 #include "gfx/TextEvict.h"
+#include "gfx/TextSize.h"
 #include "gfx/Wrap.h"
 
 #include <algorithm>
@@ -7,6 +8,8 @@
 
 #include "core/Log.h"
 #include "core/PerfPhase.h"
+
+using textsize::Role;
 
 extern "C" {
 extern const unsigned char asset_font_medium[], asset_font_medium_end[];
@@ -32,7 +35,7 @@ bool Text::init(SDL_Renderer* renderer, float scaleX) {
 	r = renderer;
 	sx = scaleX;
 	if (TTF_Init() != 0) { LOG("TTF_Init: %s", TTF_GetError()); return false; }
-	return font(Font::Medium, 16) && font(Font::Bold, 16);
+	return font(Font::Medium, textsize::pt(Role::Item)) && font(Font::Bold, textsize::pt(Role::Item));
 }
 
 void Text::shutdown() {

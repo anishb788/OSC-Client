@@ -9,10 +9,13 @@
 
 #include "App.h"
 #include "audio/Audio.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "ui/PlayerModel.h"
 #include "ui/SettingsRows.h"
 #include "ui/Widgets.h"
+
+using textsize::Role;
 
 namespace {
 using namespace settingsrows;
@@ -77,18 +80,18 @@ public:
 		Ctl pressed = Ctl::None;
 
 		// The track name: the one playing, "Loading..." while there is none, the hint with no music.
-		if (button(Ctl::Name, l.name, std::nullopt, 18, Pill::Normal, 14)) pressed = Ctl::Name;
+		if (button(Ctl::Name, l.name, std::nullopt, textsize::pt(Role::Emphasis), Pill::Normal, 14)) pressed = Ctl::Name;
 		const std::string playing = audio::nowPlaying();
 		drawName(ui, l.name, has ? (playing.empty() ? std::string(kMusicLoading) : trackDisplayName(playing)) : std::string(kMusicHintNoFile), has);
-		if (button(Ctl::List, l.list, Icon::List, 22, Pill::Normal, 14)) pressed = Ctl::List;
+		if (button(Ctl::List, l.list, Icon::List, textsize::kIconList, Pill::Normal, 14)) pressed = Ctl::List;
 
-		if (button(Ctl::Prev, l.prev, Icon::Prev, 24, Pill::Normal, 14)) pressed = Ctl::Prev;
-		if (button(Ctl::Play, l.play, audio::musicEnabled() ? Icon::Stop : Icon::Play, 28, Pill::Primary, 16)) pressed = Ctl::Play;
-		if (button(Ctl::Next, l.next, Icon::Next, 24, Pill::Normal, 14)) pressed = Ctl::Next;
+		if (button(Ctl::Prev, l.prev, Icon::Prev, textsize::kIconPlayer, Pill::Normal, 14)) pressed = Ctl::Prev;
+		if (button(Ctl::Play, l.play, audio::musicEnabled() ? Icon::Stop : Icon::Play, textsize::kIconPlay, Pill::Primary, 16)) pressed = Ctl::Play;
+		if (button(Ctl::Next, l.next, Icon::Next, textsize::kIconPlayer, Pill::Normal, 14)) pressed = Ctl::Next;
 
 		constexpr Icon kModeIcons[] = {Icon::ModeOrder, Icon::ModeShuffle, Icon::ModeOne};
-		if (button(Ctl::Mode, l.mode, kModeIcons[mode_.value()], 24, Pill::Normal, 14)) mode_.activate();
-		ui.t.drawIn(Font::Bold, 14, mode_.options[(size_t)mode_.value()], l.modeLabel, has ? theme::textMuted : theme::muted);
+		if (button(Ctl::Mode, l.mode, kModeIcons[mode_.value()], textsize::kIconPlayer, Pill::Normal, 14)) mode_.activate();
+		ui.t.drawIn(Font::Bold, textsize::pt(Role::Hint), mode_.options[(size_t)mode_.value()], l.modeLabel, has ? theme::textMuted : theme::muted);
 
 		volumeRow(ui, idOf(Ctl::Music), l.music, music_, drag_, 0, false);
 		volumeRow(ui, idOf(Ctl::Sfx), l.sfx, sfx_, drag_, 1, true); // heard at its new volume while dragging too
@@ -107,7 +110,7 @@ private:
 	// A note and the text on the name button: one line cut with "...", or the hint wrapped to two.
 	void drawName(Ui& ui, const Rect& r, const std::string& text, bool has) {
 		const float x = r.x + 50, w = r.w - 50 - 14;
-		const int pt = has ? 19 : 14;
+		const int pt = textsize::pt(has ? Role::Prominent : Role::Hint);
 		if (text != nameText_ || w != nameW_) {
 			nameText_ = text;
 			nameW_ = w;

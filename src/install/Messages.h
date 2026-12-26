@@ -14,6 +14,7 @@
 
 #include "catalog/Catalog.h" // InstallRefusal
 #include "core/Console.h"
+#include "gfx/TextSize.h"
 #include "install/AppsDevice.h"
 #include "install/JobQueue.h" // ConfirmRequest
 #include "net/Http.h"       // HttpError
@@ -126,7 +127,8 @@ ConfirmText replaceConfirmText(const std::string& newName, const ReplaceOwner& o
 // The replace dialog's body: 15 pt in a 416 px column, at most kReplaceBodyLines lines (12 lines + the title and buttons fill the 480 px screen). The question is NEVER trimmed:
 // replaceTextFits is true when the message wraps into that many lines (measured with a width that is never below the real one) and the footnote into one.
 // When it is false the caller refuses with replaceTooLongText() instead of asking. The dialog is drawn with Dialog::noTrim.
-inline constexpr int kReplaceBodyPt = 15, kReplaceBodyW = 416, kReplaceBodyLines = 12;
+inline int replaceBodyPt() { return textsize::pt(textsize::Role::Body); }
+inline constexpr int kReplaceBodyW = 416, kReplaceBodyLines = 12; // Increment 9: 12 lines fill the screen at Normal
 bool replaceTextFits(const ConfirmText& t);
 // The width (px) replaceTextFits assumes for `s` at `pt` points: never below the real width in the dialog's font (tests compare it with Text::width).
 int replaceWidthUpperBound(std::string_view s, int pt);

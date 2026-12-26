@@ -4,12 +4,15 @@
 #include "App.h"
 #include "audio/Audio.h"
 #include "core/Log.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "gfx/Wrap.h"
 #include "install/Messages.h"
 #include "install/ProgressText.h"
 #include "platform/Platform.h"
 #include "ui/Widgets.h"
+
+using textsize::Role;
 
 namespace {
 // Future in-session refresh: this screen holds a `const AppEntry&` into App::catalog, valid because the catalog
@@ -42,7 +45,7 @@ public:
 		const Rect pr{m, iconCard.bottom() + 16, lw, 54};
 		const Id dlId = makeId("detail:download");
 		// "Download anyway" (Increment 15) is longer than the pill's room at the usual 20 px, so it is set at 16.
-		const int updateFont = pv.kind == install::PrimaryKind::Update ? fitUpdateLabel(ui, pv, pr.w) : pv.kind == install::PrimaryKind::Download && pv.anyway ? 16 : 17;
+		const int updateFont = pv.kind == install::PrimaryKind::Update ? fitUpdateLabel(ui, pv, pr.w) : pv.kind == install::PrimaryKind::Download && pv.anyway ? textsize::pt(Role::Item) : textsize::pt(Role::Control);
 		const bool activated = drawPrimary(ui, dlId, pr, pv, app.jobs().snapshot().seq, updateFont);
 		ui.setDefaultFocus(dlId);
 		if (activated) onPrimary(app, a, pv.kind);
@@ -57,18 +60,18 @@ public:
 			const Rect dr{m, dy, lw, 44};
 			const Id delId = makeId("detail:delete");
 			if (pillButton(ui, delId, dr, "Delete",
-			               {.style = Pill::Normal, .icon = Icon::Trash, .fontSize = 18, .iconColor = kDeleteRed, .labelColor = kDeleteRed}))
+			               {.style = Pill::Normal, .icon = Icon::Trash, .fontSize = textsize::pt(Role::Emphasis), .iconColor = kDeleteRed, .labelColor = kDeleteRed}))
 				app.requestDelete({a.slug, a.name, "", true, a.uncompressedSize ? formatSize(a.uncompressedSize) : std::string()});
 			if (cancelledAsk && !ui.pointerMode()) ui.setFocus(delId); // a cancelled Delete question puts the focus back here
 			float cy = dr.bottom() + 5;
 			const std::string where = std::string(install::deviceId(app.appsDevice())) + ":/apps/" + (ia->facts.dirs.empty() ? ia->dir : ia->facts.dirs[0]) +
 			                          (ia->facts.dirs.size() > 1 ? " +" + std::to_string(ia->facts.dirs.size() - 1) : std::string()) +
 			                          (a.uncompressedSize ? " · " + formatSize(a.uncompressedSize) : std::string());
-			ui.t.drawIn(Font::Medium, kCaptionFont, where, {m, cy, lw, lh}, theme::textMuted, Align::Center);
+			ui.t.drawIn(Font::Medium, captionFont(), where, {m, cy, lw, lh}, theme::textMuted, Align::Center);
 			cy += lh;
 			if (!pv_deleteFailure_.empty()) {
-				for (const std::string& ln : ui.t.wrap(Font::Medium, kCaptionFont, pv_deleteFailure_, (int)lw, 2)) {
-					ui.t.draw(Font::Medium, kCaptionFont, ln, m + lw / 2, cy, theme::orange, Align::Center);
+				for (const std::string& ln : ui.t.wrap(Font::Medium, captionFont(), pv_deleteFailure_, (int)lw, 2)) {
+					ui.t.draw(Font::Medium, captionFont(), ln, m + lw / 2, cy, theme::orange, Align::Center);
 					cy += lh;
 				}
 			}
@@ -76,8 +79,9 @@ public:
 
 		// Right: info and description.
 		float rx = m + lw + 22, rw = W - rx - m;
-		ui.t.drawIn(Font::Bold, 24, a.name, {rx, top - 2, rw, 30}, theme::text);
-		ui.t.drawIn(Font::Medium, 15, "by " + a.author, {rx, top + 28, rw, 20}, theme::textMuted);
+		// Increment 9: fixed boxes and row steps (top + 28, + 58, 42) down the right column; the description takes what is left.
+		ui.t.drawIn(Font::Bold, textsize::pt(Role::ScreenTitle), a.name, {rx, top - 2, rw, 30}, theme::text);
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Body), "by " + a.author, {rx, top + 28, rw, 20}, theme::textMuted);
 
 		float iy = top + 58, colW = rw / 2;
 		std::string version = a.version.empty() ? "—" : a.version;
@@ -119,13 +123,14 @@ public:
 		Rect box{rx, iy, rw, bottom - iy};
 		ui.g.fillRoundRect(box.inset(-1), 13, theme::border.withAlpha(0.6f));
 		ui.g.fillRoundRect(box, 12, theme::panel);
-		const int fs = 15;
+		const int fs = textsize::pt(Role::Body);
 		float lh = (float)ui.t.lineHeight(Font::Medium, fs);
-		// The wrapped lines are keyed on the entry and the width. The wrap runs a few ms per frame (the live catalog has
+		// The wrapped lines are keyed on the entry, the width and the point size. The wrap runs a few ms per frame (the live catalog has
 		// descriptions of 27 KB), so the panel fills in over a few frames instead of stalling one.
-		if (!wrap_ || wrappedFor_ != &a || wrappedW != (int)box.w) {
+		if (!wrap_ || wrappedFor_ != &a || wrappedW != (int)box.w || wrappedPt_ != fs) {
 			wrappedFor_ = &a;
 			wrappedW = (int)box.w;
+			wrappedPt_ = fs;
 			Text* text = &ui.t;
 			const std::string& src = a.longDesc.empty() ? a.shortDesc : a.longDesc;
 			wrap_ = std::make_unique<textwrap::Wrapper>([text, fs](std::string_view s) { return text->width(Font::Medium, fs, s); }, src,
@@ -149,10 +154,10 @@ public:
 		if (canScroll) {
 			// Horizontal capsules 32x24 (the old circles were 26 across), clear of the text column (ends 40 px in).
 			const float aw = 32, ah = 24, ax = box.right() - 18 - aw / 2;
-			if (scroll > 0 && arrowButton(ui, makeId("detail:up"), {ax, box.y + 20 - ah / 2, aw, ah}, Icon::ChevronUp, 13))
+			if (scroll > 0 && arrowButton(ui, makeId("detail:up"), {ax, box.y + 20 - ah / 2, aw, ah}, Icon::ChevronUp, textsize::kIconScroll))
 				scroll -= visible - 1;
 			if (scroll < maxScroll &&
-			    arrowButton(ui, makeId("detail:down"), {ax, box.bottom() - 20 - ah / 2, aw, ah}, Icon::ChevronDown, 13))
+			    arrowButton(ui, makeId("detail:down"), {ax, box.bottom() - 20 - ah / 2, aw, ah}, Icon::ChevronDown, textsize::kIconScroll))
 				scroll += visible - 1;
 			scroll -= ui.wheel() * 3;
 			if (ui.pressed(BTN_PLUS)) scroll += visible - 1;
@@ -176,19 +181,20 @@ public:
 		if (backButton(ui)) app.pop();
 		// The scroll hint wins over "Next in queue".
 		if (canScroll) {
-			ui.t.drawIn(Font::Medium, 14, "Press + / - to scroll", {W - m - 260, H - theme::bottomBarH + 12, 260, 40}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), "Press + / - to scroll", {W - m - 260, H - theme::bottomBarH + 12, 260, 40}, theme::textMuted,
 			            Align::Right);
 		} else if (const install::JobView* next = nextInLine(app)) {
 			const float x0 = m + 132 + 24, w = W - m - x0;
-			ui.t.drawIn(Font::Medium, 14, "Next in queue: " + next->name, {x0, H - theme::bottomBarH + 12, w, 40}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), "Next in queue: " + next->name, {x0, H - theme::bottomBarH + 12, w, 40}, theme::textMuted,
 			            Align::Right);
 		}
 	}
 
 private:
 	void info(Ui& ui, float x, float y, float w, std::string_view label, std::string_view value) {
-		ui.t.drawIn(Font::Medium, 13, label, {x, y, w - 10, 16}, theme::textMuted);
-		ui.t.drawIn(Font::Bold, 16, value, {x, y + 16, w - 10, 22}, theme::text);
+		// Increment 9: label and value sit at fixed offsets (16).
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), label, {x, y, w - 10, 16}, theme::textMuted);
+		ui.t.drawIn(Font::Bold, textsize::pt(Role::Item), value, {x, y + 16, w - 10, 22}, theme::text);
 	}
 
 	static std::string platforms(const AppEntry& a) {
@@ -274,30 +280,30 @@ private:
 	}
 
 	// Draws the capsule for the state; true when it was activated (and the click was not swallowed by the same-frame guard).
-	bool drawPrimary(Ui& ui, Id id, Rect r, const install::PrimaryView& pv, uint32_t snapSeq, int updateFont = 17) {
+	bool drawPrimary(Ui& ui, Id id, Rect r, const install::PrimaryView& pv, uint32_t snapSeq, int updateFont) {
 		bool clicked = false;
 		switch (pv.kind) {
 		case install::PrimaryKind::Download:
-			clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Primary, .icon = Icon::Download, .fontSize = pv.anyway ? updateFont : 20});
+			clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Primary, .icon = Icon::Download, .fontSize = pv.anyway ? updateFont : textsize::pt(Role::Action)});
 			break;
 		case install::PrimaryKind::Failed:
 			clicked = pillButton(ui, id, r, pv.label,
 			                     {.style = pv.enabled ? Pill::Primary : Pill::Disabled, .icon = pv.enabled ? std::optional<Icon>(Icon::Refresh) : std::nullopt,
-			                      .fontSize = 20});
+			                      .fontSize = textsize::pt(Role::Action)});
 			break;
-		case install::PrimaryKind::Queued: clicked = pillButton(ui, id, r, pv.label, {.fontSize = 18}); break;
-		case install::PrimaryKind::Working: clicked = progressCapsule(ui, id, r, pv.label, pv.fraction, pv.chip, 16); break;
+		case install::PrimaryKind::Queued: clicked = pillButton(ui, id, r, pv.label, {.fontSize = textsize::pt(Role::Emphasis)}); break;
+		case install::PrimaryKind::Working: clicked = progressCapsule(ui, id, r, pv.label, pv.fraction, pv.chip, textsize::pt(Role::Item)); break;
 		case install::PrimaryKind::Update:
 			clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Primary, .icon = Icon::Download, .fontSize = updateFont});
 			break;
 		case install::PrimaryKind::Reinstall:
-			clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Primary, .icon = Icon::Refresh, .fontSize = 20});
+			clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Primary, .icon = Icon::Refresh, .fontSize = textsize::pt(Role::Action)});
 			break;
 		case install::PrimaryKind::Installed:
-			clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Installed, .icon = Icon::Check, .fontSize = 18});
+			clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Installed, .icon = Icon::Check, .fontSize = textsize::pt(Role::Emphasis)});
 			break;
 		case install::PrimaryKind::CantInstall:
-		case install::PrimaryKind::Checking: clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Disabled, .fontSize = 18}); break;
+		case install::PrimaryKind::Checking: clicked = pillButton(ui, id, r, pv.label, {.style = Pill::Disabled, .fontSize = textsize::pt(Role::Emphasis)}); break;
 		}
 		if (!clicked) return false;
 		// A click queues a job, and the snapshot only shows it from the next frame on; ignore a second activation until then.
@@ -323,15 +329,16 @@ private:
 	// the font size. The text is measured the way pillButton lays it out (icon, gap, label, 12 px padding each side).
 	static int fitUpdateLabel(Ui& ui, install::PrimaryView& pv, float pillW) {
 		auto fits = [&](int fs) { return ui.t.width(Font::Bold, fs, pv.label) + fs * 1.15f + 8 <= pillW - 24 - 6; };
-		if (fits(17)) return 17;
-		if (fits(15)) return 15;
+		const int usual = textsize::pt(Role::Control), smaller = textsize::pt(Role::Body);
+		if (fits(usual)) return usual;
+		if (fits(smaller)) return smaller;
 		pv.caption.insert(pv.caption.begin(), install::CaptionLine{pv.label});
-		return 15;
+		return smaller;
 	}
 
 	// The font's line height at 13 px is generous (about 20 px with the descender room); the caption sets lines 2 px tighter so five of
 	// them and two rows of chips fit above the bottom bar.
-	static float captionLineH(Ui& ui) { return (float)ui.t.lineHeight(Font::Medium, kCaptionFont) - 2; }
+	static float captionLineH(Ui& ui) { return (float)ui.t.lineHeight(Font::Medium, captionFont()) - 2; }
 
 	// One caption line broken into screen lines: at its "\n"s, then (when a part is too wide for the column) at its " · " ("11.0 MB
 	// download" over "34.0 MB on SD card"), then by word wrap, in at most `maxLines` lines.
@@ -341,7 +348,7 @@ private:
 			nl = text.find('\n', at);
 			if (nl == std::string::npos) nl = text.size();
 			const std::string seg = text.substr(at, nl - at);
-			if (ui.t.width(Font::Medium, kCaptionFont, seg) > w) {
+			if (ui.t.width(Font::Medium, captionFont(), seg) > w) {
 				for (size_t b = 0, e = 0; b <= seg.size(); b = e + 4) {
 					e = seg.find(" · ", b);
 					if (e == std::string::npos) e = seg.size();
@@ -354,7 +361,7 @@ private:
 			if (nl == text.size()) break;
 		}
 		for (const std::string& part : parts)
-			for (std::string& ln : ui.t.wrap(Font::Medium, kCaptionFont, part, w, std::max(1, maxLines - (int)out.size())))
+			for (std::string& ln : ui.t.wrap(Font::Medium, captionFont(), part, w, std::max(1, maxLines - (int)out.size())))
 				if ((int)out.size() < maxLines) out.push_back(std::move(ln));
 		return out;
 	}
@@ -363,11 +370,12 @@ private:
 	// the width) changes; the caption is quantised, so that is a few times a second at most, and a frame that changes nothing only
 	// compares strings. An optional line (the "Nothing was changed" reassurance) is dropped, whole, when the reason leaves no room.
 	void drawCaption(Ui& ui, const install::PrimaryView& pv, float x, float y, float w) {
-		bool same = capW_ == (int)w && capView_.size() == pv.caption.size();
+		bool same = capW_ == (int)w && capPt_ == captionFont() && capView_.size() == pv.caption.size();
 		for (size_t i = 0; same && i < pv.caption.size(); i++)
 			same = capView_[i].warn == pv.caption[i].warn && capView_[i].optional == pv.caption[i].optional && capView_[i].text == pv.caption[i].text;
 		if (!same) {
 			capW_ = (int)w;
+			capPt_ = captionFont();
 			capView_ = pv.caption;
 			capLines_.clear();
 			// Required lines first (each keeps room for the required lines after it), then the optional ones that still fit whole.
@@ -393,7 +401,7 @@ private:
 		}
 		const float lh = captionLineH(ui);
 		for (const auto& [text, warn] : capLines_) {
-			ui.t.draw(Font::Medium, kCaptionFont, text, x + w / 2, y, warn ? theme::orange : theme::textMuted, Align::Center);
+			ui.t.draw(Font::Medium, captionFont(), text, x + w / 2, y, warn ? theme::orange : theme::textMuted, Align::Center);
 			y += lh;
 		}
 	}
@@ -427,16 +435,16 @@ private:
 	// caption, and the snapshot a click queued a job at (a second click before the snapshot shows the job does nothing).
 	install::JobId failedId_ = 0, rateJob_ = 0;
 	install::RateEstimator rate_;
-	static constexpr int kCaptionFont = 13;
-	int capW_ = -1;
+	static int captionFont() { return textsize::pt(textsize::Role::Caption); }
+	int capW_ = -1, capPt_ = 0;                             // the width and point size capLines_ was wrapped for
 	std::vector<install::CaptionLine> capView_;                // the caption capLines_ was wrapped from
 	std::vector<std::pair<std::string, bool>> capLines_;
 	uint32_t guardSeq_ = 0;
 	bool guarded_ = false;
 	static constexpr Uint32 kWrapSliceMs = 6;
 	std::unique_ptr<textwrap::Wrapper> wrap_;
-	const AppEntry* wrappedFor_ = nullptr; // the entry and width the lines belong to
-	int wrappedW = -1;
+	const AppEntry* wrappedFor_ = nullptr; // the entry, width and point size the lines belong to
+	int wrappedW = -1, wrappedPt_ = 0;
 	Uint32 wrapMs_ = 0;
 	int wrapFrames_ = 0;
 	int scroll = 0;

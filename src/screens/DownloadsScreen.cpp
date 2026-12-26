@@ -9,9 +9,12 @@
 
 #include "App.h"
 #include "audio/Audio.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "install/ProgressText.h"
 #include "ui/Widgets.h"
+
+using textsize::Role;
 
 namespace {
 using install::DlAction;
@@ -72,7 +75,7 @@ public:
 		std::vector<Id> rowItems; // this page's failed rows (a click opens the reason)
 		size_t first = 0, last = 0;
 		if (rows.empty()) {
-			ui.t.drawIn(Font::Medium, 18, "Nothing here yet. Apps you download appear here.", {kSide, top, W - 2 * kSide, bottom - top}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Emphasis), "Nothing here yet. Apps you download appear here.", {kSide, top, W - 2 * kSide, bottom - top}, theme::textMuted,
 			            Align::Center);
 		} else {
 			first = starts[page_];
@@ -108,7 +111,7 @@ public:
 		const Id clearId = makeId("dl:clear");
 		const Rect clearR{W - theme::margin - 180, H - theme::bottomBarH + 12, 180, 40};
 		if (pillButton(ui, clearId, clearR, "Clear finished",
-		               {.style = anyFinished ? Pill::Normal : Pill::Disabled, .fontSize = 16}) &&
+		               {.style = anyFinished ? Pill::Normal : Pill::Disabled, .fontSize = textsize::pt(Role::Item)}) &&
 		    anyFinished) {
 			app.jobs().clearFinished();
 			slide_ = 0;
@@ -245,7 +248,7 @@ private:
 			const bool retry = row.action == DlAction::Retry;
 			const Pill style = !row.actionEnabled ? Pill::Disabled : retry ? Pill::Primary : Pill::Normal;
 			clickedPill = pillButton(ui, actId, pill, install::dlActionLabel(row.action),
-			                         {.style = style, .icon = retry && row.actionEnabled ? std::optional<Icon>(Icon::Refresh) : std::nullopt, .fontSize = 15,
+			                         {.style = style, .icon = retry && row.actionEnabled ? std::optional<Icon>(Icon::Refresh) : std::nullopt, .fontSize = textsize::pt(Role::Body),
 			                          .reportInert = !row.actionWhy.empty()});
 		} else if (hasBadge) {
 			drawResultBadge(ui, badge);
@@ -259,16 +262,17 @@ private:
 
 		const float tx = icon.right() + 14;
 		const float tw = std::max(0.0f, textRight - tx);
+		// Increment 9: the rows are a fixed height with fixed name and status boxes.
 		const Rect nameR = now ? Rect{tx, r.y + 4, tw, 22} : Rect{tx, r.y + 5, tw, 22};
 		const Rect statusR = now ? Rect{tx, r.y + 24, tw, 16} : Rect{tx, r.y + 26, tw, 18};
 		if (failed && !row.note.empty()) {
 			// "No longer in the catalog" / "Already in line" sits at the right end of the name line: the Retry pill is greyed for that reason.
-			const std::string note = fit(ui, row.id, 1, Font::Medium, 12, row.note, (int)tw / 2);
-			const float nw = (float)ui.t.width(Font::Medium, 12, note);
-			ui.t.drawIn(Font::Medium, 12, note, {textRight - nw, nameR.y, nw, nameR.h}, theme::orange, Align::Right);
-			ui.t.drawIn(Font::Bold, 16, row.name, {nameR.x, nameR.y, std::max(0.0f, tw - nw - 10), nameR.h}, theme::text);
+			const std::string note = fit(ui, row.id, 1, Font::Medium, textsize::pt(Role::Micro), row.note, (int)tw / 2);
+			const float nw = (float)ui.t.width(Font::Medium, textsize::pt(Role::Micro), note);
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Micro), note, {textRight - nw, nameR.y, nw, nameR.h}, theme::orange, Align::Right);
+			ui.t.drawIn(Font::Bold, textsize::pt(Role::Item), row.name, {nameR.x, nameR.y, std::max(0.0f, tw - nw - 10), nameR.h}, theme::text);
 		} else {
-			ui.t.drawIn(Font::Bold, 16, row.name, nameR, theme::text);
+			ui.t.drawIn(Font::Bold, textsize::pt(Role::Item), row.name, nameR, theme::text);
 		}
 		drawStatus(ui, row, statusR);
 		if (now) progressBar(ui, {tx, r.y + 43, tw, 10}, row.fraction);
@@ -298,14 +302,14 @@ private:
 		const Color c = toneColour(row.tone);
 		const Font f = row.tone == DlRow::Tone::Muted ? Font::Medium : Font::Bold;
 		if (row.tail.empty()) {
-			ui.t.drawIn(f, 13, fit(ui, row.id, 2, f, 13, row.status, (int)r.w), r, c);
+			ui.t.drawIn(f, textsize::pt(Role::Caption), fit(ui, row.id, 2, f, textsize::pt(Role::Caption), row.status, (int)r.w), r, c);
 			return;
 		}
-		const std::string head = fit(ui, row.id, 2, Font::Bold, 13, row.status, (int)r.w);
-		const float hw = (float)ui.t.width(Font::Bold, 13, head);
-		ui.t.drawIn(Font::Bold, 13, head, {r.x, r.y, hw + 2, r.h}, c);
+		const std::string head = fit(ui, row.id, 2, Font::Bold, textsize::pt(Role::Caption), row.status, (int)r.w);
+		const float hw = (float)ui.t.width(Font::Bold, textsize::pt(Role::Caption), head);
+		ui.t.drawIn(Font::Bold, textsize::pt(Role::Caption), head, {r.x, r.y, hw + 2, r.h}, c);
 		const float rest = r.w - hw - 12;
-		if (rest > 30) ui.t.drawIn(Font::Medium, 13, "· " + row.tail, {r.x + hw + 6, r.y, rest, r.h}, theme::textMuted);
+		if (rest > 30) ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), "· " + row.tail, {r.x + hw + 6, r.y, rest, r.h}, theme::textMuted);
 	}
 
 	// A job whose app is not in the catalog (any more), or has no slug: a plain tile instead of an icon.
@@ -398,7 +402,7 @@ private:
 	void drawPageDots(Ui& ui, float cx, float cy, int pages) const {
 		if (pages > 9) {
 			const std::string s = "Page " + std::to_string(page_ + 1) + " / " + std::to_string(pages);
-			ui.t.draw(Font::Bold, 16, s, cx, cy - ui.t.lineHeight(Font::Bold, 16) / 2.0f, theme::textMuted, Align::Center);
+			ui.t.draw(Font::Bold, textsize::pt(Role::Item), s, cx, cy - ui.t.lineHeight(Font::Bold, textsize::pt(Role::Item)) / 2.0f, theme::textMuted, Align::Center);
 			return;
 		}
 		const float gap = 18, x0 = cx - (pages - 1) * gap / 2;

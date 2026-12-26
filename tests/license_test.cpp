@@ -134,7 +134,7 @@ void testFlow(std::string_view src, float width) {
 	}
 	CHECK(got.size() == want.size());
 	CHECK(got == want);
-	CHECK(f.height() == (float)f.lines().size() * kLineH);
+	CHECK(f.height() == (float)f.lines().size() * lineH());
 	// Never trimmed with an ellipsis.
 	for (const Line& l : f.lines()) CHECK(l.text.find("\xE2\x80\xA6") == std::string::npos);
 }

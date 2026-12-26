@@ -245,11 +245,15 @@ devhooks-check: $(STAMP)
 wording-check:
 	python3 -I tools/wording_check.py
 
-test: $(TESTBINS) devhooks-check wording-check
+# M4 Increment 8: every font size comes from gfx/TextSize.h.
+textsize-check:
+	tools/textsize_check.sh
+
+test: $(TESTBINS) devhooks-check wording-check textsize-check
 	@set -e; for t in $(RUNTESTS); do echo "== $$t"; $$t; done
 
 clean:
 	rm -rf $(BUILD)
 
 -include $(OBJS:.o=.d) $(TESTOBJS:.o=.d)
-.PHONY: clean test devhooks-check wording-check
+.PHONY: clean test devhooks-check wording-check textsize-check

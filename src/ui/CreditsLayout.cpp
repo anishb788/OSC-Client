@@ -4,19 +4,21 @@
 #include <algorithm>
 #include <cmath>
 
+#include "gfx/TextSize.h"
 #include "gfx/Wrap.h"
 
 namespace creditslayout {
 
 StyleSpec spec(Style s) {
+	using textsize::Role;
 	switch (s) {
-	case Style::Title: return {true, 26};
-	case Style::Version: return {false, 15};
-	case Style::Label: return {true, 13};
-	case Style::Body: return {false, 15};
-	case Style::Fine: return {false, 14};
+	case Style::Title: return {true, textsize::pt(Role::Headline)};
+	case Style::Version: return {false, textsize::pt(Role::Body)};
+	case Style::Label: return {true, textsize::pt(Role::Caption)};
+	case Style::Body: return {false, textsize::pt(Role::Body)};
+	case Style::Fine: return {false, textsize::pt(Role::Hint)};
 	}
-	return {false, 15};
+	return {false, textsize::pt(Role::Body)};
 }
 
 float lineHeight(Style s) { return std::round((float)spec(s).pt * 1.4f); }

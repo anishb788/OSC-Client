@@ -3,10 +3,13 @@
 #include "catalog/CatalogLoader.h"
 #include "core/Log.h"
 #include "core/Version.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "install/ProgressText.h"
 #include "platform/Platform.h"
 #include "ui/Widgets.h"
+
+using textsize::Role;
 
 namespace {
 // Startup screen: spinner + status while the loader works, then installs the catalog and hands over to Home
@@ -79,15 +82,16 @@ public:
 		}
 
 		const float cx = W / 2;
-		ui.t.draw(Font::Bold, 40, "OpenShop", cx, H * 0.17f, theme::text, Align::Center);
-		ui.t.draw(Font::Medium, 18, "Open Shop Channel client", cx, H * 0.17f + 52, theme::textMuted, Align::Center);
+		// Increment 9: the lines of this screen are at fixed offsets (+ 52).
+		ui.t.draw(Font::Bold, textsize::pt(Role::Logo), "OpenShop", cx, H * 0.17f, theme::text, Align::Center);
+		ui.t.draw(Font::Medium, textsize::pt(Role::Emphasis), "Open Shop Channel client", cx, H * 0.17f + 52, theme::textMuted, Align::Center);
 
 		if (failed_) {
 			drawError(app, ui, W, H);
 		} else {
 			const float sy = H * 0.52f;
 			ui.g.spinner(cx, sy, 30, ui.time, theme::accent);
-			ui.t.drawIn(Font::Medium, 18, status_, {cx - 240, sy + 52, 480, 28}, theme::textMuted, Align::Center);
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Emphasis), status_, {cx - 240, sy + 52, 480, 28}, theme::textMuted, Align::Center);
 			// The info-chip slot (sy + 90, 32 px high): "<App> keeps downloading in the background" while a Refresh runs over a download (M3 Increment 13b).
 			if (refresh_) {
 				const std::string chip = install::refreshChipText(app.jobs().snapshot());
@@ -96,7 +100,7 @@ public:
 			}
 		}
 
-		ui.t.drawIn(Font::Medium, 14, "Catalog by the Open Shop Channel, OSC Team, Repository Manager",
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), "Catalog by the Open Shop Channel, OSC Team, Repository Manager",
 		            {theme::margin, H - 48, W - 2 * theme::margin, 24}, theme::textMuted, Align::Center);
 	}
 
@@ -159,7 +163,7 @@ private:
 
 	// "Press [B] to cancel", with B on a little key cap.
 	void drawCancelHint(Ui& ui, float cx, float y) {
-		const int size = 14;
+		const int size = textsize::pt(Role::Hint);
 		const float cap = 22, gap = 7;
 		float w1 = (float)ui.t.width(Font::Medium, size, "Press"), w2 = (float)ui.t.width(Font::Medium, size, "to cancel");
 		float x = cx - (w1 + gap + cap + gap + w2) / 2;
@@ -167,23 +171,23 @@ private:
 		Rect k{x + w1 + gap, y, cap, cap};
 		ui.g.fillRoundRect({k.x, k.y + 2, k.w, k.h}, 6, theme::border);
 		ui.g.roundRectBorder(k, 6, 1.5f, theme::border, theme::card);
-		ui.t.drawIn(Font::Bold, 13, "B", k, theme::text, Align::Center);
+		ui.t.drawIn(Font::Bold, textsize::pt(Role::Caption), "B", k, theme::text, Align::Center);
 		ui.t.drawIn(Font::Medium, size, "to cancel", {k.right() + gap, y, w2 + 2, cap}, theme::textMuted);
 	}
 
 	void drawError(App& app, Ui& ui, float W, float H) {
 		const float cx = W / 2;
-		ui.t.draw(Font::Bold, 26, "Could not load the catalog", cx, H * 0.40f, theme::text, Align::Center);
-		auto lines = ui.t.wrap(Font::Medium, 18, error_, (int)W - 160, 4);
-		float lh = (float)ui.t.lineHeight(Font::Medium, 18);
+		ui.t.draw(Font::Bold, textsize::pt(Role::Headline), "Could not load the catalog", cx, H * 0.40f, theme::text, Align::Center);
+		auto lines = ui.t.wrap(Font::Medium, textsize::pt(Role::Emphasis), error_, (int)W - 160, 4);
+		float lh = (float)ui.t.lineHeight(Font::Medium, textsize::pt(Role::Emphasis));
 		float y = H * 0.40f + 48;
 		for (auto& l : lines) {
-			ui.t.draw(Font::Medium, 18, l, cx, y, theme::textMuted, Align::Center);
+			ui.t.draw(Font::Medium, textsize::pt(Role::Emphasis), l, cx, y, theme::textMuted, Align::Center);
 			y += lh;
 		}
 		float by = std::max(y + 28, H * 0.62f), bw = 170, gap = 20;
 		Id retry = makeId("loading:retry");
-		if (pillButton(ui, retry, {cx - bw - gap / 2, by, bw, 48}, "Retry", {.style = Pill::Primary, .fontSize = 19})) {
+		if (pillButton(ui, retry, {cx - bw - gap / 2, by, bw, 48}, "Retry", {.style = Pill::Primary, .fontSize = textsize::pt(Role::Prominent)})) {
 			LOG("Retrying the catalog load");
 			startLoad(app);
 		}
@@ -192,7 +196,7 @@ private:
 		// D-pad / keyboard users can press A straight away. focusForDpad only acts when nothing is focused, no
 		// pointer is aimed and no dialog or fade is on top, so it never fights the user or the HOME dialog.
 		ui.focusForDpad(retry);
-		if (pillButton(ui, exit, {cx + gap / 2, by, bw, 48}, platform::exitLabel(), {.fontSize = 19}))
+		if (pillButton(ui, exit, {cx + gap / 2, by, bw, 48}, platform::exitLabel(), {.fontSize = textsize::pt(Role::Prominent)}))
 			app.quitOrAsk();
 	}
 

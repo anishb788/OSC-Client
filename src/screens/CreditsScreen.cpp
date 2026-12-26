@@ -9,12 +9,15 @@
 #include <string>
 
 #include "App.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "platform/Platform.h"
 #include "screens/CreditsContent.h"
 #include "ui/CreditsLayout.h"
 #include "ui/ScrollPane.h"
 #include "ui/Widgets.h"
+
+using textsize::Role;
 
 namespace {
 using creditslayout::Style;
@@ -48,11 +51,11 @@ public:
 		drawBottomBar(ui);
 		const Rect licenses{W - theme::margin - kLicensesW, H - theme::bottomBarH + 12, kLicensesW, 40};
 		const Id licensesId = makeId("credits:licenses");
-		if (pillButton(ui, licensesId, licenses, "Licenses", {.fontSize = 17})) app.push(makeLicensesScreen());
+		if (pillButton(ui, licensesId, licenses, "Licenses", {.fontSize = textsize::pt(Role::Control)})) app.push(makeLicensesScreen());
 		ui.setDefaultFocus(licensesId);
 		if (scrolls) {
 			const float x0 = theme::margin + kBackButtonW + 16, x1 = licenses.x - 16;
-			ui.t.drawIn(Font::Medium, 14, platform::scrollHint(), {x0, H - theme::bottomBarH + 12, x1 - x0, 40}, theme::textMuted, Align::Center);
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), platform::scrollHint(), {x0, H - theme::bottomBarH + 12, x1 - x0, 40}, theme::textMuted, Align::Center);
 		}
 		if (backButton(ui)) app.pop();
 	}

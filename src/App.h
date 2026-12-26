@@ -18,6 +18,7 @@
 #include "gfx/Gfx.h"
 #include "gfx/IconCache.h"
 #include "gfx/Text.h"
+#include "gfx/TextSize.h"
 #include "install/AppsDevice.h"
 #include "install/InstalledIndex.h"
 #include "install/FreshApps.h"
@@ -68,7 +69,7 @@ struct Dialog {
 	bool stacked = false;
 	int focusIndex = -1;
 	int maxBodyLines = 6;
-	int bodyPt = 17;                     // the message's font size (the replace question uses 15)
+	int bodyPt = textsize::pt(textsize::Role::Control); // the message's font size (the replace question uses replaceBodyPt())
 	bool noTrim = false;                 // the message is never shortened to fit maxBodyLines (the replace question must show everything that is removed; the caller checked it fits)
 	// Dialogs raised for a job's question (App::raiseConfirmDialog) only: `ownerJob` is the job they belong to (pollConfirmation closes
 	// only a dialog it owns, never a user-opened one) and `armDelayMs` makes the dialog ignore Confirm and pointer clicks for that long

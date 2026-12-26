@@ -4,21 +4,23 @@
 #include <algorithm>
 #include <cmath>
 
+#include "gfx/TextSize.h"
 #include "gfx/Wrap.h"
 
 namespace helplayout {
 
 StyleSpec spec(Style s) {
+	using textsize::Role;
 	switch (s) {
-	case Style::Heading: return {true, 17};
-	case Style::Para: return {false, 15};
-	case Style::Note: return {false, 14};
-	case Style::TableHead: return {true, 13};
-	case Style::Cap: return {true, 13};
-	case Style::Cell: return {false, 13};
-	case Style::Muted: return {false, 13};
+	case Style::Heading: return {true, textsize::pt(Role::Control)};
+	case Style::Para: return {false, textsize::pt(Role::Body)};
+	case Style::Note: return {false, textsize::pt(Role::Hint)};
+	case Style::TableHead: return {true, textsize::pt(Role::Caption)};
+	case Style::Cap: return {true, textsize::pt(Role::Caption)};
+	case Style::Cell: return {false, textsize::pt(Role::Caption)};
+	case Style::Muted: return {false, textsize::pt(Role::Caption)};
 	}
-	return {false, 15};
+	return {false, textsize::pt(Role::Body)};
 }
 
 float lineHeight(Style s) { return std::round((float)spec(s).pt * 1.4f); }

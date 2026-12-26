@@ -15,10 +15,13 @@
 
 #include "App.h"
 #include "audio/Audio.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "install/MyAppsRows.h"
 #include "install/ProgressText.h"
 #include "ui/Widgets.h"
+
+using textsize::Role;
 
 namespace {
 using install::MyAppsRow;
@@ -49,9 +52,9 @@ public:
 		for (int i = 0; i < 2; i++) {
 			const MyAppsTab t = i == 0 ? MyAppsTab::Updates : MyAppsTab::All;
 			const std::string label = install::tabLabel(t, counts_);
-			const float w = (float)ui.t.width(Font::Bold, 15, label) + 40;
+			const float w = (float)ui.t.width(Font::Bold, textsize::pt(Role::Body), label) + 40;
 			toggleIds[i] = makeId("myapps:tab", (uint32_t)i);
-			if (pillButton(ui, toggleIds[i], {tx, ty, w, kToggleH}, label, {.style = t == tab ? Pill::Selected : Pill::Normal, .fontSize = 15}) && t != tab) {
+			if (pillButton(ui, toggleIds[i], {tx, ty, w, kToggleH}, label, {.style = t == tab ? Pill::Selected : Pill::Normal, .fontSize = textsize::pt(Role::Body)}) && t != tab) {
 				chosen_ = t;
 				page_ = 0;
 				slide_ = 0;
@@ -72,7 +75,7 @@ public:
 		std::vector<Id> items; // this page's focusable things, for the focus memory
 		Id firstRow = 0;
 		if (rows_.empty()) {
-			ui.t.drawIn(Font::Medium, 18, emptyText(app, ix, tab), {kSide, top, W - 2 * kSide, 120}, theme::textMuted, Align::Center);
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Emphasis), emptyText(app, ix, tab), {kSide, top, W - 2 * kSide, 120}, theme::textMuted, Align::Center);
 		} else {
 			const size_t first = starts_[page_], last = page_ + 1 < pages ? starts_[page_ + 1] : rows_.size();
 			ui.g.pushClip({0, top - 4, W, bottom - top + 8});
@@ -97,7 +100,7 @@ public:
 		}
 		const std::string pageText = pages > 1 ? "Page " + std::to_string(page_ + 1) + " / " + std::to_string(pages) : std::string();
 		if (!pageText.empty())
-			ui.t.drawIn(Font::Bold, 14, pageText, {W - kSide - 160, ty, 160, kToggleH}, theme::textMuted, Align::Right);
+			ui.t.drawIn(Font::Bold, textsize::pt(Role::Hint), pageText, {W - kSide - 160, ty, 160, kToggleH}, theme::textMuted, Align::Right);
 
 		// Bottom bar: Back, the hint, Update all (N).
 		drawBottomBar(ui);
@@ -111,11 +114,11 @@ public:
 			const Rect ur{W - theme::margin - 176, H - theme::bottomBarH + 12, 176, 40};
 			const Id uid = makeId("myapps:updateall");
 			items.push_back(uid);
-			if (pillButton(ui, uid, ur, install::updateAllLabel((int)targets.size()), {.style = Pill::Primary, .icon = Icon::Download, .fontSize = 16}))
+			if (pillButton(ui, uid, ur, install::updateAllLabel((int)targets.size()), {.style = Pill::Primary, .icon = Icon::Download, .fontSize = textsize::pt(Role::Item)}))
 				(void)app.queueUpdateAll(targets);
 			hintRight = ur.x - 12;
 		}
-		ui.t.drawIn(Font::Medium, 14, "Select an app to see details or delete", {hintX, H - theme::bottomBarH + 12, std::max(0.0f, hintRight - hintX), 40}, theme::textMuted);
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), "Select an app to see details or delete", {hintX, H - theme::bottomBarH + 12, std::max(0.0f, hintRight - hintX), 40}, theme::textMuted);
 
 		// Focus: the first row (else the active toggle) is where the D-pad starts. After a dialog closes the item that had focus gets it back.
 		ui.setDefaultFocus(firstRow ? firstRow : toggleIds[tab == MyAppsTab::Updates ? 0 : 1]);
@@ -228,7 +231,7 @@ private:
 			const Rect q{r.x + 10, r.cy() - ih / 2, ih, ih};
 			ui.g.fillRoundRect(q, 10, theme::panel);
 			ui.g.roundRectBorder(q, 10, 1.0f, theme::border, theme::panel);
-			ui.t.drawIn(Font::Bold, 24, "?", q, theme::muted, Align::Center);
+			ui.t.drawIn(Font::Bold, textsize::pt(Role::ScreenTitle), "?", q, theme::muted, Align::Center);
 			tx = q.right() + 14;
 		}
 		const float tw = std::max(0.0f, textRight - tx);
@@ -240,34 +243,35 @@ private:
 			constexpr float bw = 62, bh = 18;
 			if (tw - bw - 8 >= 60) {
 				nameW = tw - bw - 8;
-				const float nx = tx + std::min((float)ui.t.width(Font::Bold, 16, row.name), nameW) + 8;
+				const float nx = tx + std::min((float)ui.t.width(Font::Bold, textsize::pt(Role::Item), row.name), nameW) + 8;
 				const Rect b{nx, r.y + 8, bw, bh};
 				ui.g.fillRoundRect(b, 6, theme::orange);
-				ui.t.drawIn(Font::Bold, 11, "UPDATE", b, theme::white, Align::Center);
+				ui.t.drawIn(Font::Bold, textsize::pt(Role::Tiny), "UPDATE", b, theme::white, Align::Center);
 			}
 		}
-		ui.t.drawIn(Font::Bold, 16, row.name, {tx, r.y + 5, nameW, 22}, nameColour);
+		// Increment 9: the name box (22) and the second line are at fixed offsets in a fixed row.
+		ui.t.drawIn(Font::Bold, textsize::pt(Role::Item), row.name, {tx, r.y + 5, nameW, 22}, nameColour);
 
 		const Rect line2{tx, r.y + 30, tw, 18};
 		if (deleting) {
-			ui.t.drawIn(Font::Bold, 13, "Deleting…", line2, theme::orange);
+			ui.t.drawIn(Font::Bold, textsize::pt(Role::Caption), "Deleting…", line2, theme::orange);
 		} else if (update) {
 			// "v1.0 → v1.1 · 19.4 MB": the new version in bold.
 			const std::string had = (row.installed.empty() ? std::string("unknown") : row.installed) + " → ";
-			const float hw = (float)ui.t.width(Font::Medium, 13, had);
-			ui.t.drawIn(Font::Medium, 13, had, {line2.x, line2.y, std::min(hw + 2, line2.w), line2.h}, theme::textMuted);
+			const float hw = (float)ui.t.width(Font::Medium, textsize::pt(Role::Caption), had);
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), had, {line2.x, line2.y, std::min(hw + 2, line2.w), line2.h}, theme::textMuted);
 			if (line2.w - hw > 30) {
-				const float vw = (float)ui.t.width(Font::Bold, 13, row.available);
-				ui.t.drawIn(Font::Bold, 13, row.available, {line2.x + hw, line2.y, std::min(vw + 2, line2.w - hw), line2.h}, theme::text);
+				const float vw = (float)ui.t.width(Font::Bold, textsize::pt(Role::Caption), row.available);
+				ui.t.drawIn(Font::Bold, textsize::pt(Role::Caption), row.available, {line2.x + hw, line2.y, std::min(vw + 2, line2.w - hw), line2.h}, theme::text);
 				if (!row.sizeText.empty() && line2.w - hw - vw > 40)
-					ui.t.drawIn(Font::Medium, 13, "· " + row.sizeText, {line2.x + hw + vw + 6, line2.y, line2.w - hw - vw - 6, line2.h}, theme::textMuted);
+					ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), "· " + row.sizeText, {line2.x + hw + vw + 6, line2.y, line2.w - hw - vw - 6, line2.h}, theme::textMuted);
 			}
 		} else if (notIn) {
 			std::string where = std::string(install::deviceId(app.appsDevice())) + ":/apps/" + row.dir;
 			if (!row.installed.empty()) where = row.installed + " · " + where;
-			ui.t.drawIn(Font::Medium, 13, where, line2, theme::textMuted);
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), where, line2, theme::textMuted);
 		} else {
-			ui.t.drawIn(Font::Medium, 13, row.installed.empty() ? std::string("Installed") : row.installed, line2, theme::textMuted);
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), row.installed.empty() ? std::string("Installed") : row.installed, line2, theme::textMuted);
 		}
 
 		// Activation. The pill wins over the row it sits on.
@@ -286,14 +290,14 @@ private:
 
 	// The Update pill, or, once this app has a job in the line, the Queued pill / the progress capsule (the same item id, so the focus stays).
 	bool drawAction(Ui& ui, Id id, Rect r, const install::SnapshotPick& pick) {
-		if (!pick.in.hasActive) return pillButton(ui, id, r, "Update", {.style = Pill::Primary, .icon = Icon::Download, .fontSize = 16});
+		if (!pick.in.hasActive) return pillButton(ui, id, r, "Update", {.style = Pill::Primary, .icon = Icon::Download, .fontSize = textsize::pt(Role::Item)});
 		const install::ActiveJob& a = pick.in.active;
 		if (a.state == install::JobState::Queued && !a.cancelling) {
 			const std::string label = a.position >= 0 ? "Queued · " + install::ordinal(a.position + 1) : std::string("Queued");
-			return pillButton(ui, id, r, label, {.fontSize = 14});
+			return pillButton(ui, id, r, label, {.fontSize = textsize::pt(Role::Hint)});
 		}
 		const install::PrimaryView pv = install::primaryView(pick.in);
-		return progressCapsule(ui, id, r, pv.label, pv.fraction, pv.chip, 13);
+		return progressCapsule(ui, id, r, pv.label, pv.fraction, pv.chip, textsize::pt(Role::Caption));
 	}
 
 	// The Update pill: the single-Update path (pre-flight, flag confirmation, the copied JobSpec). With a job already in line it opens Downloads instead.

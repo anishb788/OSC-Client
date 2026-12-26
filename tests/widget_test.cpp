@@ -12,6 +12,7 @@
 #include "audio/Audio.h"
 #include "gfx/Gfx.h"
 #include "gfx/Text.h"
+#include "gfx/TextSize.h"
 #include "install/Messages.h"
 #include "screens/CreditsContent.h"
 #include "screens/LicenseContent.h"
@@ -125,7 +126,7 @@ std::string wrappedTrim(Text& t, const install::ConfirmText& c, size_t* bodyLine
 		const size_t br = c.message.find("\n\n", at);
 		const std::string part = c.message.substr(at, br == std::string::npos ? br : br - at);
 		if (!part.empty()) {
-			const std::vector<std::string> v = t.wrap(Font::Medium, install::kReplaceBodyPt, part, install::kReplaceBodyW, 0);
+			const std::vector<std::string> v = t.wrap(Font::Medium, install::replaceBodyPt(), part, install::kReplaceBodyW, 0);
 			total += v.size();
 			for (const std::string& l : v) all += l;
 		}
@@ -199,6 +200,23 @@ void testReplaceNeverTrimmed() {
 		CHECK(last >= 40);
 	}
 }
+// M4 Increment 8: every role is today's size at scale 1, and setScale() reaches pt(), the pure layouts and the default button label.
+void testTextSizeRoles() {
+	using textsize::Role;
+	const std::pair<Role, int> sizes[] = {{Role::Tiny, 11}, {Role::Micro, 12}, {Role::Caption, 13}, {Role::Hint, 14}, {Role::Body, 15}, {Role::Item, 16},
+	                                      {Role::Control, 17}, {Role::Emphasis, 18}, {Role::Prominent, 19}, {Role::Action, 20}, {Role::DialogTitle, 22},
+	                                      {Role::ScreenTitle, 24}, {Role::Headline, 26}, {Role::Logo, 40}};
+	CHECK(textsize::scale() == 1.0f);
+	for (const auto& [role, pt] : sizes) CHECK(textsize::pt(role) == pt);
+	CHECK(licenselayout::lineH() == 20.0f);
+	textsize::setScale(1.2f);
+	CHECK(textsize::pt(Role::Body) == 18);
+	CHECK(settingsrows::subtitlePt() == 17);
+	CHECK(licenselayout::lineH() == std::round(17 * 1.4f));
+	CHECK(PillSpec{}.fontSize == 22);
+	textsize::setScale(1.0f);
+}
+
 } // namespace
 
 // M4 Increment 4a: the Settings row through the real Text. The music subtitle wraps to two lines at 854 and still fits two lines at 640 (never cut with
@@ -224,9 +242,9 @@ void testSettingRowSubtitle() {
 	const std::string sub = row.subtitleText();
 	const int w854 = (int)textWidth(854 - 2 * columnInset(854), Kind::Switch);
 	const int w640 = (int)textWidth(640 - 2 * columnInset(640), Kind::Switch);
-	CHECK(env.t.wrap(Font::Medium, kSubtitlePt, sub, w854, 0).size() == 2); // the approved look: two lines at 16:9
-	CHECK(env.t.wrap(Font::Medium, kSubtitlePt, sub, w640, 0).size() <= 2); // 4:3: nothing cut
-	CHECK(env.t.width(Font::Bold, kTitlePt, row.title) <= w640);
+	CHECK(env.t.wrap(Font::Medium, subtitlePt(), sub, w854, 0).size() == 2); // the approved look: two lines at 16:9
+	CHECK(env.t.wrap(Font::Medium, subtitlePt(), sub, w640, 0).size() <= 2); // 4:3: nothing cut
+	CHECK(env.t.width(Font::Bold, titlePt(), row.title) <= w640);
 }
 
 // M4 Increment 28: the Show apps on row's two labels fit their column, and its subtitles fit two lines, at 4:3 and 16:9 with the real font.
@@ -236,10 +254,10 @@ void testAppsDeviceRowFits() {
 	for (float W : {854.0f, 640.0f}) {
 		const int tw = (int)textWidth(W - 2 * columnInset(W), Kind::Switch, kSwitchLabelWideW);
 		for (const char* sub : {kAppsDeviceSubtitle, kAppsDeviceNoUsb, kAppsDeviceNoSd, kAppsDeviceNone, kAppsDeviceBusy, kAppsDeviceNotSaved})
-			CHECK(env.t.wrap(Font::Medium, kSubtitlePt, sub, tw, 0).size() <= 2);
-		CHECK(env.t.width(Font::Bold, kTitlePt, "Show apps on") <= tw);
+			CHECK(env.t.wrap(Font::Medium, subtitlePt(), sub, tw, 0).size() <= 2);
+		CHECK(env.t.width(Font::Bold, titlePt(), "Show apps on") <= tw);
 	}
-	for (const char* label : {"SD card", "USB drive"}) CHECK(env.t.width(Font::Bold, kLabelPt, label) <= kSwitchLabelWideW);
+	for (const char* label : {"SD card", "USB drive"}) CHECK(env.t.width(Font::Bold, labelPt(), label) <= kSwitchLabelWideW);
 }
 
 // M4 Increment 27: the Catalog rows' titles fit their column (never cut with "...") and their subtitles fit two lines, at 4:3 and 16:9.
@@ -249,8 +267,8 @@ void testCatalogRowsFit() {
 	for (float W : {854.0f, 640.0f}) {
 		const int tw = (int)textWidth(W - 2 * columnInset(W), Kind::Switch);
 		for (const SettingRow& r : {makeShowDeprecatedRow({}), makeShowUnsupportedRow({})}) {
-			const int titleW = env.t.width(Font::Bold, kTitlePt, r.title);
-			const size_t lines = env.t.wrap(Font::Medium, kSubtitlePt, r.subtitleText(), tw, 0).size();
+			const int titleW = env.t.width(Font::Bold, titlePt(), r.title);
+			const size_t lines = env.t.wrap(Font::Medium, subtitlePt(), r.subtitleText(), tw, 0).size();
 			std::printf("catalog row %s at %g: title %d of %d px, subtitle %zu line(s)\n", r.id.c_str(), W, titleW, tw, lines);
 			CHECK(titleW <= tw);
 			CHECK(lines <= 2);
@@ -264,8 +282,8 @@ void testCreditsAndLicenses() {
 	using namespace settingsrows;
 	Env env;
 	const int w640 = (int)textWidth(640 - 2 * columnInset(640), Kind::Navigate);
-	CHECK(env.t.wrap(Font::Medium, kSubtitlePt, kCreditsSubtitle, w640, 0).size() <= 2);
-	CHECK(env.t.width(Font::Bold, kTitlePt, "Credits") <= w640);
+	CHECK(env.t.wrap(Font::Medium, subtitlePt(), kCreditsSubtitle, w640, 0).size() <= 2);
+	CHECK(env.t.width(Font::Bold, titlePt(), "Credits") <= w640);
 
 	Text* text = &env.t;
 	auto measure = [text](creditslayout::Style st, std::string_view str) {
@@ -285,7 +303,7 @@ void testCreditsAndLicenses() {
 	}
 
 	// Every licence text with the real font, at 640 and 854: each line fits, and a screenful of lines makes a screenful of textures.
-	auto flowMeasure = [text](std::string_view str) { return text->width(Font::Medium, licenselayout::kPt, str); };
+	auto flowMeasure = [text](std::string_view str) { return text->width(Font::Medium, licenselayout::pointSize(), str); };
 	for (int i = 0; i < licensecontent::count(); i++) {
 		for (float screenW : {640.0f, 854.0f}) {
 			const float width = screenW - 254 - 24 - 2 * 14 - scrollpane::kScrollGap;   // the Licenses card, less its side padding and the scroll gap (334 - 8 wide at 640)
@@ -300,7 +318,7 @@ void testCreditsAndLicenses() {
 			if (i == 0 && screenW == 640.0f) {
 				const size_t before = env.t.cacheCount();
 				for (int k = 100; k < 100 + 16 && k < (int)f.lines().size(); k++)
-					if (!f.lines()[(size_t)k].text.empty()) env.t.draw(Font::Medium, licenselayout::kPt, f.lines()[(size_t)k].text, 0, 0, theme::text);
+					if (!f.lines()[(size_t)k].text.empty()) env.t.draw(Font::Medium, licenselayout::pointSize(), f.lines()[(size_t)k].text, 0, 0, theme::text);
 				CHECK(env.t.cacheCount() - before <= 16);
 			}
 		}
@@ -511,10 +529,10 @@ void testPlayerTextFits() {
 		for (const char* label : {kMusicVolumeTitle, kSfxVolumeTitle}) CHECK(env.t.width(Font::Bold, 15, label) <= l.music.label.w);
 		CHECK(env.t.wrap(Font::Medium, 14, kMusicHintNoFile, (int)l.name.w - 64, 0).size() <= 2);
 		const int tw = (int)textWidth(W - 2 * columnInset(W), Kind::Navigate);
-		CHECK(env.t.wrap(Font::Medium, kSubtitlePt, kMusicHintNoFile, tw, 0).size() <= 2);
-		for (const SettingRow& r : {makeMusicRow({}), makeResetRow({})}) CHECK(env.t.width(Font::Bold, kTitlePt, r.title) <= tw);
-		const std::string cut = env.t.ellipsize(Font::Medium, kSubtitlePt, kNowPlaying + kLong + kLong + ".mp3", tw);
-		CHECK(env.t.width(Font::Medium, kSubtitlePt, cut) <= tw);
+		CHECK(env.t.wrap(Font::Medium, subtitlePt(), kMusicHintNoFile, tw, 0).size() <= 2);
+		for (const SettingRow& r : {makeMusicRow({}), makeResetRow({})}) CHECK(env.t.width(Font::Bold, titlePt(), r.title) <= tw);
+		const std::string cut = env.t.ellipsize(Font::Medium, subtitlePt(), kNowPlaying + kLong + kLong + ".mp3", tw);
+		CHECK(env.t.width(Font::Medium, subtitlePt(), cut) <= tw);
 	}
 }
 
@@ -633,6 +651,7 @@ void testPlayerGrid() {
 }
 
 int main() {
+	testTextSizeRoles();
 	SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
 	testHoverMakesNoText();
 	testGrowingWidthMakesText();

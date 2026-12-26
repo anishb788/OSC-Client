@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "install/Messages.h"
 
+#include "gfx/TextSize.h"
 #include "gfx/Wrap.h"
 #include "install/Rules.h" // foldKey
 
@@ -309,7 +310,7 @@ ConfirmText replaceConfirmText(const std::string& newName, const ReplaceOwner& o
 }
 
 bool replaceTextFits(const ConfirmText& t) {
-	return linesNeeded(t.message, kReplaceBodyPt, kReplaceBodyW) <= (size_t)kReplaceBodyLines && linesNeeded(t.footnote, 15, kReplaceBodyW) <= 1;
+	return linesNeeded(t.message, replaceBodyPt(), kReplaceBodyW) <= (size_t)kReplaceBodyLines && linesNeeded(t.footnote, textsize::pt(textsize::Role::Body), kReplaceBodyW) <= 1;
 }
 
 ReplaceStep nextReplaceStep(const std::string& newName, const std::vector<ReplaceOwner>& owners, const std::vector<std::string>& confirmed, Device device, const std::string& deviceIdText) {
@@ -344,7 +345,7 @@ std::string replaceFileOnlyText(const std::vector<ReplaceOwner>& claimants, cons
 		names += (i == 0 ? "" : i + 1 == claimants.size() ? " and " : ", ") + n;
 	}
 	s += std::string(" Delete ") + (claimants.size() == 1 ? names : "them") + " first, then try again. Nothing was changed.";
-	if (linesNeeded(s, 17, kReplaceBodyW) <= 6) return s; // as the notice dialog (17 pt, 6 lines) shows it
+	if (linesNeeded(s, textsize::pt(textsize::Role::Control), kReplaceBodyW) <= 6) return s; // as the notice dialog (17 pt, 6 lines) shows it
 	// One message, said without the names when they would not fit.
 	return (claimants.size() == 1 ? std::string("Another app also keeps files in a folder this app needs. Delete it")
 	                              : std::to_string(claimants.size()) + " apps also keep files in folders this app needs. Delete them") +

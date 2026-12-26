@@ -22,6 +22,7 @@
 #include "core/NameRules.h"
 #include "core/PerfPhase.h"
 #include "core/Version.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "install/ConfirmFlow.h"
 #include "install/DeleteRunner.h"
@@ -37,6 +38,8 @@
 #include "ui/Widgets.h"
 
 #include <zip.h>
+
+using textsize::Role;
 
 #ifdef OPENSHOP_DEBUGTOOLS
 static int gExitWatch = 0;           // exitwatch= from devstart (0 off, 1 write only when slow or stuck, 2 write every tick); set by init(), read by handOver(). Always 0 in exit-test mode.
@@ -897,7 +900,7 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 			d.focusIndex = 0;    // Cancel is focused: a stray A press removes nothing
 			d.primaryIndex = 1;
 			d.maxBodyLines = install::kReplaceBodyLines;
-			d.bodyPt = install::kReplaceBodyPt;
+			d.bodyPt = install::replaceBodyPt();
 			d.noTrim = true;     // checked above: it fits, and it is never cut
 			d.pausesMusic = false;
 			d.armDelayMs = kConfirmArmMs; // the press that opened the dialog must not answer it
@@ -1334,7 +1337,7 @@ void App::raiseConfirmDialog(const install::JobView& v) {
 	d.primaryIndex = 1;
 	d.maxBodyLines = v.confirm.replaceApps.empty() ? 10 : install::kReplaceBodyLines; // (the replace question is longer)
 	if (!v.confirm.replaceApps.empty()) {
-		d.bodyPt = install::kReplaceBodyPt; // a smaller body keeps all of it on the screen; the job checked it fits (it refuses before asking when it does not) and it is never trimmed
+		d.bodyPt = install::replaceBodyPt(); // a smaller body keeps all of it on the screen; the job checked it fits (it refuses before asking when it does not) and it is never trimmed
 		d.noTrim = true;
 	}
 	const install::JobId id = v.id;
@@ -1873,7 +1876,7 @@ void App::run() {
 			// Exit-test mode: which run this is. Top-left, 28 px from the left edge (inside the overscan margin), in the 14 px strip between the top bar's
 			// title (24 px, centred in the 56 px bar) and the bar's bottom line; the top-right holds the bar's buttons and the bottom-left Exit buttons.
 			// Small muted text with no background, so it never hides anything.
-			text.draw(Font::Medium, 11, gExitTestLabel, 28, (float)theme::topBarH - 15, theme::textMuted, Align::Left);
+			text.draw(Font::Medium, textsize::pt(Role::Tiny), gExitTestLabel, 28, (float)theme::topBarH - 15, theme::textMuted, Align::Left);
 		}
 #endif
 		if (fade > 0) gfx.fillRect({0, 0, (float)gfx.width(), (float)gfx.height()}, theme::white.withAlpha(fade));
@@ -2039,7 +2042,7 @@ void App::drawDebugOverlay(double frameMs) {
 		st.net = worker_.netStats(); // main-thread data, filled by drainResults(): no lock
 		overlay_.rebuild(st, kAppName, OPENSHOP_VERSION, kBuildTime);
 	}
-	constexpr int kPt = 12;
+	const int kPt = textsize::pt(Role::Micro);
 	constexpr float kPad = 8, kInset = 20; // top left, kInset from both edges so the box stays inside a TV's overscan
 	const float lineH = (float)text.lineHeight(Font::Medium, kPt);
 	float w = 0;
@@ -2101,13 +2104,13 @@ void App::drawDialog() {
 		}
 	}
 	std::vector<std::string> warnLines, footLines, leadLines;
-	if (d.kind == Dialog::Kind::Message && !d.lead.empty()) leadLines = text.wrap(Font::Bold, 17, d.lead, bodyW - 30, 3);
+	if (d.kind == Dialog::Kind::Message && !d.lead.empty()) leadLines = text.wrap(Font::Bold, textsize::pt(Role::Control), d.lead, bodyW - 30, 3);
 	if (d.kind == Dialog::Kind::Message) {
-		if (!d.warning.empty()) warnLines = text.wrap(Font::Medium, 17, d.warning, bodyW, 6);
-		if (!d.footnote.empty()) footLines = text.wrap(Font::Medium, 15, d.footnote, bodyW, 2);
+		if (!d.warning.empty()) warnLines = text.wrap(Font::Medium, textsize::pt(Role::Control), d.warning, bodyW, 6);
+		if (!d.footnote.empty()) footLines = text.wrap(Font::Medium, textsize::pt(Role::Body), d.footnote, bodyW, 2);
 	}
 	float lh = (float)text.lineHeight(Font::Medium, bodyPt);
-	const float lhFoot = (float)text.lineHeight(Font::Medium, 15);
+	const float lhFoot = (float)text.lineHeight(Font::Medium, textsize::pt(Role::Body));
 	// Paragraph gaps only between paragraphs that exist.
 	size_t msgLines = 0;
 	for (auto& v : paras) msgLines += v.size();
@@ -2118,6 +2121,7 @@ void App::drawDialog() {
 	float bodyH = leadLines.size() * lh + gapLead + msgLines * lh + gapParas + warnLines.size() * lh + footLines.size() * lhFoot + gapWarn + gapFoot + (d.kind == Dialog::Kind::Progress ? 56 : 0);
 	const int nButtons = (int)d.buttons.size();
 	const float buttonsH = d.stacked && d.kind == Dialog::Kind::Message ? nButtons * 46.0f + (nButtons - 1) * 10.0f : 46.0f;
+	// Increment 9: the title box is 34 px (not the line height, 31) and the buttons are 46 px; the body already follows lineHeight.
 	float ph = 34 + 34 + 12 + bodyH + 26 + buttonsH + 24;
 	if (d.kind == Dialog::Kind::Progress && !d.cancellable) ph -= 46;
 	float scale = 0.92f + 0.08f * a;
@@ -2126,16 +2130,16 @@ void App::drawDialog() {
 	gfx.softShadow(p, 22, 2.0f);
 	gfx.roundRectBorder(p, 22, 2, theme::border, theme::card);
 	float y = p.y + 30;
-	text.drawIn(Font::Bold, 22, d.title, {p.x + 32, y, p.w - 64, 34}, theme::text, Align::Center);
+	text.drawIn(Font::Bold, textsize::pt(Role::DialogTitle), d.title, {p.x + 32, y, p.w - 64, 34}, theme::text, Align::Center);
 	y += 34 + 12;
 	if (!leadLines.empty()) {
 		// The icon sits left of the first line, the block is centred as a whole: widest line + icon.
 		float widest = 0;
-		for (auto& l : leadLines) widest = std::max(widest, (float)text.width(Font::Bold, 17, l));
+		for (auto& l : leadLines) widest = std::max(widest, (float)text.width(Font::Bold, textsize::pt(Role::Control), l));
 		const float blockW = widest + 30, x0 = p.cx() - blockW / 2;
 		gfx.icon(Icon::Warning, {x0, y + (lh - 20) / 2, 20, 20}, theme::warn);
 		for (auto& l : leadLines) {
-			text.draw(Font::Bold, 17, l, x0 + 30, y, theme::text, Align::Left);
+			text.draw(Font::Bold, textsize::pt(Role::Control), l, x0 + 30, y, theme::text, Align::Left);
 			y += lh;
 		}
 		y += gapLead;
@@ -2151,7 +2155,7 @@ void App::drawDialog() {
 	};
 	auto drawWarn = [&] {
 		for (auto& l : warnLines) {
-			text.draw(Font::Medium, 17, l, p.cx(), y, theme::warn, Align::Center);
+			text.draw(Font::Medium, textsize::pt(Role::Control), l, p.cx(), y, theme::warn, Align::Center);
 			y += lh;
 		}
 	};
@@ -2160,7 +2164,7 @@ void App::drawDialog() {
 	else { drawParas(); y += gapWarn; drawWarn(); }
 	y += gapFoot;
 	for (auto& l : footLines) {
-		text.draw(Font::Medium, 15, l, p.cx(), y, theme::textMuted, Align::Center);
+		text.draw(Font::Medium, textsize::pt(Role::Body), l, p.cx(), y, theme::textMuted, Align::Center);
 		y += lhFoot;
 	}
 

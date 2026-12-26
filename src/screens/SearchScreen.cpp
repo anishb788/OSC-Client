@@ -4,8 +4,11 @@
 #include "App.h"
 #include "audio/Audio.h"
 #include "core/Log.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "ui/Widgets.h"
+
+using textsize::Role;
 
 namespace {
 const char* const kRows[] = {"1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-.+"};
@@ -45,21 +48,21 @@ public:
 		ui.g.icon(Icon::Search, {field.x + 14, field.cy() - 12, 24, 24}, theme::accent);
 		float tx = field.x + 48;
 		if (query.empty()) {
-			ui.t.drawIn(Font::Medium, 19, "Type to search…", {tx, field.y, field.w - 160, field.h}, theme::textMuted);
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Prominent), "Type to search…", {tx, field.y, field.w - 160, field.h}, theme::textMuted);
 		} else {
 			std::string shown = query;
 			int maxW = (int)field.w - 200;
 			// Trim from the left, one whole character at a time.
-			while (ui.t.width(Font::Bold, 20, shown) > maxW && shown.size() > 1) {
+			while (ui.t.width(Font::Bold, textsize::pt(Role::Action), shown) > maxW && shown.size() > 1) {
 				size_t cut = 1;
 				while (cut < shown.size() && ((unsigned char)shown[cut] & 0xC0) == 0x80) cut++;
 				shown.erase(0, cut);
 			}
-			int w = ui.t.draw(Font::Bold, 20, shown, tx, field.cy() - ui.t.lineHeight(Font::Bold, 20) / 2.0f, theme::text);
+			int w = ui.t.draw(Font::Bold, textsize::pt(Role::Action), shown, tx, field.cy() - ui.t.lineHeight(Font::Bold, textsize::pt(Role::Action)) / 2.0f, theme::text);
 			if (std::fmod(ui.time, 1.0) < 0.55) ui.g.fillRect({tx + w + 2, field.y + 12, 2, field.h - 24}, theme::accent);
 		}
 		std::string count = query.empty() ? "" : formatCount((uint32_t)results.size()) + (results.size() == 1 ? " match" : " matches");
-		ui.t.drawIn(Font::Medium, 15, count, {field.right() - 150, field.y, 132, field.h}, theme::textMuted, Align::Right);
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Body), count, {field.right() - 150, field.y, 132, field.h}, theme::textMuted, Align::Right);
 
 		// Keyboard.
 		float ky = field.bottom() + 14, gap = 6;
@@ -89,7 +92,7 @@ public:
 		if (key(ui, makeId("key:clear"), {bx, by, wide, kh}, "Clear")) { query.clear(); update(app); }
 		bx += wide + gap;
 		bool submit = pillButton(ui, makeId("key:go"), {bx, by, wide, kh}, "Search",
-		                         {.style = Pill::Primary, .icon = Icon::Search, .fontSize = 16,
+		                         {.style = Pill::Primary, .icon = Icon::Search, .fontSize = textsize::pt(Role::Item),
 		                          .radius = 10}); // radius 10 like the other keys
 		if (enterSubmits) submit = true;
 
@@ -104,7 +107,7 @@ public:
 
 		drawBottomBar(ui);
 		if (backButton(ui)) app.pop();
-		ui.t.drawIn(Font::Medium, 14, "+ searches", {W - theme::margin - 300, H - theme::bottomBarH + 12, 300, 40},
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), "+ searches", {W - theme::margin - 300, H - theme::bottomBarH + 12, 300, 40},
 		            theme::textMuted, Align::Right);
 		if (ui.pressed(BTN_PLUS) && !query.empty() && !results.empty()) openResults(app);
 	}
@@ -117,7 +120,7 @@ private:
 	// A keyboard key: a glossy rounded-rectangle button (pillButton, radius 10); `on` draws it latched (Shift).
 	bool key(Ui& ui, Id id, Rect r, const std::string& label, bool on = false) {
 		return pillButton(ui, id, r, label,
-		                  {.style = on ? Pill::Selected : Pill::Normal, .fontSize = label.size() == 1 ? 20 : 15,
+		                  {.style = on ? Pill::Selected : Pill::Normal, .fontSize = textsize::pt(label.size() == 1 ? Role::Action : Role::Body), // Increment 9: the keys are a fixed grid
 		                   .radius = 10});
 	}
 

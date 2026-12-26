@@ -9,12 +9,15 @@
 #include <string>
 
 #include "App.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "platform/Platform.h"
 #include "screens/HelpContent.h"
 #include "ui/HelpLayout.h"
 #include "ui/ScrollPane.h"
 #include "ui/Widgets.h"
+
+using textsize::Role;
 
 namespace {
 using helpcontent::Topic;
@@ -39,7 +42,7 @@ public:
 			pillId[i] = makeId("help:topic", (uint32_t)i);
 			const Rect r{kTopicX, kTop + (float)i * (kTopicH + kTopicGap), kTopicW, kTopicH};
 			if (pillButton(ui, pillId[i], r, helpcontent::topicTitle((Topic)i),
-			               {.style = i == selected_ ? Pill::Selected : Pill::Normal, .fontSize = 17, .leftAlign = true, .padLeft = 18}))
+			               {.style = i == selected_ ? Pill::Selected : Pill::Normal, .fontSize = textsize::pt(Role::Control), .leftAlign = true, .padLeft = 18}))
 				clicked = i;
 		}
 		// Left from the card lands on the nearest pill; send it to the topic being shown instead.
@@ -100,7 +103,7 @@ public:
 			inContent_ = false;
 		}
 		if (scrolls)
-			ui.t.drawIn(Font::Medium, 14, platform::scrollHint(), {W - theme::margin - 320, H - theme::bottomBarH + 12, 320, 40}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), platform::scrollHint(), {W - theme::margin - 320, H - theme::bottomBarH + 12, 320, 40}, theme::textMuted,
 			            Align::Right);
 		if (back) app.pop();
 	}

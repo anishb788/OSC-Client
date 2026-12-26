@@ -9,8 +9,11 @@
 #include "catalog/Catalog.h"
 #include "gfx/IconCache.h"
 #include "gfx/Text.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "ui/TopBarLayout.h"
+
+using textsize::Role;
 
 void drawCard(Ui& ui, Rect r, float hov, float radius) {
 	Rect g = r.inset(-2.5f * hov);
@@ -55,7 +58,7 @@ bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& s
 	// Optional trailing badge ("2 updates"): white bold text on orange, 8 px from the right edge.
 	float badgeW = 0;
 	if (!spec.badge.empty()) {
-		const int bs = 13;
+		const int bs = textsize::pt(Role::Caption);
 		badgeW = (float)ui.t.width(Font::Bold, bs, spec.badge) + 20;
 		Rect b{g.right() - 8 - badgeW, g.cy() - 13 + spec.contentDy, badgeW, 26};
 		ui.g.fillRoundRect(b, 13, theme::orange);
@@ -107,7 +110,7 @@ bool progressCapsule(Ui& ui, Id id, Rect r, std::string_view label, float fracti
 	float right = g.right() - 14;
 	float labelW = r.w - 18 - 14; // the label's width from the capsule at rest, not the hover-grown g (see pillButton)
 	if (!chip.empty()) {
-		const int cs = std::max(12, fontSize - 3);
+		const int cs = std::max(textsize::pt(Role::Micro), fontSize - 3);
 		const float cw = std::max(46.0f, (float)ui.t.width(Font::Bold, cs, chip) + 16);
 		const Rect c{right - cw, g.cy() - 14, cw, 28};
 		ui.g.roundRectBorder(c, 14, 1.5f, Color{185, 199, 210}, theme::white);
@@ -139,7 +142,7 @@ void drawToast(Ui& ui, const toasts::Toast& t, float presence) {
 	const float textX0 = kPadL + kBadge + kGap;
 	const float maxW = std::min(W - 2.0f * theme::margin, 600.0f);
 	const int textMax = std::max(40, (int)(maxW - textX0 - kPadR));
-	const int titleSize = 16, detailSize = 13;
+	const int titleSize = textsize::pt(Role::Item), detailSize = textsize::pt(Role::Caption); // Increment 9: kH and the two line boxes below are fixed
 	const std::string title = ui.t.ellipsize(Font::Bold, titleSize, t.title, textMax);
 	const std::string detail = ui.t.ellipsize(Font::Medium, detailSize, t.detail, textMax);
 	const float tw = (float)std::max(ui.t.width(Font::Bold, titleSize, title), detail.empty() ? 0 : ui.t.width(Font::Medium, detailSize, detail));
@@ -162,6 +165,7 @@ void drawToast(Ui& ui, const toasts::Toast& t, float presence) {
 	if (detail.empty()) {
 		ui.t.drawIn(Font::Bold, titleSize, title, {tx, r.y, tw + 2, kH}, theme::text.withAlpha(a));
 	} else {
+		// Increment 9: fixed line boxes (22, 18) in a 48 px toast.
 		ui.t.drawIn(Font::Bold, titleSize, title, {tx, r.y + 4, tw + 2, 22}, theme::text.withAlpha(a));
 		ui.t.drawIn(Font::Medium, detailSize, detail, {tx, r.y + 25, tw + 2, 18}, theme::textMuted.withAlpha(a));
 	}
@@ -169,12 +173,12 @@ void drawToast(Ui& ui, const toasts::Toast& t, float presence) {
 
 bool iconCapsule(Ui& ui, Id id, Rect r, Icon icon, bool enabled, bool reportInert) {
 	return pillButton(ui, id, r, {},
-	                  {.style = enabled ? Pill::Normal : Pill::Disabled, .icon = icon, .fontSize = 16,
+	                  {.style = enabled ? Pill::Normal : Pill::Disabled, .icon = icon, .fontSize = textsize::kIconSmall,
 	                   .iconColor = enabled ? theme::accentDark : theme::muted, .reportInert = reportInert});
 }
 
 float sectionLabel(Ui& ui, float x, float y, std::string_view text) {
-	constexpr int kSize = 13;
+	const int kSize = textsize::pt(Role::Caption);
 	constexpr float kSpacing = 1.6f;
 	constexpr Color kColour{0, 110, 153}; // #006E99
 	float cx = x;
@@ -243,7 +247,7 @@ static void drawIconPlaceholder(Ui& ui, const AppEntry& app, Rect r) {
 	const Gfx::GradStop stops[2] = {{0, top}, {1, bottom}};
 	ui.g.gradientRoundRect(r.inset(1), std::max(0.0f, rad - 1), stops, 2);
 	ui.g.fillRoundRect({r.x + 3, r.y + 2, r.w - 6, r.h * 0.4f}, rad * 0.8f, Color{255, 255, 255, 40});
-	int size = std::max(10, (int)(r.h * 0.36f));
+	int size = std::max(10, (int)(r.h * 0.36f)); // from the icon box, not a role: it follows the box
 	ui.t.drawIn(Font::Bold, size, app.name, r.inset(r.h * 0.18f, 0), theme::white, Align::Center);
 }
 
@@ -260,17 +264,18 @@ void drawAppIcon(Ui& ui, const AppEntry& app, Rect r) {
 }
 
 namespace {
-constexpr int kChipFont = 13;
+int chipFont() { return textsize::pt(textsize::Role::Caption); }
 constexpr float kChipPad = 9, kChipIconW = 14, kChipIconGap = 5;
 } // namespace
 
 float chipWidth(Ui& ui, std::string_view label, bool hasIcon) {
-	return kChipPad * 2 + (hasIcon ? kChipIconW + kChipIconGap : 0) + ui.t.width(Font::Bold, kChipFont, label);
+	return kChipPad * 2 + (hasIcon ? kChipIconW + kChipIconGap : 0) + ui.t.width(Font::Bold, chipFont(), label);
 }
 
 float drawChip(Ui& ui, float x, float y, std::string_view label, Color c, std::optional<Icon> icon) {
-	const int fs = kChipFont;
+	const int fs = chipFont();
 	float h = 22, iconW = icon ? kChipIconW : 0, pad = kChipPad;
+	// Increment 9: chips (22 px), badges and capsules are fixed heights around their text.
 	float w = chipWidth(ui, label, icon.has_value());
 	ui.g.fillRoundRect({x, y, w, h}, h / 2, c.withAlpha(0.16f));
 	float tx = x + pad;
@@ -291,7 +296,7 @@ bool topBarCapsule(Ui& ui, Id id, const topbar::Box& box, Icon icon, const TopBa
 	if (st.active) ui.g.fillRoundRect(r.inset(-2), r.h / 2 + 2, theme::accent); // peeks out around the pill's border
 	// With a progress strip the icon moves up 3 px so the strip has clear space below it.
 	bool clicked = pillButton(ui, id, r, {},
-	                          {.icon = icon, .fontSize = 16, .iconColor = theme::accentDark,
+	                          {.icon = icon, .fontSize = textsize::kIconSmall, .iconColor = theme::accentDark,
 	                           .contentDy = st.progress ? -3.0f : 0.0f});
 
 	if (st.progress) {
@@ -314,13 +319,13 @@ void topBarBadge(Ui& ui, const topbar::Box& box, const Badge& badge) {
 	if (badge.text.empty()) return;
 	// A glossy rounded square (one character) or capsule (more), never a circle: at least 24 px wide for 20 px tall, with a white rim that
 	// keeps it apart from the capsule under it.
-	const float w = std::max(24.0f, (float)ui.t.width(Font::Bold, 12, badge.text) + 14);
+	const float w = std::max(24.0f, (float)ui.t.width(Font::Bold, textsize::pt(Role::Micro), badge.text) + 14);
 	Rect b{box.x + box.w + 6 - w, box.y - 5, w, 20};
 	ui.g.fillRoundRect(b.inset(-2), 9, theme::white);
 	const theme::Gloss& gloss = badge.warn ? theme::glossWarning : theme::glossPrimary;
 	ui.g.glossyRoundRect(b, 7, gloss, 0.0f);
-	if (gloss.textShadow.a) ui.t.drawIn(Font::Bold, 12, badge.text, b.offset(0, 1), gloss.textShadow, Align::Center);
-	ui.t.drawIn(Font::Bold, 12, badge.text, b, theme::white, Align::Center);
+	if (gloss.textShadow.a) ui.t.drawIn(Font::Bold, textsize::pt(Role::Micro), badge.text, b.offset(0, 1), gloss.textShadow, Align::Center);
+	ui.t.drawIn(Font::Bold, textsize::pt(Role::Micro), badge.text, b, theme::white, Align::Center);
 }
 } // namespace
 
@@ -343,14 +348,14 @@ std::optional<TopBarAction> drawTopBar(Ui& ui, std::string_view title, std::stri
 	topbar::Layout lay = topbar::layout(W, theme::margin, vis);
 
 	float x = theme::margin;
-	int titleW = ui.t.width(Font::Bold, 24, title);
-	int subW = subtitle.empty() ? 0 : ui.t.width(Font::Medium, 15, subtitle);
+	int titleW = ui.t.width(Font::Bold, textsize::pt(Role::ScreenTitle), title);
+	int subW = subtitle.empty() ? 0 : ui.t.width(Font::Medium, textsize::pt(Role::Body), subtitle);
 	topbar::Fit fit = topbar::fit(W, theme::margin, lay.titleRight, (float)titleW, (float)subW);
-	std::string t = ui.t.ellipsize(Font::Bold, 24, title, (int)fit.titleMaxW);
-	x += ui.t.draw(Font::Bold, 24, t, x, h / 2 - ui.t.lineHeight(Font::Bold, 24) / 2.0f - 1, theme::text);
+	std::string t = ui.t.ellipsize(Font::Bold, textsize::pt(Role::ScreenTitle), title, (int)fit.titleMaxW);
+	x += ui.t.draw(Font::Bold, textsize::pt(Role::ScreenTitle), t, x, h / 2 - ui.t.lineHeight(Font::Bold, textsize::pt(Role::ScreenTitle)) / 2.0f - 1, theme::text);
 	if (fit.showSubtitle) {
 		x += topbar::kTitleGap;
-		ui.t.drawIn(Font::Medium, 15, subtitle, {x, 0, lay.titleRight - x, h - 2}, theme::textMuted);
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Body), subtitle, {x, 0, lay.titleRight - x, h - 2}, theme::textMuted);
 	}
 
 	std::optional<TopBarAction> activated;
@@ -376,7 +381,7 @@ void drawBottomBar(Ui& ui) {
 bool backButton(Ui& ui, std::string_view label) {
 	float H = (float)ui.g.height();
 	Rect r{theme::margin, H - theme::bottomBarH + 12, kBackButtonW, 40};
-	bool clicked = pillButton(ui, makeId("bottom:back"), r, label, {.icon = Icon::ChevronLeft, .fontSize = 17});
+	bool clicked = pillButton(ui, makeId("bottom:back"), r, label, {.icon = Icon::ChevronLeft, .fontSize = textsize::pt(Role::Control)});
 	return clicked || ui.pressed(BTN_BACK);
 }
 
@@ -391,7 +396,7 @@ void toggleSwitch(Ui& ui, Rect track, bool on, bool enabled, float t, std::strin
 	ui.g.circle(knob.cx(), knob.cy(), kKnob / 2, enabled ? theme::white : Color{246, 248, 250});
 	const std::string_view label = !named.empty() ? named : on ? "On" : "Off";
 	const Color c = !enabled ? theme::muted : on ? theme::accentDark : theme::textMuted;
-	ui.t.drawIn(Font::Bold, kLabelPt, label, {track.right() + kSwitchLabelGap, track.y, (labelW > 0 ? labelW : kSwitchLabelW) + 4, track.h}, c);
+	ui.t.drawIn(Font::Bold, labelPt(), label, {track.right() + kSwitchLabelGap, track.y, (labelW > 0 ? labelW : kSwitchLabelW) + 4, track.h}, c);
 }
 
 namespace {
@@ -426,8 +431,8 @@ void drawStepControl(Ui& ui, Id id, const Rect& card, const settingsrows::Settin
 	button(s.dec, enabled && (!stepper || v > row.minValue), Icon::ChevronLeft, false);
 	button(s.inc, enabled && (!stepper || v < row.maxValue), Icon::ChevronRight, true);
 	const Color text = enabled ? theme::text : theme::muted;
-	if (stepper) ui.t.drawIn(Font::Bold, kLabelPt, std::to_string(v), s.value, text, Align::Center);
-	else if (v >= 0 && v < (int)row.options.size()) ui.t.drawIn(Font::Bold, kLabelPt, row.options[(size_t)v], s.value, text, Align::Center);
+	if (stepper) ui.t.drawIn(Font::Bold, labelPt(), std::to_string(v), s.value, text, Align::Center);
+	else if (v >= 0 && v < (int)row.options.size()) ui.t.drawIn(Font::Bold, labelPt(), row.options[(size_t)v], s.value, text, Align::Center);
 }
 } // namespace
 
@@ -465,7 +470,7 @@ void volumeRow(Ui& ui, Id id, const player::VolumeRects& r, const settingsrows::
 	drawCard(ui, r.card, ui.hover(id), 16);
 	const int v = model.value ? model.value() : 0;
 	ui.g.icon(Icon::Speaker, r.icon, enabled ? theme::iconBlue : theme::muted);
-	ui.t.drawIn(Font::Bold, 15, model.title, r.label, enabled ? theme::text : theme::muted);
+	ui.t.drawIn(Font::Bold, textsize::pt(Role::Body), model.title, r.label, enabled ? theme::text : theme::muted);
 	const float cx = player::thumbCentre(r.track, v);
 	ui.g.fillRoundRect(r.track, r.track.h / 2, theme::border);
 	if (enabled && cx > r.track.x) ui.g.fillRoundRect({r.track.x, r.track.y, cx - r.track.x, r.track.h}, r.track.h / 2, theme::accent);
@@ -475,7 +480,7 @@ void volumeRow(Ui& ui, Id id, const player::VolumeRects& r, const settingsrows::
 	auto over = [&](const Rect& b) { return ui.focused(id) && pointing && b.contains(ui.in.px, ui.in.py); };
 	stepButton(ui, r.minus, false, enabled && v > model.minValue, enabled && over(r.minus));
 	stepButton(ui, r.plus, true, enabled && v < model.maxValue, enabled && over(r.plus));
-	ui.t.drawIn(Font::Bold, 16, std::to_string(v), r.value, enabled ? theme::text : theme::muted, Align::Center);
+	ui.t.drawIn(Font::Bold, textsize::pt(Role::Item), std::to_string(v), r.value, enabled ? theme::text : theme::muted, Align::Center);
 }
 
 bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std::optional<Rect> view) {
@@ -514,7 +519,7 @@ bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std:
 	const int tw = (int)textWidth(r.w, row.kind, row.labelW);
 	static std::unordered_map<std::string, std::string> titleCache;
 	static std::unordered_map<std::string, std::vector<std::string>> lineCache, oneLineCache;
-	const std::string& title = cachedText(titleCache, kTitlePt, tw, row.title, [&] { return ui.t.ellipsize(Font::Bold, kTitlePt, row.title, tw); });
+	const std::string& title = cachedText(titleCache, titlePt(), tw, row.title, [&] { return ui.t.ellipsize(Font::Bold, titlePt(), row.title, tw); });
 	const std::string sub = row.subtitleText();
 	const bool warning = row.isWarning();
 	const float indent = warning ? kWarnIcon + kWarnIconGap : 0.0f;
@@ -522,16 +527,16 @@ bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std:
 	static const std::vector<std::string> noLines;
 	const std::vector<std::string>& lines = sub.empty() ? noLines
 		: row.subtitleIsOneLine()
-			? cachedText(oneLineCache, kSubtitlePt, sw, sub, [&] { return std::vector<std::string>{ui.t.ellipsize(Font::Medium, kSubtitlePt, sub, sw)}; })
-			: cachedText(lineCache, kSubtitlePt, sw, sub, [&] { return ui.t.wrap(Font::Medium, kSubtitlePt, sub, sw, 2); });
-	const float titleH = (float)ui.t.lineHeight(Font::Bold, kTitlePt), subH = (float)ui.t.lineHeight(Font::Medium, kSubtitlePt);
+			? cachedText(oneLineCache, subtitlePt(), sw, sub, [&] { return std::vector<std::string>{ui.t.ellipsize(Font::Medium, subtitlePt(), sub, sw)}; })
+			: cachedText(lineCache, subtitlePt(), sw, sub, [&] { return ui.t.wrap(Font::Medium, subtitlePt(), sub, sw, 2); });
+	const float titleH = (float)ui.t.lineHeight(Font::Bold, titlePt()), subH = (float)ui.t.lineHeight(Font::Medium, subtitlePt());
 	const float block = titleH + (lines.empty() ? 0.0f : 2.0f + subH * (float)lines.size());
 	float y = std::round(g.cy() - block / 2);
-	ui.t.draw(Font::Bold, kTitlePt, title, tx, y, enabled ? theme::text : theme::muted);
+	ui.t.draw(Font::Bold, titlePt(), title, tx, y, enabled ? theme::text : theme::muted);
 	y += titleH + 2;
 	if (warning && !lines.empty()) ui.g.icon(Icon::Warning, {tx, y + (subH - kWarnIcon) / 2, kWarnIcon, kWarnIcon}, theme::warn);
 	for (const std::string& ln : lines) {
-		ui.t.draw(Font::Medium, kSubtitlePt, ln, tx + indent, y, warning ? theme::warn : theme::textMuted);
+		ui.t.draw(Font::Medium, subtitlePt(), ln, tx + indent, y, warning ? theme::warn : theme::textMuted);
 		y += subH;
 	}
 

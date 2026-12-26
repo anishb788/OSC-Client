@@ -16,10 +16,13 @@
 #include "App.h"
 #include "core/DebugLog.h"
 #include "core/Log.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "net/NetSelfTest.h"
 #include "platform/Platform.h"
 #include "ui/Widgets.h"
+
+using textsize::Role;
 
 namespace {
 
@@ -122,7 +125,7 @@ public:
 			const bool busy = running_ >= 0;
 			Pill style = i == running_ ? Pill::Selected : kTests[i].kind == Test::Kind::ExitNow ? Pill::Destructive : Pill::Normal;
 			if (i == 0) ui.setDefaultFocus(id);
-			if (pillButton(ui, id, r, kTests[i].label, {.style = style, .fontSize = 15})) start(app, i, busy);
+			if (pillButton(ui, id, r, kTests[i].label, {.style = style, .fontSize = textsize::pt(Role::Body)})) start(app, i, busy);
 		}
 
 		// Status line + Stop / Clear.
@@ -130,8 +133,8 @@ public:
 		std::string status = running_ >= 0 ? std::string("Running: ") + kTests[running_].label : "Idle";
 		status += app.worker().running() ? "   ·   net worker: running" : "   ·   net worker: NOT RUNNING";
 		if (!logName_.empty()) status += "   ·   " + logName_;
-		ui.t.drawIn(Font::Medium, 14, status, {m, sy, W - 2 * m - 220, 28}, running_ >= 0 ? theme::accentDark : theme::textMuted);
-		if (pillButton(ui, makeId("nettest:stop"), {W - m - 210, sy - 2, 100, 30}, "Stop", {.fontSize = 14}) && test_) {
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), status, {m, sy, W - 2 * m - 220, 28}, running_ >= 0 ? theme::accentDark : theme::textMuted);
+		if (pillButton(ui, makeId("nettest:stop"), {W - m - 210, sy - 2, 100, 30}, "Stop", {.fontSize = textsize::pt(Role::Hint)}) && test_) {
 			LOG("[debug] Stop pressed: cancelling every job");
 			app.worker().cancelAll();
 			LOG("[debug] ---- %s stopped ----", kTests[running_].label);
@@ -139,7 +142,7 @@ public:
 			test_.reset();
 			running_ = -1;
 		}
-		if (pillButton(ui, makeId("nettest:clear"), {W - m - 100, sy - 2, 100, 30}, "Clear log", {.fontSize = 14})) {
+		if (pillButton(ui, makeId("nettest:clear"), {W - m - 100, sy - 2, 100, 30}, "Clear log", {.fontSize = textsize::pt(Role::Hint)})) {
 			debuglog::clear();
 			scroll_ = 0;
 		}
@@ -148,7 +151,7 @@ public:
 
 		drawBottomBar(ui);
 		if (backButton(ui, "Home")) app.pop();
-		ui.t.drawIn(Font::Medium, 13, "+/- scroll the log   ·   HOME: exit menu   ·   logs/ on the SD card",
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), "+/- scroll the log   ·   HOME: exit menu   ·   logs/ on the SD card",
 		            {W - m - 400, H - theme::bottomBarH + 12, 400, 40}, theme::textMuted, Align::Right);
 	}
 
@@ -196,7 +199,7 @@ private:
 	void drawLog(Ui& ui, Rect box) {
 		ui.g.fillRoundRect(box.inset(-1), 11, theme::border.withAlpha(0.6f));
 		ui.g.fillRoundRect(box, 10, theme::card);
-		const int fs = 12;
+		const int fs = textsize::pt(Role::Micro);
 		const float lh = (float)ui.t.lineHeight(Font::Medium, fs);
 		const int visible = std::max(1, (int)((box.h - 12) / lh));
 
@@ -226,7 +229,7 @@ private:
 		}
 		ui.g.popClip();
 		if (scroll_ > 0)
-			ui.t.drawIn(Font::Bold, 12, "(scrolled back: press + for newer)", {box.x, box.bottom() - 18, box.w - 12, 16},
+			ui.t.drawIn(Font::Bold, textsize::pt(Role::Micro), "(scrolled back: press + for newer)", {box.x, box.bottom() - 18, box.w - 12, 16},
 			            theme::accentDark, Align::Right);
 	}
 

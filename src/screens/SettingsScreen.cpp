@@ -14,9 +14,12 @@
 #include "App.h"
 #include "audio/Audio.h"
 #include "core/Version.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "ui/SettingsRows.h"
 #include "ui/Widgets.h"
+
+using textsize::Role;
 
 namespace {
 using namespace settingsrows;
@@ -135,7 +138,7 @@ public:
 			app.applyBrowseFilter(); // the screens below re-derive what they show
 			app.pop();
 		}
-		ui.t.drawIn(Font::Medium, 14, versionText_,
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), versionText_,
 		            {W - theme::margin - kVersionBoxW, H - theme::bottomBarH + 12, kVersionBoxW, 40}, theme::textMuted, Align::Right);
 	}
 

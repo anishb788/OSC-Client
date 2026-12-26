@@ -13,12 +13,15 @@
 
 #include "App.h"
 #include "core/Log.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "platform/Platform.h"
 #include "screens/LicenseContent.h"
 #include "ui/LicenseLayout.h"
 #include "ui/ScrollPane.h"
 #include "ui/Widgets.h"
+
+using textsize::Role;
 
 namespace {
 constexpr float kListX = 24, kListW = 210, kPillH = 44, kPillGap = 10, kTop = 76, kCardX = 254, kPadX = 14, kPadY = 10;
@@ -45,7 +48,7 @@ public:
 				pillId[(size_t)i] = makeId("licenses:entry", (uint32_t)i);
 				const Rect r{kListX, kTop + (float)i * (kPillH + kPillGap), kListW, kPillH};
 				if (pillButton(ui, pillId[(size_t)i], r, licensecontent::entry(i).pill,
-				               {.style = i == selected_ ? Pill::Selected : Pill::Normal, .fontSize = 17, .leftAlign = true, .padLeft = 18}))
+				               {.style = i == selected_ ? Pill::Selected : Pill::Normal, .fontSize = textsize::pt(Role::Control), .leftAlign = true, .padLeft = 18}))
 					clicked = i;
 			}
 			// Left from the card lands on the nearest pill; send it to the entry being shown instead.
@@ -67,7 +70,7 @@ public:
 		if (!flow_ || flowEntry_ != selected_ || flowW_ != (int)view.w) {
 			Text* text = &ui.t;
 			flow_ = std::make_unique<licenselayout::Flow>(licensecontent::entry(selected_).text, view.w - scrollpane::kScrollGap,
-			                                              [text](std::string_view s) { return text->width(Font::Medium, licenselayout::kPt, s); });
+			                                              [text](std::string_view s) { return text->width(Font::Medium, licenselayout::pointSize(), s); });
 			flowEntry_ = selected_;
 			flowW_ = (int)view.w;
 			scroll_.reset();
@@ -97,7 +100,7 @@ public:
 		if (!list) ui.setDefaultFocus(contentId);
 
 		// Scrolling: D-pad Up / Down only inside the card, + / - and the wheel anywhere.
-		const float scroll = scroll_.update(ui, maxScroll, view.h, licenselayout::kLineH, inContent_);
+		const float scroll = scroll_.update(ui, maxScroll, view.h, licenselayout::lineH(), inContent_);
 
 		// No highlight for a pointer resting on the card: it is not a button (the D-pad focus ring still shows).
 		drawCard(ui, card, scrolls && !ui.pointerMode() ? ui.hover(contentId) : 0.0f, 14);
@@ -115,7 +118,7 @@ public:
 			inContent_ = false;
 		}
 		if (scrolls)
-			ui.t.drawIn(Font::Medium, 14, platform::scrollHint(), {W - theme::margin - 320, H - theme::bottomBarH + 12, 320, 40}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), platform::scrollHint(), {W - theme::margin - 320, H - theme::bottomBarH + 12, 320, 40}, theme::textMuted,
 			            Align::Right);
 		if (back) app.pop();
 	}
@@ -123,7 +126,7 @@ public:
 private:
 	void drawLines(Ui& ui, const Rect& view, float scroll) {
 		const std::vector<licenselayout::Line>& lines = flow_->lines();
-		const float lh = licenselayout::kLineH;
+		const float lh = licenselayout::lineH();
 		ui.g.pushClip(view.inset(-4, -2));
 		const int first = std::max(0, (int)std::floor(scroll / lh) - 1);
 		const int last = std::min((int)lines.size(), (int)std::ceil((scroll + view.h) / lh) + 1);
@@ -131,7 +134,7 @@ private:
 			const licenselayout::Line& ln = lines[(size_t)i];
 			const float y = view.y - scroll + (float)i * lh;
 			if (ln.rule) ui.g.fillRect({view.x, y + lh / 2, view.w - scrollpane::kScrollGap, 1}, theme::border.withAlpha(0.8f));
-			else if (!ln.text.empty()) ui.t.draw(Font::Medium, licenselayout::kPt, ln.text, view.x + ln.indent, y, theme::text);
+			else if (!ln.text.empty()) ui.t.draw(Font::Medium, licenselayout::pointSize(), ln.text, view.x + ln.indent, y, theme::text);
 		}
 		ui.g.popClip();
 	}

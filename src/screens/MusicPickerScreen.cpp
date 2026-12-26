@@ -10,9 +10,12 @@
 #include "App.h"
 #include "audio/Audio.h"
 #include "core/MusicLibrary.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "ui/SettingsRows.h"
 #include "ui/Widgets.h"
+
+using textsize::Role;
 
 namespace {
 using namespace settingsrows;
@@ -38,7 +41,7 @@ public:
 		for (int i = first; i < last; i++) {
 			const Rect r{inset, kPickTop + (float)(i - first) * (kPickH + kPickGap), W - 2 * inset, kPickH};
 			const std::string name = trackDisplayName(tracks[(size_t)i]);
-			const PillSpec spec{.style = i == chosen ? Pill::Selected : Pill::Normal, .icon = Icon::Note, .fontSize = 17, .leftAlign = true};
+			const PillSpec spec{.style = i == chosen ? Pill::Selected : Pill::Normal, .icon = Icon::Note, .fontSize = textsize::pt(Role::Control), .leftAlign = true};
 			ui.silenceNextActivation(); // one sound: Select, or Error for a track that failed to load earlier
 			if (pillButton(ui, idOf(i), r, name, spec)) audio::play(audio::setTrack(tracks[(size_t)i]) ? audio::Sfx::Select : audio::Sfx::Error);
 		}
@@ -55,7 +58,7 @@ public:
 		drawBottomBar(ui);
 		if (backButton(ui)) app.pop();
 		if (pages > 1)
-			ui.t.drawIn(Font::Bold, 14, "Page " + std::to_string(page_ + 1) + " / " + std::to_string(pages),
+			ui.t.drawIn(Font::Bold, textsize::pt(Role::Hint), "Page " + std::to_string(page_ + 1) + " / " + std::to_string(pages),
 			            {W - theme::margin - 200, H - theme::bottomBarH + 12, 200, 40}, theme::textMuted, Align::Right);
 
 		// The arrows are for the pointer only, so that left / right from a name always turns the page.

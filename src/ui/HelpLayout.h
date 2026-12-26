@@ -29,6 +29,7 @@ struct Doc {
 };
 
 // kScrollGap (clear space before the scroll bar) is in ui/ScrollPane.h.
+// Increment 9: the key caps are 20 px whatever their text (the line pitches already follow spec().pt).
 inline constexpr float kCapH = 20, kCapPadX = 7, kCapGap = 6, kColGap = 10, kHeadingGapAbove = 14, kParaGap = 6;
 
 // B inside the scrolling card goes back to the topics only when the D-pad is in use. A pointer resting on the card focuses it, and there B must leave.

@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include "gfx/Gfx.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "ui/PlayerModel.h"
 #include "ui/TopBarLayout.h"
@@ -23,11 +24,11 @@ enum class Pill { Normal, Primary, Selected, Destructive, Disabled, Installed };
 void drawCard(Ui& ui, Rect r, float hov, float radius = 14);
 
 // Everything about a pill besides its id, rect and label, as designated initialisers:
-//   pillButton(ui, id, r, "Search", {.style = Pill::Primary, .icon = Icon::Search, .fontSize = 16})
+//   pillButton(ui, id, r, "Search", {.style = Pill::Primary, .icon = Icon::Search, .fontSize = textsize::pt(textsize::Role::Item)})
 struct PillSpec {
 	Pill style = Pill::Normal;
 	std::optional<Icon> icon = std::nullopt;
-	int fontSize = 18;
+	int fontSize = textsize::pt(textsize::Role::Emphasis);
 	std::optional<Color> iconColor = std::nullopt; // defaults to the label colour
 	std::optional<Color> labelColor = std::nullopt; // defaults to the preset's text colour (Delete's red label on a Normal pill)
 	bool leftAlign = false;     // icon and label start at padLeft instead of being centred
@@ -43,7 +44,7 @@ bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& s
 // (#E3EDF3, border #B9C7D2), the `label` on the left and a white `chip` ("42%") on the right. fraction < 0 is indeterminate: a
 // segment sweeps to and fro (the app is working but there is no measure). Takes focus and activates like any pill; the caller decides
 // what activation does.
-bool progressCapsule(Ui& ui, Id id, Rect r, std::string_view label, float fraction, std::string_view chip = {}, int fontSize = 16);
+bool progressCapsule(Ui& ui, Id id, Rect r, std::string_view label, float fraction, std::string_view chip = {}, int fontSize = textsize::pt(textsize::Role::Item));
 // A toast (M3 Increment 9a), `presence` 0..1 from toasts::Toasts::presence(): slides up from just under its place and fades in, and back.
 // A 48 px card capsule centred 14 px above the bottom bar: a glossy rounded-square badge (a tick on the accent blue for success, a
 // warning mark on orange for a failure, an "i" for a notice), a bold title and a muted detail line. It registers NO ui.item and
@@ -81,7 +82,7 @@ void progressBar(Ui& ui, Rect r, float fraction);
 void drawResultBadge(Ui& ui, Rect r);
 // Paging / scrolling arrow: a capsule filling `r` (radius = the shorter side / 2) with the chevron centred in it.
 // iconFontSize sizes the chevron (about 1.15x). Use rects of at least 36 px on the short side for a pointer target.
-bool arrowButton(Ui& ui, Id id, Rect r, Icon dir, int iconFontSize = 18);
+bool arrowButton(Ui& ui, Id id, Rect r, Icon dir, int iconFontSize = textsize::kIconArrow);
 
 // An app's icon: the real PNG (aspect-fit inside `r`, fading in over the placeholder) once the IconCache has it, the
 // procedural placeholder (category gradient and name) until then and when the icon is missing or failed. Asking is what

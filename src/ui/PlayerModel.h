@@ -9,6 +9,7 @@
 #include "core/Types.h"
 
 namespace player {
+// Increment 9: the screen is a fixed layout; its text boxes do not grow.
 
 // The controls: the track name and the list button (both open the picker), previous, play / stop, next, the play mode, the two volume rows
 // (each one D-pad target) and the bottom bar's Back. None = there is nothing that way.

@@ -11,9 +11,12 @@
 #include <vector>
 
 #include "App.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "ui/SettingsRows.h"
 #include "ui/Widgets.h"
+
+using textsize::Role;
 
 namespace {
 using namespace settingsrows;
@@ -81,7 +84,7 @@ public:
 
 		drawBottomBar(ui);
 		if (backButton(ui)) app.pop();
-		ui.t.drawIn(Font::Medium, 14, "Rows activated: " + std::to_string(activations_) + (lay.scrolls() ? "   (scrolls)" : "   (fits)"),
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), "Rows activated: " + std::to_string(activations_) + (lay.scrolls() ? "   (scrolls)" : "   (fits)"),
 		            {theme::margin + 132 + 16, H - theme::bottomBarH + 12, W - 2 * theme::margin - 132 - 16, 40}, theme::textMuted);
 	}
 

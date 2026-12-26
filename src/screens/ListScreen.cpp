@@ -1,7 +1,10 @@
 #include "App.h"
 #include "audio/Audio.h"
+#include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "ui/Widgets.h"
+
+using textsize::Role;
 
 namespace {
 const char* sortLabel(SortMode m) {
@@ -48,9 +51,9 @@ public:
 		if (apps.empty() && !sorts.empty()) ui.setDefaultFocus(makeId("list:sort", 0u));
 		for (size_t i = 0; i < sorts.size(); i++) {
 			const char* label = sortLabel(sorts[i]);
-			float w = (float)ui.t.width(Font::Bold, 15, label) + 40;
+			float w = (float)ui.t.width(Font::Bold, textsize::pt(Role::Body), label) + 40;
 			if (pillButton(ui, makeId("list:sort", (uint32_t)i), {px, y, w, 32}, label,
-			               {.style = sorts[i] == sort ? Pill::Selected : Pill::Normal, .fontSize = 15}) &&
+			               {.style = sorts[i] == sort ? Pill::Selected : Pill::Normal, .fontSize = textsize::pt(Role::Body)}) &&
 			    sorts[i] != sort) {
 				sort = sorts[i];
 				resort();
@@ -69,7 +72,7 @@ public:
 		int first = page * kPerPage;
 		int shown = std::min(kPerPage, (int)apps.size() - first);
 		if (apps.empty()) {
-			ui.t.drawIn(Font::Medium, 18, emptyMessage, {side, listTop, W - 2 * side, rowH * 2}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Emphasis), emptyMessage, {side, listTop, W - 2 * side, rowH * 2}, theme::textMuted,
 			            Align::Center);
 		}
 		ui.g.pushClip({0, listTop - 8, W, listBottom - listTop + 16});
@@ -147,17 +150,18 @@ private:
 			const float cw = chipWidth(ui, label, !upd);
 			if (textW - cw - 8 >= 60) {
 				nameW = std::min(textW, textW - cw - 8);
-				const float cx = tx + std::min((float)ui.t.width(Font::Bold, 18, a.name), nameW) + 8;
+				const float cx = tx + std::min((float)ui.t.width(Font::Bold, textsize::pt(Role::Emphasis), a.name), nameW) + 8;
 				drawChip(ui, cx, g.y + 6, label, upd ? theme::orange : theme::ok, upd ? std::nullopt : std::optional<Icon>(Icon::Check));
 			}
 		}
-		ui.t.drawIn(Font::Bold, 18, a.name, {tx, g.y + 5, nameW, 24}, theme::text);
-		ui.t.drawIn(Font::Medium, 14, a.author + "  ·  " + a.shortDesc, {tx, g.y + 28, textW, 20}, theme::textMuted);
+		// Increment 9: the row is a fixed height; the line boxes and their y offsets are not line heights at Normal.
+		ui.t.drawIn(Font::Bold, textsize::pt(Role::Emphasis), a.name, {tx, g.y + 5, nameW, 24}, theme::text);
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), a.author + "  ·  " + a.shortDesc, {tx, g.y + 28, textW, (float)ui.t.lineHeight(Font::Medium, textsize::pt(Role::Hint))}, theme::textMuted);
 
 		float rx = g.right() - 14;
-		ui.t.drawIn(Font::Bold, 15, formatSize(a.archiveSize), {rx - rightW, g.y + 6, rightW, 22}, theme::text, Align::Right);
+		ui.t.drawIn(Font::Bold, textsize::pt(Role::Body), formatSize(a.archiveSize), {rx - rightW, g.y + 6, rightW, 22}, theme::text, Align::Right);
 		std::string sub = a.version.empty() ? std::string() : (a.version[0] == 'v' ? a.version : "v" + a.version);
-		ui.t.drawIn(Font::Medium, 13, sub, {rx - rightW, g.y + 28, rightW, 20}, theme::textMuted, Align::Right);
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), sub, {rx - rightW, g.y + 28, rightW, 20}, theme::textMuted, Align::Right);
 		if (a.hasFlag("WRITES_TO_NAND")) {
 			ui.g.icon(Icon::Warning, {rx - rightW - 4, g.y + 8, 16, 16}, theme::warn);
 		}
@@ -167,7 +171,7 @@ private:
 		// Up to 9 dots; beyond that show "page / pages".
 		if (pages > 9) {
 			std::string s = "Page " + std::to_string(page + 1) + " / " + std::to_string(pages);
-			ui.t.draw(Font::Bold, 16, s, cx, cy - ui.t.lineHeight(Font::Bold, 16) / 2.0f, theme::textMuted, Align::Center);
+			ui.t.draw(Font::Bold, textsize::pt(Role::Item), s, cx, cy - ui.t.lineHeight(Font::Bold, textsize::pt(Role::Item)) / 2.0f, theme::textMuted, Align::Center);
 			return;
 		}
 		float gap = 18, x0 = cx - (pages - 1) * gap / 2;

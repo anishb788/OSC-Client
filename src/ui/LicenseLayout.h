@@ -14,13 +14,14 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "gfx/TextSize.h"
 
 namespace licenselayout {
 
 using MeasureFn = std::function<int(std::string_view)>;
 
-inline constexpr int kPt = 14;                 // the point size the screen draws the text at (the measure must use the same)
-inline constexpr float kLineH = 20;            // the line pitch (round(14 * 1.4) = 20)
+inline int pointSize() { return textsize::pt(textsize::Role::Hint); } // the screen draws the text at this size (the measure must use the same)
+inline float lineH() { return std::round((float)pointSize() * 1.4f); } // the line pitch (20 at Normal)
 inline constexpr int kJoinMinCols = 60;
 inline constexpr int kMaxIndentCols = 8;       // deeper indents (centred titles) are drawn at this many spaces' width
 inline constexpr int kMaxIndentChange = 4;     // how much the second line of a paragraph may differ in indent from its first
@@ -43,7 +44,7 @@ struct Line { float indent = 0; std::string text; bool rule = false; };
 
 class Flow {
 public:
-	// `width` is the width of the text column; `measure` gives the width of a string at kPt. `source` is only viewed, never copied: it must outlive the Flow
+	// `width` is the width of the text column; `measure` gives the width of a string at pointSize(). `source` is only viewed, never copied: it must outlive the Flow
 	// (the screen passes the embedded file).
 	Flow(std::string_view source, float width, MeasureFn measure);
 
@@ -51,7 +52,7 @@ public:
 	bool step(const std::function<bool()>& yield = nullptr);
 	bool done() const { return done_; }
 	const std::vector<Line>& lines() const { return lines_; }
-	float height() const { return (float)lines_.size() * kLineH; }
+	float height() const { return (float)lines_.size() * lineH(); }
 	// How much of the source has been laid out, 0..1 (by bytes), and the height the whole text is expected to have (the lines so far scaled by
 	// the progress). The screen sizes its scroll thumb with it while the layout is still running.
 	float progress() const;

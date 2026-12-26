@@ -6,6 +6,7 @@
 
 #include "gfx/Gfx.h"
 #include "gfx/Theme.h"
+#include "ui/PlayerModel.h"
 #include "ui/TopBarLayout.h"
 #include "ui/SettingsRows.h"
 #include "ui/Toasts.h"
@@ -60,6 +61,13 @@ void toggleSwitch(Ui& ui, Rect track, bool on, bool enabled, float t, std::strin
 // `view` is the band the rows are visible in (Layout::viewTop..viewBottom, full width): the pointer reaches only the part of the row inside it, so a row
 // half under a bar cannot be hovered or clicked through the bar. A row entirely outside it is registered for the D-pad but drawn not at all.
 bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std::optional<Rect> view = std::nullopt);
+// The - or + of a Stepper (M4 Increment 6): a rounded square with a bar or a cross (no font). `live` false greys it; `over` is the pointer on it.
+// Draws only; the row it sits in is the focus target.
+void stepButton(Ui& ui, Rect r, bool plus, bool live, bool over);
+// A volume row of the Music screen (M4 Increment 6): speaker, label, a slider of 0..10 and - value +, one focus target. Left / right (focused) and
+// - / + move one step; a press on the slider takes hold of it until the pointer button is released (`drag` holds `self` meanwhile, else -1).
+// Values go through `model` (a Stepper row). A change by button or D-pad plays the select sound; `blipOnDrag` also plays it as the slider moves.
+void volumeRow(Ui& ui, Id id, const player::VolumeRects& r, const settingsrows::SettingRow& model, int& drag, int self, bool blipOnDrag);
 // A glossy 52x38 icon capsule (topbar::kCapW x kCapH, the top bar's size) for a row's one action: Downloads' Cancel and Remove. `enabled` false draws it
 // greyed (still focusable; with `reportInert` the press is reported so the caller can say why).
 bool iconCapsule(Ui& ui, Id id, Rect r, Icon icon, bool enabled = true, bool reportInert = false);

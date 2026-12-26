@@ -8,19 +8,21 @@
 #include <string_view>
 #include <vector>
 
+#include "core/MusicLibrary.h"
 #include "core/Types.h"
 #include "gfx/Gfx.h"
 
 namespace settingsrows {
 
-// The order sections appear in. Info (Help, Credits) is last, always, whatever order the rows are listed in.
-enum class Section { Audio, Downloads, Display, Catalog, Advanced, Info };
-inline constexpr int kSectionCount = 6;
+// The order sections appear in. Top (Background music) is first and has no title; Downloads sits directly under it; Info (Help, Credits) is last,
+// always, whatever order the rows are listed in.
+enum class Section { Top, Downloads, Audio, Display, Catalog, Advanced, Info };
+inline constexpr int kSectionCount = 7;
 // The heading's text, in capitals as sectionLabel() draws it.
 const char* sectionTitle(Section s);
 
-// Switch and Navigate are built. Cycler (a row of choices) and Stepper (a value with - and +) are declared so a later increment (6, 7, 28) adds a
-// widget for them without changing the model; settingRow draws them as a Navigate row until then.
+// Cycler: one of a few named choices between two chevrons (left / right or A, or a click). Stepper: a number between - and + (left / right, or a
+// click on - or +). Both change their value through adjust(); settingRow (Widgets.h) does the input.
 enum class Kind { Switch, Navigate, Cycler, Stepper };
 
 struct SettingRow {
@@ -38,19 +40,30 @@ struct SettingRow {
 	// A Switch whose two positions have names of their own (the "Show apps on" row: off = "SD card", on = "USB drive"). Empty = "Off" / "On" (the
 	// width kSwitchLabelW); with it set, `labelW` is the width the longer name needs, so the title column narrows to match.
 	std::function<const char*()> switchLabel; // static text, so drawing builds no string per frame
-	float labelW = 0;
-	// Navigate (also what a not-yet-built Cycler or Stepper does):
+	float labelW = 0;                        // Switch: the label's width. Cycler: the choice's width (0 = kCyclerLabelW)
+	// Cycler and Stepper: the current value (a Cycler's is the index into `options`) and how to change it.
+	std::function<int()> value;
+	std::function<void(int)> set;
+	int minValue = 0, maxValue = 10;         // Stepper
+	std::vector<const char*> options;        // Cycler: static text
+	std::function<bool()> oneLine;           // true: the subtitle is cut with "..." at one line (a file name) instead of wrapping to two
+	// Navigate:
 	std::function<void()> action;
 
-	// What A or a click does: a Switch toggles, every other kind runs `action`. An empty std::function is skipped, never thrown. Call it only when the row
-	// is enabled (settingRow returns false for a disabled one).
+	// What A or a click does: a Switch toggles, a Cycler takes the next choice, a Navigate runs `action`; a Stepper does nothing (it has no "next").
+	// An empty std::function is skipped, never thrown. A disabled Cycler does not change (see adjust); call the others only when the row is enabled
+	// (settingRow returns false for a disabled one).
 	void activate() const {
 		if (kind == Kind::Switch) { if (toggle) toggle(); }
-		else if (action) action();
+		else if (kind == Kind::Cycler) adjust(1);
+		else if (kind == Kind::Navigate && action) action();
 	}
+	// Moves a Stepper (stopping at its ends) or a Cycler (wrapping round) by `delta`. True if the value changed.
+	bool adjust(int delta) const;
 	bool isEnabled() const { return !enabled || enabled(); }
 	bool isOn() const { return get && get(); }
 	bool isWarning() const { return warn && warn(); }
+	bool subtitleIsOneLine() const { return oneLine && oneLine(); }
 	std::string subtitleText() const { return subtitle ? subtitle() : std::string(); }
 };
 
@@ -62,9 +75,19 @@ inline constexpr float kPadL = 20, kIconSlot = 44, kIconGap = 16, kPadR = 20;
 inline constexpr float kSwitchW = 64, kSwitchH = 34, kKnob = 28, kSwitchLabelGap = 8, kSwitchLabelW = 30;
 inline constexpr float kSwitchLabelWideW = 84;           // the "SD card" / "USB drive" label of the Show apps on row
 inline constexpr float kChevron = 20;
+inline constexpr float kStepBtn = 36, kStepGap = 4;      // Stepper: - [value] +, three 36 px slots
+inline constexpr float kCyclerBtn = 30, kCyclerLabelW = 96; // Cycler: < [choice] >
 inline constexpr float kWarnIcon = 14, kWarnIconGap = 4; // the warning icon before a warning subtitle; it narrows that subtitle's column
 inline constexpr int kTitlePt = 19, kSubtitlePt = 14, kLabelPt = 16;
 
+// The width a row's trailing control takes.
+float trailingWidth(Kind kind, float labelW = 0);
+// Where a Stepper's or Cycler's parts sit in a card: `dec` (- or <), the value and `inc` (+ or >). Empty rects for the other kinds.
+struct StepRects { Rect dec, value, inc; };
+StepRects stepRects(const Rect& card, Kind kind, float labelW = 0);
+// What a pointer click at (px, py) on the card means: -1 or +1, or 0 for nothing. A Stepper reacts only on - and +; a Cycler goes back on < and
+// forward anywhere else on the row.
+int clickDelta(const SettingRow& row, const Rect& card, float px, float py);
 // The column's side inset: 120 at 854, a narrower inset at 4:3 (which lays out at 640 wide) so the two-line subtitle still fits.
 float columnInset(float W);
 // The width of the title / subtitle column inside a row of width `rowW` (what is left of the icon slot and the trailing control).
@@ -95,17 +118,35 @@ Layout layout(const std::vector<SettingRow>& rows, float W, float H, float scrol
 // already is. Clamped. An index out of range returns the clamped `scroll`.
 float scrollToReveal(const std::vector<SettingRow>& rows, float W, float H, float scroll, int index);
 
-// The Background music row (M4 Increment 4b). The state comes in through callbacks so the row is host-testable without the audio module:
-// `hasMusic` (a bgm file was found), `enabled` (the live on/off choice, true only while music exists) and `stored` (the saved choice, shown while there is
-// no file), and `toggle` (flips playback). With no music file the row stays visible, the switch is disabled and shows the stored choice, A plays the error
-// sound, and the subtitle is the hint kMusicHintNoFile. The text constants are the approved wording.
-inline constexpr const char* kMusicSubtitle = "Plays bgm.mp3 from the OpenShop folder. Press 1 anywhere to switch it.";
-inline constexpr const char* kMusicHintNoFile = "Put bgm.mp3 in the OpenShop folder to play music.";
-struct MusicHooks {
-	std::function<bool()> hasMusic, enabled, stored;
-	std::function<void()> toggle;
+// The on-screen scroll arrows (M4 Increment 6), so a pointer alone reaches every row: capsules in the right margin, at the top and the bottom of
+// the band, each shown only while the list can scroll that way. One press scrolls three rows.
+inline constexpr float kArrowW = 36, kArrowH = 56, kArrowStep = 3 * (kRowH + kRowGap);
+struct ScrollArrows {
+	Rect up, down;
+	bool showUp = false, showDown = false;
 };
-SettingRow makeMusicRow(MusicHooks h);
+ScrollArrows scrollArrows(float W, float H, float scroll, float maxScroll);
+// `scroll` after a press of the up (dir < 0) or down (dir > 0) arrow, clamped.
+float arrowScroll(float scroll, int dir, float maxScroll);
+// The first row lying wholly inside the band (else the first row), or -1 with no rows: where the D-pad starts after the list was scrolled.
+int firstRowInView(const Layout& lay);
+
+// The "Music" row (M4 Increment 6): the first row, a Navigate that opens the Music screen (the player). It stays usable with no music file, so the
+// sound effects volume can always be reached. The subtitle says what is going on: the track playing (cut to one line), "Music is off.",
+// "Loading..." or the no-music hint. The text constants are approved by the user.
+inline constexpr const char* kMusicTitle = "Music";
+inline constexpr const char* kNowPlaying = "Now playing: ";
+inline constexpr const char* kMusicIsOff = "Music is off.";
+inline constexpr const char* kMusicLoading = "Loading...";
+inline constexpr const char* kMusicHintNoFile = "Put .mp3 or .ogg files in the OpenShop music folder to play music.";
+// A track's name as shown: its path under the data folder without "music/".
+std::string trackDisplayName(const std::string& path);
+struct MusicRowHooks {
+	std::function<bool()> hasMusic, musicOn;
+	std::function<std::string()> nowPlaying; // the loaded track as listTracks() gives it; "" = none yet
+	std::function<void()> open;
+};
+SettingRow makeMusicRow(MusicRowHooks h);
 
 // The Help row (M4 Increment 4c): Info section, Navigate; `open` pushes the Help screen. Approved wording: the title "Help" and kHelpSubtitle.
 inline constexpr const char* kHelpSubtitle = "Controls, installing apps, and fixing common problems";
@@ -188,5 +229,40 @@ struct DebugOverlayHooks {
 	std::function<void(bool)> set;
 };
 SettingRow makeDebugOverlayRow(DebugOverlayHooks h);
+
+// The player's three values (M4 Increment 6), as row models: the Music screen draws them its own way and changes them through adjust(). The two
+// volumes are Steppers of 0..10, the play mode a Cycler (In order, Shuffle, Repeat one). Sound effects needs no music file; the others do.
+inline constexpr const char* kMusicVolumeTitle = "Music";
+inline constexpr const char* kSfxVolumeTitle = "Sound effects";
+inline constexpr const char* kPlayModeInOrder = "In order";
+inline constexpr const char* kPlayModeShuffle = "Shuffle";
+inline constexpr const char* kPlayModeOne = "Repeat one";
+struct AudioRowHooks {
+	std::function<bool()> hasMusic;
+	std::function<int()> musicVolume, sfxVolume;
+	std::function<void(int)> setMusicVolume, setSfxVolume;
+	std::function<musiclib::PlayMode()> playMode;
+	std::function<void(musiclib::PlayMode)> setPlayMode;
+};
+SettingRow makeMusicVolumeRow(AudioRowHooks h);
+SettingRow makeSfxVolumeRow(AudioRowHooks h);
+SettingRow makePlayModeRow(AudioRowHooks h);
+
+// "Reset to defaults" (M4 Increment 6): Advanced section, after Debug overlay. `ask` opens the question with the texts below; nothing changes until
+// the user confirms.
+inline constexpr const char* kResetTitle = "Reset to defaults";
+inline constexpr const char* kResetSubtitle = "Puts these settings back to how they started.";
+inline constexpr const char* kResetAskTitle = "Reset to defaults?";
+inline constexpr const char* kResetBody =
+	"Music, volume, download checks, app lists and the debug overlay go back to how they started. Show apps on stays as it is.";
+inline constexpr const char* kResetCancel = "Cancel";
+inline constexpr const char* kResetConfirm = "Reset";
+SettingRow makeResetRow(std::function<void()> ask);
+
+// The Music source picker's paging (M4 Increment 6): pills in the column between the bars.
+inline constexpr const char* kMusicSourceTitle = "Music source";
+inline constexpr float kPickTop = 72, kPickH = 46, kPickGap = 8;
+int pickerPerPage(float H);
+int pickerPages(int count, int perPage);
 
 } // namespace settingsrows

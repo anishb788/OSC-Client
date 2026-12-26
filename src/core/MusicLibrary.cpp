@@ -41,9 +41,18 @@ int findTrack(const std::vector<std::string>& list, const std::string& stored) {
 	return -1;
 }
 
+std::string shownTrack(const std::vector<std::string>& list, const std::string& preferred, const std::string& fallback) {
+	if (list.empty()) return "";
+	int i = findTrack(list, preferred);
+	if (i < 0) i = findTrack(list, fallback);
+	return list[(size_t)std::max(i, 0)];
+}
+
 void Playlist::reset(int count, uint32_t seed) {
 	bad_.assign((size_t)count, false);
 	played_.assign((size_t)count, false);
+	forgetHistory();
+	backed_ = false;
 	current_ = -1;
 	rng_.seed(seed);
 }
@@ -59,6 +68,7 @@ void Playlist::setMode(PlayMode m) {
 int Playlist::playable() const { return (int)std::count(bad_.begin(), bad_.end(), false); }
 
 void Playlist::select(int i) {
+	backed_ = false;
 	current_ = i;
 	played_[(size_t)i] = true;
 }
@@ -83,6 +93,41 @@ int Playlist::following() const {
 		if (!bad_[(size_t)i]) return i;
 	}
 	return -1;
+}
+
+void Playlist::adopted(int i) {
+	if (!backed_ && heard_ >= 0 && i != heard_) {
+		history_.push_back(heard_);
+		if (history_.size() > kHistory) history_.erase(history_.begin());
+	}
+	heard_ = i;
+}
+
+int Playlist::preceding() const {
+	const int n = (int)bad_.size();
+	for (int step = 1; step <= n; step++) {
+		const int i = ((std::max(current_, 0) - step) % n + n) % n;
+		if (!bad_[(size_t)i]) return i;
+	}
+	return -1;
+}
+
+int Playlist::back() {
+	int i = -1;
+	// Moved on but nothing new loaded yet: the track before is the one still loaded.
+	if (mode_ == PlayMode::Shuffle && !backed_ && heard_ >= 0 && heard_ != current_ && !bad_[(size_t)heard_]) i = heard_;
+	while (mode_ == PlayMode::Shuffle && i < 0 && !history_.empty()) {
+		const int h = history_.back();
+		history_.pop_back();
+		if (!bad_[(size_t)h] && h != current_) i = h;
+	}
+	if (i < 0) i = preceding();
+	if (i >= 0) {
+		current_ = i; // not select(): going back adds nothing to the history
+		backed_ = true;
+		played_[(size_t)i] = true;
+	}
+	return i;
 }
 
 int Playlist::shuffled() {
@@ -168,6 +213,7 @@ void Jukebox::loadDone(bool ok, uint32_t now) {
 	}
 	release();
 	loaded_ = i;
+	list_.adopted(i);
 	deck_.adopt(i);
 }
 
@@ -177,7 +223,7 @@ void Jukebox::drop(int i, uint32_t now) {
 	list_.markBad(i);
 	LOG("Background music: cannot play %s, skipping it", tracks_[(size_t)i].c_str());
 	if (list_.current() == i) {
-		const int n = list_.skip();
+		const int n = backward_ ? list_.back() : list_.skip();
 		if (n < 0) {
 			startFailures_ = 0;
 			LOG("Background music: no track can be played");
@@ -205,6 +251,7 @@ void Jukebox::trackEnded(uint32_t now) {
 		request(now);
 		return;
 	}
+	backward_ = false;
 	const int n = list_.afterEnd();
 	if (n < 0) return;
 	if (n == loaded_) {
@@ -216,7 +263,34 @@ void Jukebox::trackEnded(uint32_t now) {
 	request(now);
 }
 
+void Jukebox::resetChoice(uint32_t now) {
+	selected_.clear();
+	backward_ = false;
+	for (int i = 0; i < (int)tracks_.size(); i++) {
+		if (list_.isBad(i)) continue;
+		list_.select(i);
+		list_.forgetHistory();
+		if (i == loaded_) list_.adopted(i); // it carries on: nothing will be adopted
+		request(now);
+		return;
+	}
+}
+
+void Jukebox::previous(uint32_t now) {
+	const int n = list_.back();
+	if (n < 0) return;
+	backward_ = true;
+	selected_ = tracks_[(size_t)n];
+	LOG("Background music: previous track: %s", selected_.c_str());
+	request(now);
+}
+
+void Jukebox::dropStale() {
+	if (loaded_ >= 0 && list_.current() != loaded_) release();
+}
+
 void Jukebox::next(uint32_t now) {
+	backward_ = false;
 	const int n = list_.skip();
 	if (n < 0) return;
 	selected_ = tracks_[(size_t)n];
@@ -228,6 +302,7 @@ bool Jukebox::choose(const std::string& name, uint32_t now) {
 	const int i = findTrack(tracks_, name);
 	if (i < 0 || list_.isBad(i)) return false;
 	selected_ = tracks_[(size_t)i];
+	backward_ = false;
 	list_.select(i);
 	LOG("Background music: track chosen: %s", selected_.c_str());
 	request(now);

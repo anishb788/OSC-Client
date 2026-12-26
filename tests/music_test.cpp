@@ -288,7 +288,145 @@ static void testValues() {
 	CHECK(musiclib::parsePlayMode(" InOrder ") == PlayMode::InOrder && !musiclib::parsePlayMode("loop"));
 }
 
+// M4 Increment 6: Reset (no chosen track, the first one wanted) and the track Settings names.
+static void testResetChoice() {
+	{
+		Box b(PlayMode::InOrder, "music/c.ogg");
+		b.box.next(0);
+		b.box.loadDone(true, 0);
+		b.deck.take();
+		b.box.resetChoice(0);
+		CHECK(b.box.selected().empty() && b.deck.take() == "L0 ");
+		b.box.loadDone(true, 0);
+		CHECK(b.deck.take() == "R A0 " && b.box.loaded() == 0);
+		b.box.resetChoice(0); // already playing: not restarted
+		CHECK(b.deck.take().empty());
+	}
+	{ // no tracks: only the choice goes
+		FakeDeck deck;
+		musiclib::Jukebox box(deck);
+		box.reset({}, PlayMode::InOrder, 1, "music/gone.ogg");
+		box.resetChoice(0);
+		CHECK(box.selected().empty() && deck.take().empty());
+	}
+	CHECK(musiclib::shownTrack(kThree, "MUSIC/B.ogg", "music/c.ogg") == "music/b.ogg");
+	CHECK(musiclib::shownTrack(kThree, "", "music/c.ogg") == "music/c.ogg");
+	CHECK(musiclib::shownTrack(kThree, "music/gone.ogg", "") == "music/a.ogg");
+	CHECK(musiclib::shownTrack({}, "x", "y").empty());
+}
+
+// M4 Increment 6: "Previous track" in each mode, and the track left behind freed while the music is off.
+static void testBack() {
+	for (PlayMode m : {PlayMode::InOrder, PlayMode::One}) {
+		auto p = playlist(3, m);
+		CHECK(p.back() == 2 && p.back() == 1 && p.back() == 0 && p.back() == 2); // name order, wrapping, whatever was played
+		CHECK(p.mode() == m);
+	}
+	auto one = playlist(3, PlayMode::One);
+	CHECK(one.back() == 2 && one.afterEnd() == 2); // Repeat one stays on the track gone back to
+	// Shuffle: the tracks heard, newest first, then name order.
+	for (uint32_t seed = 1; seed <= 50; seed++) {
+		auto p = playlist(5, PlayMode::Shuffle, seed);
+		p.adopted(0);
+		std::vector<int> heard{0};
+		for (int i = 0; i < 3; i++) {
+			heard.push_back(p.afterEnd());
+			p.adopted(heard.back());
+		}
+		for (int i = 2; i >= 0; i--) CHECK(p.back() == heard[(size_t)i]);
+		CHECK(p.back() == 4); // no history left: the one before 0 in name order
+	}
+	{ // no history yet at all, and a pick from the list counts as heard
+		auto p = playlist(4, PlayMode::Shuffle);
+		CHECK(p.back() == 3);
+		p.adopted(3);
+		p.select(1);
+		p.adopted(1);
+		CHECK(p.back() == 3);
+	}
+	{ // bad tracks are passed over, in the history and in name order
+		auto p = playlist(4, PlayMode::Shuffle);
+		p.adopted(0);
+		p.select(2);
+		p.adopted(2);
+		p.select(3);
+		p.adopted(3);
+		p.markBad(2);
+		CHECK(p.back() == 0);
+		auto q = playlist(3, PlayMode::InOrder);
+		q.markBad(2);
+		CHECK(q.back() == 1);
+		auto solo = playlist(1, PlayMode::Shuffle);
+		CHECK(solo.back() == 0);
+		musiclib::Playlist none;
+		none.reset(0, 1);
+		CHECK(none.back() == -1);
+	}
+	{ // the jukebox: previous makes a choice and loads it, and one that fails is skipped backwards
+		Box b;
+		b.box.previous(0);
+		CHECK(b.box.selected() == "music/c.ogg" && b.box.wanted() == 2 && b.box.loaded() == 0 && b.deck.take() == "L2 ");
+		b.box.loadDone(false, 0);
+		CHECK(b.box.selected() == "music/b.ogg" && b.deck.take() == "D L1 ");
+		b.box.loadDone(true, 0);
+		CHECK(b.deck.take() == "R A1 ");
+	}
+	for (uint32_t presses = 2; presses <= 4; presses++) { // quick Next presses with no load between them: what never played is not history
+		FakeDeck deck;
+		musiclib::Jukebox box(deck);
+		box.reset({"a", "b", "c", "d", "e", "f", "g", "h"}, PlayMode::Shuffle, presses, ""); // eight: one round, nothing comes twice
+		box.begin(0);
+		box.loadDone(true, 0);
+		box.next(0);
+		box.loadDone(true, 0);
+		const int second = box.loaded();
+		for (uint32_t i = 0; i < presses; i++) box.next(0);
+		box.previous(0); // back to the one still loaded
+		CHECK(box.wanted() == second);
+		box.loadDone(true, 0); // the stale load is dropped
+		CHECK(box.loaded() == second && box.loading() == -1);
+		box.previous(0); // and then the one before it, not one of those passed over
+		CHECK(box.wanted() == 0);
+	}
+	{ // the same from the very first track: two presses, then Previous
+		Box b(PlayMode::Shuffle);
+		b.box.next(0);
+		b.box.next(0);
+		b.box.previous(0);
+		CHECK(b.box.wanted() == 0);
+		b.box.loadDone(true, 0);
+		CHECK(b.box.loaded() == 0);
+	}
+	{ // two quick Previous presses walk the history, not back to the track still loaded
+		Box b(PlayMode::Shuffle);
+		std::vector<int> heard{0};
+		for (int i = 0; i < 2; i++) {
+			b.box.next(0);
+			b.box.loadDone(true, 0);
+			heard.push_back(b.box.loaded());
+		}
+		b.box.previous(0);
+		b.box.previous(0);
+		CHECK(b.box.wanted() == heard[0]);
+	}
+	{ // music off (Reset, previous, next, a pick): the old track is freed before the new one has loaded, so switching on cannot sound it
+		Box b;
+		b.box.next(0);
+		b.box.dropStale();
+		CHECK(b.box.loaded() == -1 && b.deck.take() == "L1 R ");
+		b.box.loadDone(true, 0);
+		CHECK(b.deck.take() == "A1 ");
+		b.box.dropStale(); // the wanted one is loaded: kept, with its place
+		CHECK(b.box.loaded() == 1 && b.deck.take().empty());
+		b.box.resetChoice(0);
+		b.box.dropStale();
+		CHECK(b.box.loaded() == -1 && b.deck.take() == "L0 R ");
+	}
+}
+
 int main() {
+	testBack();
+	testResetChoice();
 	testList();
 	testModes();
 	testBad();

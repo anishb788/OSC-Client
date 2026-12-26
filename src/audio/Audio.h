@@ -42,14 +42,19 @@ const std::vector<std::string>& listTracks(); // as found at start-up, paths rel
 // Both load the track on the loader thread; the one playing carries on until it is ready. They make the track the chosen one.
 bool setTrack(const std::string& name); // false if it is not a playable entry of listTracks()
 void nextTrack();
+void previousTrack(); // makes it the chosen one, like nextTrack
+void resetTrack();    // no track is chosen any more (selectedTrack() is ""); the first one is wanted
+int playableTracks();
 void setPlayMode(musiclib::PlayMode mode);
 musiclib::PlayMode playMode();
 std::string nowPlaying();    // the loaded track's entry in listTracks(), or ""
+std::string wantedTrack();   // the one playing or about to (it changes as soon as next / previous / a choice is made), or ""
 std::string selectedTrack(); // what to save as musicTrack: the last setTrack / nextTrack, else the value init was given (even if that file is gone)
 
 bool hasMusic();      // at least one track
 bool musicEnabled();  // the user's Music on/off choice (unaffected by suspension)
 void toggleMusic();
+void setMusicEnabled(bool on); // the same choice, set outright; kept even with no music file
 // Temporarily silences the music (e.g. while the HOME exit menu is open) without changing the user's
 // on/off choice. Cheap to call every frame; only acts when the value changes.
 void setMusicSuspended(bool suspended);

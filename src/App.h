@@ -146,6 +146,9 @@ public:
 	// The two Catalog settings (M4 27): changed in memory only; applyBrowseFilter() puts them into effect and saveSettings() writes them.
 	void setShowDeprecated(bool on);
 	void setShowUnsupported(bool on);
+	// "Reset to defaults" (M4 6): the saved choices go back to their defaults and the sound follows at once ("Show apps on" stays). It is saved at
+	// once (saveSettings); the Catalog filters still take effect when Settings is left.
+	void resetToDefaults();
 	// "Debug overlay" (M4 2): applies from the next frame; saveSettings() writes it.
 	void setDebugOverlay(bool on) { settings_.debugOverlay = on; }
 	// Sets the catalog's browsing filter from the settings and the console. Called when Settings is left and for every installed catalog. No refetch.
@@ -442,8 +445,14 @@ std::unique_ptr<Screen> makeDetailScreen(const AppEntry& app);
 std::unique_ptr<Screen> makeSearchScreen();
 // The Downloads screen (Increment 13): NOW / UP NEXT / FINISHED from Jobs::snapshot(). App::openDownloads() pushes it.
 std::unique_ptr<Screen> makeDownloadsScreen();
-// The Settings screen (M4 Increment 4b): App::openSettings() pushes it. Background music today; one entry per later setting.
-std::unique_ptr<Screen> makeSettingsScreen(App& app);
+// The Settings screen (M4 Increment 4b): App::openSettings() pushes it. One row per setting. `start` is for the dev start screens: "settingsend"
+// opens it scrolled to the end, "settingsreset" with the Reset question (both DEBUGTOOLS builds only).
+enum class SettingsStart { Top, End, Reset };
+std::unique_ptr<Screen> makeSettingsScreen(App& app, SettingsStart start = SettingsStart::Top);
+// The Music screen (M4 Increment 6): the player, pushed by the Settings "Music" row.
+std::unique_ptr<Screen> makeMusicScreen(App& app);
+// The "Music source" picker (M4 Increment 6), pushed from the Music screen.
+std::unique_ptr<Screen> makeMusicPickerScreen();
 std::unique_ptr<Screen> makeHelpScreen();
 std::unique_ptr<Screen> makeCreditsScreen();
 std::unique_ptr<Screen> makeLicensesScreen();

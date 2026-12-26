@@ -15,6 +15,12 @@ const Ui::Item* Ui::findPrev(Id id) const {
 	return nullptr;
 }
 
+const Ui::Link* Ui::findLink(Id from, uint32_t dir) const {
+	for (const Link& l : prevLinks)
+		if (l.from == from && (dir & l.dir)) return &l;
+	return nullptr;
+}
+
 void Ui::beginFrame(const Input& input, float frameDt) {
 	in = input;
 	dt = frameDt;
@@ -24,6 +30,8 @@ void Ui::beginFrame(const Input& input, float frameDt) {
 
 	prevItems.swap(items);
 	items.clear();
+	prevLinks.swap(links);
+	links.clear();
 	// A dialog opening or closing changes the live layer. Drop the (now stale) focus, so a resting pointer
 	// re-focuses the item under it in item() this very frame. The D-pad default is cleared too: it belonged to
 	// the other layer, and the layer that is now live sets its own while drawing this frame.
@@ -52,18 +60,22 @@ void Ui::beginFrame(const Input& input, float frameDt) {
 		anchorX = in.px;
 		anchorY = in.py;
 		const Item* cur = findPrev(focus);
+		if (cur && !cur->nav) cur = nullptr; // the pointer rested on a pointer-only item: start at the default
 		if (!cur) {
 			const Item* def = findPrev(defaultFocus);
 			if (!def) {
-				for (auto& it : prevItems) if (it.layer == activeLayer) { def = &it; break; }
+				for (auto& it : prevItems) if (it.layer == activeLayer && it.nav) { def = &it; break; }
 			}
 			if (def) focus = def->id;
+		} else if (const Link* l = findLink(cur->id, dir)) {
+			if (l->to && findPrev(l->to)) focus = l->to;
+			else navUnhandled = dir;
 		} else {
 			float cx = cur->r.cx(), cy = cur->r.cy();
 			const Item* best = nullptr;
 			float bestScore = 1e9f;
 			for (auto& it : prevItems) {
-				if (it.layer != activeLayer || it.id == cur->id) continue;
+				if (it.layer != activeLayer || it.id == cur->id || !it.nav) continue;
 				float dx = it.r.cx() - cx, dy = it.r.cy() - cy;
 				float along, across;
 				// Candidates must be past the current item's edge in that direction.
@@ -86,7 +98,8 @@ void Ui::beginFrame(const Input& input, float frameDt) {
 bool Ui::item(Id id, Rect r, Rect hit) {
 	bool silent = silenceNext;
 	silenceNext = false;
-	items.push_back({id, r, hit, layer});
+	items.push_back({id, r, hit, layer, !pointerOnly});
+	pointerOnly = false;
 	bool interactive = inputEnabled && layer == activeLayer;
 
 	// Items that appear under a resting pointer pick up focus too.

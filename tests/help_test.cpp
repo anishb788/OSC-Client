@@ -96,7 +96,9 @@ void testWording() {
 	                         "My settings are forgotten", "also keeps files in a folder this app needs", "can't be removed completely",
 	                         "has no saved copy of the catalog", "queues the updates"})
 		CHECK((inst + tr).find(need) != std::string::npos);
-	CHECK(allText(Topic::Music).find("bgm.mp3") != std::string::npos);
+	for (const char* need : {"bgm.mp3", "apps/OpenShop/music", "200 tracks", "16 MB", "from 0 to 10", "Open Settings, then Music", "previous track",
+	                         "play or stop", "In order", "Shuffle", "Repeat one", "Press 1", "everything on the Music screen except Sound effects"})
+		CHECK(allText(Topic::Music).find(need) != std::string::npos);
 	// No "..." or ellipsis character anywhere: the text is complete, never cut.
 	for (int i = 0; i < kTopicCount; i++) CHECK(allText((Topic)i).find("...") == std::string::npos);
 }

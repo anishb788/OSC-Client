@@ -33,7 +33,9 @@ MD5 the catalog gives; the MD5 detects a damaged or truncated download, it does 
 - **Search** across name, author, slug and description, using an on-screen keyboard or a USB keyboard.
 - **Custom background music**: put `bgm.mp3` (or `bgm.ogg`) in the app folder
   (`sd:/apps/OpenShop/bgm.mp3`), or more `.mp3` / `.ogg` tracks in its `music/`
-  folder. Toggle it with the 1 button (F2 on PC).
+  folder. The **Music**
+  screen (Settings, then Music) has previous, play or stop and next, a play-mode button, a track list, and
+  volume sliders for music and sound effects. The 1 button (F2 on PC) plays or stops anywhere.
   Each track is loaded into memory before it plays, so it must be 16 MB or
   smaller. A larger file still plays, but straight from the SD card, which can
   crackle while an app downloads or unpacks.
@@ -71,13 +73,13 @@ MD5 the catalog gives; the MD5 detects a damaged or truncated download, it does 
 | B | Esc / right click | Back |
 | + / − | PageDown / PageUp | Next / previous page, scroll the description |
 | HOME | F1 | Exit menu |
-| 1 | F2 | Toggle music |
+| 1 | F2 | Play or stop music |
 
 ### Where apps are installed ("Show apps on")
 
 **Show apps on** is *SD card* or *USB drive*. Installing, updating, deleting and the My apps list all work on that one device;
 there is no per-download choice. **The default is the SD card, or the USB drive when there is no SD card**, whichever device
-OpenShop was started from. The **Show apps on** row in Settings, directly under Background music, overrides that: it flips at
+OpenShop was started from. The **Show apps on** row in Settings, directly under Music, overrides that: it flips at
 once, saves, re-scans the new device, and is greyed out while a download is queued or running. The choice is kept as the line
 `appsDevice=sd` or `appsDevice=usb` in `settings.ini` next to the app (so if both devices hold a copy of OpenShop, each
 remembers its own). The dev option `--appsdevice` forces a device for one run. An `appsdevice.ini` left by an earlier version is
@@ -105,7 +107,7 @@ You can switch in Settings at any time except while a download is queued or runn
 ```
 ./dev watch              # Wii build in Dolphin, rebuilt and relaunched on every save
 ./dev watch-pc           # native Linux build, the fastest way to iterate on UI
-./dev run --screen detail   # start on a screen: home, search, list, detail, detail:<slug>, downloads, myapps, settings, dialog
+./dev run --screen detail   # start on a screen: home, search, list, detail, detail:<slug>, downloads, myapps, settings, music, musicpicker, dialog
 ./dev pc --mock --offline --refresh   # dev options (see the header of ./dev)
 ./dev run --install TinyLoad --perf   # queue a real install of one app, with frame-time and heap logging
 ./dev package            # dist/OpenShop-<version>.zip for the Homebrew Channel (refuses a work tree with uncommitted changes)
@@ -123,7 +125,7 @@ reference):
 
 | Option | Effect |
 |---|---|
-| `--screen <home\|search\|list\|detail\|downloads\|myapps\|settings\|dialog>` | open that screen after the startup load (a Refresh always ends on Home) |
+| `--screen <home\|search\|list\|detail\|downloads\|myapps\|settings\|music\|musicpicker\|dialog>` | open that screen after the startup load (a Refresh always ends on Home) |
 | `--mock` | use the compiled-in mock catalog: no network, no SD cache, placeholder icons |
 | `--offline` | use the SD cache only, no network |
 | `--refresh` | ignore the cache TTL and fetch now |
@@ -223,7 +225,7 @@ Everything lives in `sd:/apps/OpenShop/` (`sdcard/apps/OpenShop/` in Dolphin and
 boot.dol, meta.xml             the Homebrew Channel package (./dev package); an icon.png is optional and not yet provided
 LICENCES/                      OpenShop-GPL-3.0-or-later.txt, OFL-1.1.txt (the font), THIRD_PARTY_NOTICES.txt (the linked libraries)
 SOURCE.txt                     where the source of this boot.dol is
-settings.ini                   the saved choices: version, musicOn (the 1 / F2 music switch), musicVolume and sfxVolume (0 to 10, default 10), musicTrack (the chosen track), playMode (one, inorder or shuffle), checkDownloads, showDeprecated, showUnsupported and appsDevice ("Show apps on": sd or usb, present once chosen); appsDevice is saved as soon as the row flips, the rest when you leave; never written on a launch that changes nothing
+settings.ini                   the saved choices: version, musicOn (play or stop; 1 / F2 does the same), musicVolume and sfxVolume (0 to 10, default 10), musicTrack (the chosen track), playMode (one, inorder or shuffle), checkDownloads, showDeprecated, showUnsupported and appsDevice ("Show apps on": sd or usb, present once chosen); appsDevice is saved as soon as the row flips, the rest when you leave; never written on a launch that changes nothing
 bgm.mp3 or bgm.ogg             optional background music (you provide it; 16 MB or smaller is loaded into memory, a larger file plays from the SD card and can crackle during downloads)
 music/                         more .mp3 / .ogg tracks, played after bgm (at most 200 listed); README.txt explains the folder
 cache/

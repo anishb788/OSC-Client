@@ -34,6 +34,11 @@ public:
 	// The next item() call does not play the Select click when activated (for items whose action plays its own
 	// sound, e.g. the Exit button opening the HOME menu with its chime). Applies to exactly one item() call.
 	void silenceNextActivation() { silenceNext = true; }
+	// The next item() is for the pointer only: the D-pad never moves to it (the scroll arrows, so that left / right stay with the focused row).
+	void pointerOnlyNext() { pointerOnly = true; }
+	// A D-pad grid: from `from`, `dir` (one BTN_ direction) goes to `to` instead of the nearest item that way; `to` 0 = nowhere (unhandledNav).
+	// Registered every frame like items, and in force the frame after.
+	void link(Id from, uint32_t dir, Id to) { links.push_back({from, dir, to}); }
 
 	// Registers an interactive rect. Returns true when activated this frame.
 	bool item(Id id, Rect r) { return item(id, r, r); }
@@ -82,13 +87,16 @@ public:
 	void consumeConfirm() { activationUsed = true; }
 	// Forgets focus, the hover-sound memory and the D-pad default (e.g. when one dialog replaces another).
 	void clearFocus() { focus = 0; lastFocus = 0; defaultFocus = 0; }
-	void resetFocusMemory() { clearFocus(); items.clear(); prevItems.clear(); }
+	void resetFocusMemory() { clearFocus(); items.clear(); prevItems.clear(); links.clear(); prevLinks.clear(); }
 
 private:
-	struct Item { Id id; Rect r; Rect hit; int layer; };
+	struct Item { Id id; Rect r; Rect hit; int layer; bool nav; };
 	const Item* findPrev(Id id) const;
 
+	struct Link { Id from; uint32_t dir; Id to; };
 	std::vector<Item> items, prevItems;
+	std::vector<Link> links, prevLinks;
+	const Link* findLink(Id from, uint32_t dir) const;
 	std::unordered_map<Id, float> anim;
 	std::unordered_map<Id, float> eased;
 	Id focus = 0, defaultFocus = 0, lastFocus = 0;
@@ -96,6 +104,7 @@ private:
 	float anchorX = 0, anchorY = 0;
 	bool activationUsed = false;
 	bool silenceNext = false;
+	bool pointerOnly = false;
 	uint32_t navUnhandled = 0;
 	int layer = 0, activeLayer = 0, modal = 0;
 };

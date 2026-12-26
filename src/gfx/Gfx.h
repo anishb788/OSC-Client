@@ -22,7 +22,10 @@ enum class Icon { ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Search, Dow
 	// Increment 27: the two Catalog rows, flat: a filed-away box (deprecated apps) and an upright console on its stand (apps for other consoles).
 	Deprecated, Console,
 	// Increment 2: the "Debug overlay" row, a flat bar chart (three rising bars on a baseline).
-	Chart };
+	Chart,
+	// Increment 6, the music player: previous / next track (a bar and two triangles), stop, the track list, a speaker, and the three play modes
+	// (an arrow, two crossing arrows, a loop around a "1"). Play (above) is the play button.
+	Prev, Next, Stop, List, Speaker, ModeOrder, ModeShuffle, ModeOne };
 
 class Gfx {
 public:

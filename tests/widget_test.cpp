@@ -227,8 +227,6 @@ void testSettingRowSubtitle() {
 	CHECK(env.t.wrap(Font::Medium, kSubtitlePt, sub, w854, 0).size() == 2); // the approved look: two lines at 16:9
 	CHECK(env.t.wrap(Font::Medium, kSubtitlePt, sub, w640, 0).size() <= 2); // 4:3: nothing cut
 	CHECK(env.t.width(Font::Bold, kTitlePt, row.title) <= w640);
-	// The help hint for a missing music file and the longest planned subtitles also fit two lines at 4:3.
-	CHECK(env.t.wrap(Font::Medium, kSubtitlePt, "Put bgm.mp3 in the OpenShop folder to play music.", w640, 0).size() <= 2);
 }
 
 // M4 Increment 28: the Show apps on row's two labels fit their column, and its subtitles fit two lines, at 4:3 and 16:9 with the real font.
@@ -420,6 +418,220 @@ void testSwitchKnobGlides() {
 	CHECK((size_t)env.g.masksCreated() == after && after >= masks);
 }
 
+// M4 Increment 6: a Stepper and a Cycler through the real Ui: left / right on the focused row, A, the pointer on - and +, and a pointer-only item
+// (the scroll arrows) that the D-pad never moves to.
+void testStepAndCycle() {
+	using namespace settingsrows;
+	Env env;
+	int v = 5, mode = 0;
+	SettingRow step;
+	step.id = "step";
+	step.title = "Music volume";
+	step.kind = Kind::Stepper;
+	step.value = [&] { return v; };
+	step.set = [&](int n) { v = n; };
+	SettingRow cyc;
+	cyc.id = "cyc";
+	cyc.title = "Play mode";
+	cyc.kind = Kind::Cycler;
+	cyc.options = {"In order", "Shuffle", "Repeat one"};
+	cyc.value = [&] { return mode; };
+	cyc.set = [&](int n) { mode = n; };
+	const Rect r1{51, 84, 538, 76}, r2{51, 174, 538, 76}, arrow{597, 64, 36, 56};
+	const Id a = makeId("t:step"), b = makeId("t:cyc"), c = makeId("t:arrow");
+	bool arrowHit = false;
+	auto frame = [&](Input in) {
+		env.ui.beginFrame(in, 1.0f / 60);
+		CHECK(!settingRow(env.ui, a, r1, step)); // never asks the screen to activate
+		CHECK(!settingRow(env.ui, b, r2, cyc));
+		env.ui.pointerOnlyNext();
+		if (arrowButton(env.ui, c, arrow, Icon::ChevronUp)) arrowHit = true;
+		env.ui.setDefaultFocus(a);
+		env.t.endFrame();
+	};
+	auto press = [&](uint32_t bits) {
+		Input in;
+		in.pressed = in.repeat = bits;
+		frame(in);
+	};
+	frame(Input{});
+	press(BTN_DOWN); // the D-pad arrives on the default row
+	CHECK(env.ui.focused(a) && v == 5);
+	press(BTN_RIGHT);
+	CHECK(v == 6 && env.ui.focused(a)); // the arrow to the right did not take the focus
+	audio::gPlays = 0;
+	press(BTN_LEFT);
+	CHECK(v == 5 && audio::gPlays == 1 && audio::gLastSfx == audio::Sfx::Select);
+	audio::gPlays = 0;
+	press(BTN_CONFIRM); // A does nothing on a Stepper, silently
+	CHECK(v == 5 && audio::gPlays == 0);
+	press(BTN_DOWN);
+	CHECK(env.ui.focused(b));
+	press(BTN_CONFIRM);
+	CHECK(mode == 1);
+	press(BTN_LEFT);
+	CHECK(mode == 0);
+	press(BTN_LEFT);
+	CHECK(mode == 2);
+	press(BTN_UP);
+	press(BTN_UP);
+	CHECK(env.ui.focused(a)); // never the arrow above
+	// The pointer: - and + of the Stepper, and the arrow.
+	auto click = [&](float x, float y) {
+		frame(env.pointerAt(x, y, true));
+		Input in = env.pointerAt(x, y, false);
+		in.pressed = BTN_CONFIRM;
+		frame(in);
+	};
+	const StepRects s = stepRects(r1, Kind::Stepper);
+	click(s.inc.cx(), s.inc.cy());
+	CHECK(v == 6);
+	click(s.dec.cx(), s.dec.cy());
+	CHECK(v == 5);
+	click(r1.x + 100, r1.cy());
+	CHECK(v == 5);
+	const StepRects cs = stepRects(r2, Kind::Cycler);
+	click(cs.inc.cx(), cs.inc.cy());
+	CHECK(mode == 0);
+	click(cs.dec.cx(), cs.dec.cy());
+	CHECK(mode == 2);
+	click(arrow.cx(), arrow.cy());
+	CHECK(arrowHit);
+	press(BTN_DOWN); // D-pad after the pointer rested on the arrow: the default row
+	CHECK(env.ui.focused(a));
+}
+
+// The player's texts at 4:3 and 16:9 with the real font: labels fit, the hint fits two lines on the name button and in the Music row.
+void testPlayerTextFits() {
+	using namespace settingsrows;
+	Env env;
+	for (float W : {854.0f, 640.0f}) {
+		const player::Layout l = player::layout(W, 480);
+		for (const char* label : {kPlayModeInOrder, kPlayModeShuffle, kPlayModeOne}) CHECK(env.t.width(Font::Bold, 14, label) <= l.modeLabel.w);
+		for (const char* label : {kMusicVolumeTitle, kSfxVolumeTitle}) CHECK(env.t.width(Font::Bold, 15, label) <= l.music.label.w);
+		CHECK(env.t.wrap(Font::Medium, 14, kMusicHintNoFile, (int)l.name.w - 64, 0).size() <= 2);
+		const int tw = (int)textWidth(W - 2 * columnInset(W), Kind::Navigate);
+		CHECK(env.t.wrap(Font::Medium, kSubtitlePt, kMusicHintNoFile, tw, 0).size() <= 2);
+		for (const SettingRow& r : {makeMusicRow({}), makeResetRow({})}) CHECK(env.t.width(Font::Bold, kTitlePt, r.title) <= tw);
+		const std::string cut = env.t.ellipsize(Font::Medium, kSubtitlePt, kNowPlaying + kLong + kLong + ".mp3", tw);
+		CHECK(env.t.width(Font::Medium, kSubtitlePt, cut) <= tw);
+	}
+}
+
+// A volume row through the real Ui: - and +, a click on the track, dragging until release, left / right when focused, and disabled.
+void testVolumeRow() {
+	using namespace settingsrows;
+	Env env;
+	int v = 5, drag = -1;
+	bool live = true;
+	SettingRow model;
+	model.title = "Sound effects";
+	model.kind = Kind::Stepper;
+	model.value = [&] { return v; };
+	model.set = [&](int n) { v = n; };
+	model.enabled = [&] { return live; };
+	const player::VolumeRects r = player::layout(640, 480).sfx;
+	const Id id = makeId("t:volume");
+	auto frame = [&](Input in) {
+		env.ui.beginFrame(in, 1.0f / 60);
+		volumeRow(env.ui, id, r, model, drag, 1, true);
+		env.ui.setDefaultFocus(id);
+		env.t.endFrame();
+	};
+	auto at = [&](float x, float y, uint32_t pressed, uint32_t held) {
+		Input in = env.pointerAt(x, y, true);
+		in.pressed = pressed;
+		in.held = held;
+		frame(in);
+	};
+	auto click = [&](float x, float y) {
+		at(x, y, 0, 0);
+		at(x, y, BTN_CONFIRM, BTN_CONFIRM);
+		at(x, y, 0, 0);
+	};
+	click(r.plus.cx(), r.plus.cy());
+	CHECK(v == 6 && drag == -1);
+	click(r.minus.cx(), r.minus.cy());
+	CHECK(v == 5);
+	click(player::thumbCentre(r.track, 9), r.track.cy());
+	CHECK(v == 9 && drag == -1);
+	click(r.label.cx(), r.label.cy()); // elsewhere on the card: nothing
+	CHECK(v == 9);
+	// Drag: press on the track, move (also off the card), release, then moving does nothing.
+	at(player::thumbCentre(r.track, 2), r.track.cy(), 0, 0);
+	at(player::thumbCentre(r.track, 2), r.track.cy(), BTN_CONFIRM, BTN_CONFIRM);
+	CHECK(v == 2 && drag == 1);
+	audio::gPlays = 0;
+	at(player::thumbCentre(r.track, 7), r.track.cy() - 90, 0, BTN_CONFIRM);
+	CHECK(v == 7 && audio::gPlays >= 1); // the sound effects row blips while dragged
+	at(-50, 10, 0, BTN_CONFIRM);
+	CHECK(v == 0);
+	at(player::thumbCentre(r.track, 4), r.track.cy(), 0, 0);
+	CHECK(drag == -1);
+	const int released = v;
+	at(player::thumbCentre(r.track, 10), r.track.cy(), 0, 0);
+	CHECK(v == released);
+	// The D-pad.
+	v = 5;
+	Input right;
+	right.pressed = right.repeat = BTN_RIGHT;
+	frame(right);
+	CHECK(env.ui.focused(id) && v == 6);
+	Input left;
+	left.pressed = left.repeat = BTN_LEFT;
+	frame(left);
+	CHECK(v == 5);
+	live = false;
+	frame(right);
+	CHECK(v == 5);
+	audio::gPlays = 0;
+	click(r.plus.cx(), r.plus.cy());
+	CHECK(v == 5 && audio::gLastSfx == audio::Sfx::Error);
+}
+
+// The player's D-pad grid through the real Ui: the links win over the nearest item, and a blocked direction is left to the control.
+void testPlayerGrid() {
+	using player::Ctl;
+	Env env;
+	const player::Layout l = player::layout(640, 480);
+	const Rect back{24, 428, 132, 40};
+	const std::pair<Ctl, Rect> items[] = {{Ctl::Name, l.name}, {Ctl::List, l.list}, {Ctl::Prev, l.prev},       {Ctl::Play, l.play},
+	                                      {Ctl::Next, l.next}, {Ctl::Mode, l.mode}, {Ctl::Music, l.music.card}, {Ctl::Sfx, l.sfx.card}, {Ctl::Back, back}};
+	auto idOf = [](Ctl c) { return makeId("t:grid", (uint32_t)c); };
+	Ctl at = Ctl::None;
+	uint32_t unhandled = 0;
+	auto frame = [&](uint32_t dir) {
+		Input in;
+		in.pressed = in.repeat = dir;
+		env.ui.beginFrame(in, 1.0f / 60);
+		unhandled = env.ui.unhandledNav();
+		at = Ctl::None;
+		for (const auto& [c, r] : items) {
+			env.ui.item(idOf(c), r);
+			if (env.ui.focused(idOf(c))) at = c;
+			for (uint32_t d : {(uint32_t)BTN_LEFT, (uint32_t)BTN_RIGHT, (uint32_t)BTN_UP, (uint32_t)BTN_DOWN}) {
+				const Ctl to = player::neighbor(c, d);
+				env.ui.link(idOf(c), d, to == Ctl::None ? 0 : idOf(to));
+			}
+		}
+		env.ui.setDefaultFocus(idOf(Ctl::Play));
+		env.t.endFrame();
+	};
+	frame(0);
+	frame(BTN_DOWN);
+	CHECK(at == Ctl::Play); // the first press arrives on play / stop
+	const std::pair<uint32_t, Ctl> walk[] = {{BTN_LEFT, Ctl::Prev},   {BTN_LEFT, Ctl::Prev},  {BTN_RIGHT, Ctl::Play}, {BTN_RIGHT, Ctl::Next},
+	                                         {BTN_RIGHT, Ctl::Mode},  {BTN_UP, Ctl::List},    {BTN_LEFT, Ctl::Name},  {BTN_DOWN, Ctl::Play},
+	                                         {BTN_DOWN, Ctl::Music},  {BTN_LEFT, Ctl::Music}, {BTN_RIGHT, Ctl::Music}, {BTN_DOWN, Ctl::Sfx},
+	                                         {BTN_DOWN, Ctl::Back},   {BTN_UP, Ctl::Sfx},     {BTN_UP, Ctl::Music},   {BTN_UP, Ctl::Play}};
+	for (const auto& [dir, want] : walk) {
+		const Ctl from = at;
+		frame(dir);
+		CHECK(at == want);
+		if (from == want) CHECK(unhandled == dir); // nowhere to go: the control gets the press
+	}
+}
+
 int main() {
 	SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
 	testHoverMakesNoText();
@@ -434,5 +646,9 @@ int main() {
 	testSettingRowViewBand();
 	testRowIconsDraw();
 	testSwitchKnobGlides();
+	testStepAndCycle();
+	testPlayerTextFits();
+	testVolumeRow();
+	testPlayerGrid();
 	return checkReport("widget_test");
 }

@@ -405,12 +405,85 @@ const V& cachedText(std::unordered_map<std::string, V>& cache, int size, int wid
 	if (cache.size() >= 64) cache.clear();
 	return cache.emplace(std::move(key), make()).first->second;
 }
+// A Stepper's - value + or a Cycler's < choice >. The - and + are bars, so no font is involved; an end a Stepper has reached is greyed.
+// No Settings row has either kind today (the player draws its own): kept, with settingRow's handling of them, for Increments 7 and 19.
+void drawStepControl(Ui& ui, Id id, const Rect& card, const settingsrows::SettingRow& row, bool enabled) {
+	using namespace settingsrows;
+	const StepRects s = stepRects(card, row.kind, row.labelW);
+	const int v = row.value ? row.value() : 0;
+	const bool stepper = row.kind == Kind::Stepper;
+	auto over = [&](const Rect& r, bool live) {
+		return live && ui.focused(id) && ui.pointerMode() && ui.in.pointerValid && r.contains(ui.in.px, ui.in.py);
+	};
+	auto button = [&](const Rect& r, bool live, Icon chevron, bool plus) {
+		if (stepper) {
+			stepButton(ui, r, plus, live, over(r, live));
+			return;
+		}
+		if (over(r, live)) ui.g.glossyRoundRect(r, 10, theme::glossNormal, 1.0f);
+		ui.g.icon(chevron, {r.cx() - 9, r.cy() - 9, 18, 18}, live ? theme::accentDark : theme::muted);
+	};
+	button(s.dec, enabled && (!stepper || v > row.minValue), Icon::ChevronLeft, false);
+	button(s.inc, enabled && (!stepper || v < row.maxValue), Icon::ChevronRight, true);
+	const Color text = enabled ? theme::text : theme::muted;
+	if (stepper) ui.t.drawIn(Font::Bold, kLabelPt, std::to_string(v), s.value, text, Align::Center);
+	else if (v >= 0 && v < (int)row.options.size()) ui.t.drawIn(Font::Bold, kLabelPt, row.options[(size_t)v], s.value, text, Align::Center);
+}
 } // namespace
+
+void stepButton(Ui& ui, Rect r, bool plus, bool live, bool over) {
+	ui.g.glossyRoundRect(r, 10, !live ? theme::glossDisabled : theme::glossNormal, over ? 1.0f : 0.0f);
+	const Color c = live ? theme::accentDark : theme::muted;
+	ui.g.fillRoundRect({r.cx() - 7, r.cy() - 1.5f, 14, 3}, 1.5f, c);
+	if (plus) ui.g.fillRoundRect({r.cx() - 1.5f, r.cy() - 7, 3, 14}, 1.5f, c);
+}
+
+void volumeRow(Ui& ui, Id id, const player::VolumeRects& r, const settingsrows::SettingRow& model, int& drag, int self, bool blipOnDrag) {
+	const bool enabled = model.isEnabled();
+	ui.silenceNextActivation(); // the sound is the change's, not the press's
+	const bool clicked = ui.item(id, r.card);
+	const bool pointing = ui.pointerMode() && ui.in.pointerValid;
+	if (drag == self && (!enabled || !ui.onTop())) drag = -1;
+	if (enabled) {
+		int delta = 0;
+		if (clicked && pointing) {
+			if (r.minus.contains(ui.in.px, ui.in.py)) delta = -1;
+			else if (r.plus.contains(ui.in.px, ui.in.py)) delta = 1;
+			else if (player::sliderHit(r).contains(ui.in.px, ui.in.py)) drag = self;
+		}
+		if (ui.focused(id) && (ui.unhandledNav() & BTN_LEFT)) delta = -1;
+		if (ui.focused(id) && (ui.unhandledNav() & BTN_RIGHT)) delta = 1;
+		if (delta && model.adjust(delta)) audio::play(audio::Sfx::Select);
+		if (drag == self) {
+			if (ui.in.pointerValid && model.adjust(player::sliderValueAt(r.track, ui.in.px) - model.value()) && blipOnDrag) audio::play(audio::Sfx::Select);
+			if (!(ui.in.held & BTN_CONFIRM)) drag = -1; // released (a quick click still set the value)
+		}
+	} else if (clicked) {
+		audio::play(audio::Sfx::Error);
+	}
+
+	drawCard(ui, r.card, ui.hover(id), 16);
+	const int v = model.value ? model.value() : 0;
+	ui.g.icon(Icon::Speaker, r.icon, enabled ? theme::iconBlue : theme::muted);
+	ui.t.drawIn(Font::Bold, 15, model.title, r.label, enabled ? theme::text : theme::muted);
+	const float cx = player::thumbCentre(r.track, v);
+	ui.g.fillRoundRect(r.track, r.track.h / 2, theme::border);
+	if (enabled && cx > r.track.x) ui.g.fillRoundRect({r.track.x, r.track.y, cx - r.track.x, r.track.h}, r.track.h / 2, theme::accent);
+	const Rect thumb{cx - player::kThumbW / 2, r.track.cy() - player::kThumbH / 2, player::kThumbW, player::kThumbH};
+	ui.g.softShadow(thumb, 5, 0.7f);
+	ui.g.glossyRoundRect(thumb, 5, !enabled ? theme::glossDisabled : theme::glossPrimary, drag == self ? 1.0f : 0.0f);
+	auto over = [&](const Rect& b) { return ui.focused(id) && pointing && b.contains(ui.in.px, ui.in.py); };
+	stepButton(ui, r.minus, false, enabled && v > model.minValue, enabled && over(r.minus));
+	stepButton(ui, r.plus, true, enabled && v < model.maxValue, enabled && over(r.plus));
+	ui.t.drawIn(Font::Bold, 16, std::to_string(v), r.value, enabled ? theme::text : theme::muted, Align::Center);
+}
 
 bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std::optional<Rect> view) {
 	using namespace settingsrows;
 	const bool enabled = row.isEnabled();
-	if (!enabled) ui.silenceNextActivation(); // the error sound replaces the select click
+	const bool adjusts = row.kind == Kind::Stepper || row.kind == Kind::Cycler; // unused by Settings today; kept for Increments 7 and 19
+	// Disabled: the error sound replaces the select click. A Stepper or Cycler clicks only when its value changes.
+	if (!enabled || adjusts) ui.silenceNextActivation();
 	Rect hit = r;
 	if (view) {
 		const float t = std::max(r.y, view->y), b = std::min(r.y + r.h, view->y + view->h);
@@ -419,6 +492,13 @@ bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std:
 		if (hit.w <= 0 || hit.h <= 0) { ui.item(id, r, Rect{0, 0, 0, 0}); return false; } // out of view: only the D-pad reaches it
 	}
 	const bool clicked = ui.item(id, r, hit);
+	if (adjusts && enabled) { // before drawing, so the new value shows in this frame
+		int delta = 0;
+		if (clicked) delta = ui.pointerMode() ? clickDelta(row, r, ui.in.px, ui.in.py) : row.kind == Kind::Cycler ? 1 : 0;
+		if (ui.focused(id) && (ui.unhandledNav() & BTN_LEFT)) delta = -1;
+		if (ui.focused(id) && (ui.unhandledNav() & BTN_RIGHT)) delta = 1;
+		if (delta && row.adjust(delta)) audio::play(audio::Sfx::Select); // the sound effects row: heard at its new volume
+	}
 	const float hov = ui.hover(id);
 	drawCard(ui, r, hov, 16);
 	const Rect g = r.inset(-2.5f * hov);
@@ -433,7 +513,7 @@ bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std:
 	const float tx = slot.right() + kIconGap;
 	const int tw = (int)textWidth(r.w, row.kind, row.labelW);
 	static std::unordered_map<std::string, std::string> titleCache;
-	static std::unordered_map<std::string, std::vector<std::string>> lineCache;
+	static std::unordered_map<std::string, std::vector<std::string>> lineCache, oneLineCache;
 	const std::string& title = cachedText(titleCache, kTitlePt, tw, row.title, [&] { return ui.t.ellipsize(Font::Bold, kTitlePt, row.title, tw); });
 	const std::string sub = row.subtitleText();
 	const bool warning = row.isWarning();
@@ -441,7 +521,9 @@ bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std:
 	const int sw = tw - (int)indent;
 	static const std::vector<std::string> noLines;
 	const std::vector<std::string>& lines = sub.empty() ? noLines
-		: cachedText(lineCache, kSubtitlePt, sw, sub, [&] { return ui.t.wrap(Font::Medium, kSubtitlePt, sub, sw, 2); });
+		: row.subtitleIsOneLine()
+			? cachedText(oneLineCache, kSubtitlePt, sw, sub, [&] { return std::vector<std::string>{ui.t.ellipsize(Font::Medium, kSubtitlePt, sub, sw)}; })
+			: cachedText(lineCache, kSubtitlePt, sw, sub, [&] { return ui.t.wrap(Font::Medium, kSubtitlePt, sub, sw, 2); });
 	const float titleH = (float)ui.t.lineHeight(Font::Bold, kTitlePt), subH = (float)ui.t.lineHeight(Font::Medium, kSubtitlePt);
 	const float block = titleH + (lines.empty() ? 0.0f : 2.0f + subH * (float)lines.size());
 	float y = std::round(g.cy() - block / 2);
@@ -460,10 +542,12 @@ bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std:
 		const float lw = row.labelW > 0 ? row.labelW : kSwitchLabelW;
 		const float w = kSwitchW + kSwitchLabelGap + lw;
 		toggleSwitch(ui, {g.right() - kPadR - w, g.cy() - kSwitchH / 2, kSwitchW, kSwitchH}, on, enabled, t, row.switchLabel ? row.switchLabel() : "", row.labelW);
+	} else if (adjusts) {
+		drawStepControl(ui, id, g, row, enabled);
 	} else {
 		ui.g.icon(Icon::ChevronRight, {g.right() - kPadR - kChevron, g.cy() - kChevron / 2, kChevron, kChevron}, theme::accentDark);
 	}
 
 	if (clicked && !enabled) audio::play(audio::Sfx::Error);
-	return clicked && enabled;
+	return clicked && enabled && !adjusts;
 }

@@ -9,7 +9,7 @@
 #   ./dev clean               remove build output
 #
 #   run / watch / pc / watch-pc accept dev options, in any order, before any other arguments:
-#     --screen <home|search|list|detail|detail:<slug>|downloads|myapps|settings|help|credits|licenses|dialog|widgets>   start directly on that screen (detail opens the featured app; detail:<slug> opens that app, e.g. detail:Eject_DVD)
+#     --screen <home|search|list|detail|detail:<slug>|downloads|myapps|settings|music|musicpicker|help|credits|licenses|dialog|widgets|settingsend|settingsreset>   start directly on that screen (detail opens the featured app; detail:<slug> opens that app, e.g. detail:Eject_DVD; settingsend = Settings scrolled to the end, settingsreset = with the Reset question, all building the DEBUGTOOLS variant)
 #     --mock                                      use the compiled-in mock catalog
 #     --offline                                   use the cache only, no network
 #     --refresh                                   ignore the cache TTL
@@ -117,7 +117,7 @@ SD_DIR="$ROOT/sdcard"
 DOLPHIN_DIR="$ROOT/.dolphin"
 DOLPHIN_SYNC_DIR="$DOLPHIN_DIR/sdcard"
 APP_DIR="$SD_DIR/apps/$TARGET"
-SCREENS=(home search list detail downloads myapps settings help credits licenses dialog widgets)
+SCREENS=(home search list detail downloads myapps settings music musicpicker help credits licenses dialog widgets settingsend settingsreset)
 
 c_info=$'\e[1;36m'; c_ok=$'\e[1;32m'; c_err=$'\e[1;31m'; c_off=$'\e[0m'
 info() { echo "${c_info}==>${c_off} $*"; }
@@ -154,7 +154,7 @@ dkp() {
 # when DEBUGTOOLS changes, so the next plain ./dev run builds the normal variant again.
 probe_make_args() {
 	PROBE_ARGS=()
-	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_REPLACEANSWER" ]] || [[ "$OPT_INSTALL" == *,* ]] || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )) || [[ "$START_SCREEN" == widgets ]] || [[ -n "$OPT_QUITAFTER$OPT_CLOSEAFTER$OPT_RESETAFTER$OPT_POWEROFFAFTER$OPT_TRIGGERAT$OPT_COMMITDELAYMS$OPT_COMMITWAITMS$OPT_EXITWATCH$OPT_EXITTEST$OPT_EXITPROBEHOLD$OPT_MUSICDEMO" ]]; then
+	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_REPLACEANSWER" ]] || [[ "$OPT_INSTALL" == *,* ]] || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )) || [[ "$START_SCREEN" == widgets || "$START_SCREEN" == settingsend || "$START_SCREEN" == settingsreset ]] || [[ -n "$OPT_QUITAFTER$OPT_CLOSEAFTER$OPT_RESETAFTER$OPT_POWEROFFAFTER$OPT_TRIGGERAT$OPT_COMMITDELAYMS$OPT_COMMITWAITMS$OPT_EXITWATCH$OPT_EXITTEST$OPT_EXITPROBEHOLD$OPT_MUSICDEMO" ]]; then
 		case " $* " in *" DEBUGTOOLS="*) ;; *) PROBE_ARGS=(DEBUGTOOLS=1) ;; esac
 	fi
 }

@@ -21,7 +21,7 @@ const std::vector<ControlRow>& controlRows() {
 		{{"B"}, {"B"}, "Back"},
 		{{"+"}, {"+", "R"}, "Next page, or scroll down"},
 		{{"-"}, {"-", "L"}, "Previous page, or scroll up"},
-		{{"1"}, {}, "Music on or off"},
+		{{"1"}, {}, "Play or stop music"},
 		{{"HOME"}, {"HOME"}, "Exit (it asks first)"},
 	};
 	return rows;
@@ -86,17 +86,25 @@ std::vector<Block> installing() {
 }
 
 std::vector<Block> music() {
-	// CONTENT PASS: Increment 6 (the music folder and play modes) extends this topic.
 	return {
-		{K::Para, "OpenShop can play a music file while you browse. Put a file named bgm.mp3 or bgm.ogg in the OpenShop folder "
-		          "(apps/OpenShop on your SD card or USB drive), next to boot.dol. It plays over and over."},
-		{K::Para, "OpenShop looks for the file when it starts. A file you add later is found the next time you start OpenShop."},
-		{K::Heading, "Turning it on and off"},
-		{K::Para, "Press 1 on the Wii Remote on any screen to turn the music on or off. In Settings, the Background music switch does "
-		          "the same. OpenShop remembers your choice."},
+		{K::Para, "OpenShop can play your own music while you browse. Put .mp3 or .ogg files in the music folder (apps/OpenShop/music on your "
+		          "SD card or USB drive). A bgm.mp3 or bgm.ogg next to boot.dol also works and comes first. OpenShop uses up to 200 tracks."},
+		{K::Para, "OpenShop looks for music when it starts. A file you add later is found the next time you start OpenShop."},
+		{K::Para, "Keep each file at 16 MB or smaller. A larger file plays straight from the card or drive and can cause crackling and lag."},
+		{K::Heading, "The Music screen"},
+		{K::Para, "Open Settings, then Music. The track name is at the top. Press the name, or the list button beside it, to pick another "
+		          "track."},
+		{K::Para, "The three buttons go to the previous track, play or stop, and go to the next track. Playing again carries on "
+		          "where it stopped."},
+		{K::Para, "The play-mode button switches between In order, Shuffle and Repeat one. In order plays the tracks one after another, "
+		          "Shuffle plays each once in a random order, and Repeat one plays the same track again."},
+		{K::Para, "The Music and Sound effects sliders set each volume from 0 to 10. Drag a slider, press - or +, or select it and press "
+		          "left or right."},
+		{K::Heading, "Button 1"},
+		{K::Para, "Press 1 on the Wii Remote on any screen to play or stop the music. OpenShop remembers your choice."},
 		{K::Para, "The music pauses while the exit question is open, and carries on if you cancel."},
 		{K::Heading, "No music file"},
-		{K::Para, "Without a music file, the Background music switch in Settings is greyed out and button 1 does nothing."},
+		{K::Para, "Without music, everything on the Music screen except Sound effects is greyed out, and button 1 does nothing."},
 	};
 }
 
@@ -136,8 +144,8 @@ std::vector<Block> troubleshooting() {
 		{K::Heading, "This app's download couldn't be unpacked"},
 		{K::Para, "The shop's file for this app is faulty. Try again later."},
 		{K::Heading, "Music isn't playing"},
-		{K::Para, "Check that the file is named bgm.mp3 or bgm.ogg and is in the OpenShop folder, then start OpenShop again. "
-		          "Press 1 to switch the music on."},
+		{K::Para, "Check that your files are .mp3 or .ogg in the music folder, or bgm.mp3 or bgm.ogg in the OpenShop folder, then start "
+		          "OpenShop again. Press 1 to play the music, and check that the Music volume isn't at 0."},
 		{K::Heading, "My settings are forgotten"},
 		{K::Para, "Settings are saved when you leave Settings or exit OpenShop. They go in a file in the OpenShop folder. "
 		          "If the card is locked or full they can't be saved, and your choices last only until you exit."},

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 #include "Check.h"
@@ -435,7 +436,33 @@ static void testMigrationBadExisting() {
 	CHECK(!u.migratedLegacy() && u.raw("appsDevice") == "floppy" && !there(d.legacy()));
 }
 
+// M4 Increment 6: Reset to defaults puts every known choice back, and leaves "Show apps on" and unknown keys and comments as they were.
+static void testReset() {
+	Dir d;
+	const std::string before = "version=1\n# mine\nmusicOn=0\nmusicVolume=3\nsfxVolume=0\nmusicTrack=music/a.ogg\nplayMode=shuffle\ncheckDownloads=0\n"
+	                           "showDeprecated=0\nshowUnsupported=0\ndebugOverlay=1\nappsDevice=usb\nfuture=keep me\n";
+	{ std::ofstream(d.ini(), std::ios::binary) << before; }
+	Settings s = Settings::load(d.path);
+	CHECK(!s.musicOn && s.musicVolume == 3 && !s.checkDownloads && s.debugOverlay);
+	s.resetToDefaults();
+	CHECK(s.musicOn && s.musicVolume == 10 && s.sfxVolume == 10 && s.musicTrack.empty() && s.playMode == musiclib::PlayMode::InOrder);
+	CHECK(s.checkDownloads && s.showDeprecated && s.showUnsupported && !s.debugOverlay);
+	CHECK(s.raw("appsDevice") == "usb" && s.raw("future") == "keep me");
+	CHECK(s.save());
+	const std::string after = slurp(d.ini());
+	CHECK(after.find("# mine\n") != std::string::npos && after.find("appsDevice=usb\n") != std::string::npos && after.find("future=keep me\n") != std::string::npos);
+	Settings t = Settings::load(d.path);
+	CHECK(t.musicOn && t.musicVolume == 10 && t.sfxVolume == 10 && t.musicTrack.empty() && t.playMode == musiclib::PlayMode::InOrder);
+	CHECK(t.checkDownloads && t.showDeprecated && t.showUnsupported && !t.debugOverlay && t.raw("appsDevice") == "usb");
+	// With nothing to reset, nothing is written.
+	Dir e;
+	Settings u = Settings::load(e.path);
+	u.resetToDefaults();
+	CHECK(u.save() && !there(e.ini()));
+}
+
 int main() {
+	testReset();
 	testDebugOverlayKey();
 	testAudioKeys();
 	testIni();

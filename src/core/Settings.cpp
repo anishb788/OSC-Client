@@ -131,6 +131,19 @@ Settings Settings::load(const std::string& dataDir, const FileOps& ops) {
 	return s;
 }
 
+void Settings::resetToDefaults() {
+	const Settings d;
+	musicOn = d.musicOn;
+	musicVolume = d.musicVolume;
+	sfxVolume = d.sfxVolume;
+	musicTrack = d.musicTrack;
+	playMode = d.playMode;
+	checkDownloads = d.checkDownloads;
+	showDeprecated = d.showDeprecated;
+	showUnsupported = d.showUnsupported;
+	debugOverlay = d.debugOverlay;
+}
+
 void Settings::applyFields(Ini& d) const {
 	// A switch is written when it differs from what the file says (or the default when the file has no such key), so the spelling a user
 	// typed stays and an untouched launch writes nothing.

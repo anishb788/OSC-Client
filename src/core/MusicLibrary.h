@@ -39,6 +39,8 @@ bool isTrackName(const std::string& name);
 std::vector<std::string> buildList(const std::vector<std::string>& legacy, std::vector<std::string> musicFiles, size_t* found = nullptr);
 // The index of `stored` in `list` ignoring case (FAT does too), or -1.
 int findTrack(const std::vector<std::string>& list, const std::string& stored);
+// One track to name, as the list spells it: `preferred` if it is listed, else `fallback`, else the first ("" with no list).
+std::string shownTrack(const std::vector<std::string>& list, const std::string& preferred, const std::string& fallback);
 
 // Which track of `count` is wanted now, and which one follows. A track that failed to load is marked bad and never picked again.
 class Playlist {
@@ -51,6 +53,13 @@ public:
 	bool isBad(int i) const { return bad_[(size_t)i]; }
 	void markBad(int i) { bad_[(size_t)i] = true; }
 	void select(int i); // make `i` current (it counts as played in this Shuffle round)
+	// `i` has been loaded and is the track now: the one it replaces goes into the history, unless `i` was reached with back(). Only tracks that
+	// got this far are ever in the history, not those merely passed over by quick presses.
+	void adopted(int i);
+	// "Previous track": in Shuffle the one loaded before (the last adopted one while another is still on its way, then the history, newest first),
+	// and with no history left, and in the other modes, the playable one before in name order. Returns the new current track, or -1 when none can be played.
+	int back();
+	void forgetHistory() { history_.clear(); heard_ = -1; }
 	int randomPick();   // any playable track, or -1
 	// The current track has ended: One keeps it, In order takes the following one (wrapping), Shuffle one not yet played in this round.
 	// Returns the new current track, or -1 when none can be played.
@@ -59,11 +68,16 @@ public:
 	int skip();
 
 private:
+	static constexpr size_t kHistory = 200;
 	std::vector<bool> bad_, played_;
+	std::vector<int> history_;
 	int current_ = -1;
+	int heard_ = -1;      // the last adopted track
+	bool backed_ = false; // current_ was reached with back()
 	PlayMode mode_ = PlayMode::InOrder;
 	std::minstd_rand rng_;
 	int following() const;
+	int preceding() const;
 	int shuffled();
 	int random(const std::vector<int>& from);
 	int take(int i);
@@ -96,7 +110,11 @@ public:
 	void trackEnded(uint32_t now);
 	void playFailed(uint32_t now);                       // the loaded track would not start: dropped like one that failed to load
 	void next(uint32_t now);                             // "Next track"
+	void previous(uint32_t now);                         // "Previous track" (Playlist::back)
+	// Frees the loaded track if another is wanted: used while the music is off, so that switching it on never sounds the old one.
+	void dropStale();
 	bool choose(const std::string& name, uint32_t now);  // false if it is not a playable track
+	void resetChoice(uint32_t now);                      // no track is chosen any more; the first playable one is wanted
 	void tick(uint32_t now);                             // once per frame: retries a load that could not be started, soon at first, then slowly
 	void setMode(PlayMode m) { list_.setMode(m); }
 
@@ -105,6 +123,7 @@ public:
 	int playable() const { return list_.playable(); }
 	// Only a lone track loops inside the mixer. Every other one plays once, so that a change of play mode never has to restart it.
 	bool loopsForever() const { return list_.playable() <= 1; }
+	int wanted() const { return list_.current(); } // the track that is (or is to be) playing, or -1
 	int loaded() const { return loaded_; }   // index of the loaded track, or -1
 	int loading() const { return loading_; } // index of the track being loaded, or -1
 	const std::vector<std::string>& tracks() const { return tracks_; }
@@ -116,6 +135,7 @@ private:
 	std::vector<std::string> tracks_;
 	std::string selected_;
 	int loaded_ = -1, loading_ = -1;
+	bool backward_ = false; // the wanted track was reached with "Previous": a track that fails is skipped that way too
 	int startFailures_ = 0; // consecutive loads that could not be started
 	uint32_t failedAt_ = 0;
 	void request(uint32_t now);

@@ -41,6 +41,10 @@ public:
 	// "nothing to write"); false if a needed write failed (the next call tries again).
 	bool save();
 
+	// "Reset to defaults" (M4 6): every known choice back to its default, in memory (the next save() writes it). "appsDevice" ("Show apps on"),
+	// the version and keys this version does not know are left alone.
+	void resetToDefaults();
+
 	// Raw text of a key this module does not interpret (nullopt if absent), and a way to set one (written by the next save()).
 	std::optional<std::string> raw(const std::string& key) const { return doc_.get(key); }
 	void setRaw(const std::string& key, const std::string& value) { doc_.set(key, value); }

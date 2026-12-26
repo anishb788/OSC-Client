@@ -9,4 +9,5 @@ them while you browse.
   up to 200 tracks.
 - Keep each file at 16 MB or smaller. A larger file plays straight from the
   card or drive and can cause crackling and UI lag during usage.
-- Press 1 on the Wii Remote to turn the music on or off.
+- Press 1 on the Wii Remote to play or stop the music. The Music screen in
+  Settings has the other controls.

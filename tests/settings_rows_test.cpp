@@ -182,7 +182,7 @@ void testActivate() {
 		r.toggle = [&] { toggled++; };
 		r.action = [&] { acted++; };
 		r.activate();
-		CHECK(k == Kind::Switch ? (toggled == 1 && acted == 0) : (toggled == 0 && acted == 1));
+		CHECK(toggled == (k == Kind::Switch ? 1 : 0) && acted == (k == Kind::Navigate ? 1 : 0)); // a Cycler steps (testCycler), a Stepper does nothing
 		SettingRow empty = row("y", Section::Audio, k); // no functions set: nothing happens, nothing throws
 		empty.activate();
 	}
@@ -210,29 +210,28 @@ void testTextWidth() {
 }
 
 void testMusicRow() {
-	bool has = true, live = true, stored = false;
-	int toggles = 0;
-	const SettingRow r = makeMusicRow({[&] { return has; }, [&] { return live; }, [&] { return stored; }, [&] { toggles++; live = !live; }});
-	CHECK(r.id == "music" && r.title == "Background music" && r.kind == Kind::Switch && r.section == Section::Audio && r.icon == Icon::Note);
-	CHECK(r.isEnabled() && r.isOn() && r.subtitleText() == kMusicSubtitle);
+	bool has = true, on = true;
+	std::string playing = "music/A song.ogg";
+	int opened = 0;
+	const SettingRow r = makeMusicRow({[&] { return has; }, [&] { return on; }, [&] { return playing; }, [&] { opened++; }});
+	CHECK(r.id == "music" && r.title == "Music" && r.kind == Kind::Navigate && r.section == Section::Top && r.icon == Icon::Note);
+	CHECK(r.isEnabled() && r.subtitleText() == "Now playing: A song.ogg" && r.subtitleIsOneLine());
 	r.activate();
-	CHECK(toggles == 1 && !r.isOn());
-	// No music file: disabled, shows the stored choice (not the live one), the hint, and the stored choice is untouched by reading.
-	has = false; live = false; stored = true;
-	CHECK(!r.isEnabled() && r.isOn() && r.subtitleText() == kMusicHintNoFile);
-	stored = false;
-	CHECK(!r.isOn());
-	// With no file the live state never shows, even when it reads on.
-	live = true;
-	CHECK(!r.isOn());
-	stored = true; live = false;
-	CHECK(r.isOn());
-	CHECK(std::string(kMusicHintNoFile) == "Put bgm.mp3 in the OpenShop folder to play music.");
+	CHECK(opened == 1);
+	playing = "";
+	CHECK(r.subtitleText() == "Loading..." && !r.subtitleIsOneLine());
+	on = false;
+	playing = "bgm.mp3";
+	CHECK(r.subtitleText() == "Music is off." && !r.subtitleIsOneLine());
+	// No music: still usable (the sound effects volume is behind it), and the hint wraps.
+	has = false;
+	CHECK(r.isEnabled() && r.subtitleText() == kMusicHintNoFile && !r.subtitleIsOneLine());
+	CHECK(std::string(kMusicHintNoFile) == "Put .mp3 or .ogg files in the OpenShop music folder to play music.");
+	CHECK(trackDisplayName("music/x.ogg") == "x.ogg" && trackDisplayName("bgm.mp3") == "bgm.mp3");
 	// Missing callbacks never crash.
 	const SettingRow empty = makeMusicRow({});
-	CHECK(!empty.isEnabled() && !empty.isOn());
+	CHECK(empty.isEnabled() && empty.subtitleText() == kMusicHintNoFile);
 	empty.activate();
-	// It sits with one other row: Audio before Info, and a single Audio row has no heading.
 	std::vector<SettingRow> rows{r};
 	CHECK(layout(rows, 854, 480).headings.empty());
 }
@@ -451,6 +450,133 @@ void testDebugOverlayRow() {
 
 } // namespace
 
+
+// M4 Increment 6: the Stepper and Cycler models (the player's volumes and play mode).
+void testStepper() {
+	int v = 10, sets = 0;
+	bool music = true;
+	AudioRowHooks h;
+	h.hasMusic = [&] { return music; };
+	h.musicVolume = [&] { return v; };
+	h.setMusicVolume = [&](int n) { v = n; sets++; };
+	const SettingRow r = makeMusicVolumeRow(h);
+	CHECK(r.kind == Kind::Stepper && r.title == "Music");
+	CHECK(!r.adjust(1) && sets == 0);                 // already at the top: nothing is set
+	CHECK(r.adjust(-1) && v == 9 && sets == 1);
+	r.activate();                                     // A does nothing on a Stepper
+	CHECK(v == 9 && sets == 1);
+	CHECK(r.adjust(-20) && v == 0);
+	CHECK(!r.adjust(-1) && v == 0);
+	CHECK(r.adjust(1) && v == 1);
+	music = false;
+	CHECK(!r.isEnabled() && !r.adjust(1) && v == 1);
+	// Sound effects need no music file.
+	int sfx = 4;
+	h.sfxVolume = [&] { return sfx; };
+	h.setSfxVolume = [&](int n) { sfx = n; };
+	const SettingRow e = makeSfxVolumeRow(h);
+	CHECK(e.title == "Sound effects" && e.isEnabled() && e.adjust(1) && sfx == 5);
+	// The pointer on a Stepper drawn by settingRow: only - and + do anything.
+	const Rect card{51, 84, 538, 76};
+	const StepRects s = stepRects(card, Kind::Stepper);
+	CHECK(s.dec.right() <= s.value.x && s.value.right() <= s.inc.x && near(s.inc.right(), card.right() - kPadR));
+	CHECK(clickDelta(e, card, s.dec.cx(), s.dec.cy()) == -1 && clickDelta(e, card, s.inc.cx(), s.inc.cy()) == 1);
+	CHECK(clickDelta(e, card, s.value.cx(), s.value.cy()) == 0 && clickDelta(e, card, card.x + 100, card.cy()) == 0);
+}
+
+void testCycler() {
+	using musiclib::PlayMode;
+	PlayMode mode = PlayMode::InOrder;
+	bool music = true;
+	AudioRowHooks h;
+	h.hasMusic = [&] { return music; };
+	h.playMode = [&] { return mode; };
+	h.setPlayMode = [&](PlayMode m) { mode = m; };
+	const SettingRow r = makePlayModeRow(h);
+	CHECK(r.kind == Kind::Cycler && r.options.size() == 3 && r.value() == 0);
+	CHECK(std::string(r.options[0]) == "In order" && std::string(r.options[1]) == "Shuffle" && std::string(r.options[2]) == "Repeat one");
+	r.activate();                                        // A goes forward
+	CHECK(mode == PlayMode::Shuffle && r.value() == 1);
+	CHECK(r.adjust(1) && mode == PlayMode::One);
+	CHECK(r.adjust(1) && mode == PlayMode::InOrder);     // wraps
+	CHECK(r.adjust(-1) && mode == PlayMode::One);        // and back
+	CHECK(!r.adjust(3) && mode == PlayMode::One);        // a full turn changes nothing
+	const Rect card{51, 84, 538, 76};
+	const StepRects s = stepRects(card, Kind::Cycler);
+	CHECK(clickDelta(r, card, s.dec.cx(), s.dec.cy()) == -1 && clickDelta(r, card, s.inc.cx(), s.inc.cy()) == 1);
+	CHECK(clickDelta(r, card, card.x + 100, card.cy()) == 1);
+	music = false;
+	CHECK(!r.adjust(1) && mode == PlayMode::One);
+	r.activate();
+	CHECK(mode == PlayMode::One);
+}
+
+void testResetRow() {
+	int asked = 0;
+	const SettingRow r = makeResetRow([&] { asked++; });
+	CHECK(r.id == "reset" && r.kind == Kind::Navigate && r.section == Section::Advanced && r.isEnabled());
+	CHECK(r.title == "Reset to defaults" && r.subtitleText() == kResetSubtitle);
+	r.activate();
+	CHECK(asked == 1);
+}
+
+// The screen's real order: Music, the two Downloads rows (no headings), CATALOG, ADVANCED, INFO.
+std::vector<SettingRow> allRows() {
+	std::vector<SettingRow> rows;
+	rows.push_back(makeMusicRow({}));
+	rows.push_back(makeAppsDeviceRow({}));
+	rows.push_back(makeCheckDownloadsRow({}));
+	rows.push_back(makeShowDeprecatedRow({}));
+	rows.push_back(makeShowUnsupportedRow({}));
+	rows.push_back(makeDebugOverlayRow({}));
+	rows.push_back(makeResetRow({}));
+	rows.push_back(makeHelpRow({}));
+	rows.push_back(makeCreditsRow({}));
+	return rows;
+}
+
+void testFullOrderAndArrows() {
+	const std::vector<SettingRow> rows = allRows();
+	for (float W : {640.0f, 854.0f}) {
+		const float H = 480;
+		const Layout top = layout(rows, W, H, 0);
+		for (int i = 0; i < (int)rows.size(); i++) CHECK(top.order[i] == i);
+		CHECK(top.headings.size() == 3 && top.headings[0].section == Section::Catalog && top.headings[1].section == Section::Advanced &&
+		      top.headings[2].section == Section::Info); // no AUDIO heading: Music is the only audio row
+		// A pointer alone, pressing the down arrow, gets every row wholly into view; the up arrow leads back to the top.
+		std::vector<bool> seen(rows.size(), false);
+		float s = 0;
+		int presses = 0;
+		for (;; presses++) {
+			const Layout l = layout(rows, W, H, s);
+			for (size_t i = 0; i < rows.size(); i++)
+				if (l.rect[i].y >= l.viewTop && l.rect[i].bottom() <= l.viewBottom) seen[i] = true;
+			const ScrollArrows a = scrollArrows(W, H, s, l.maxScroll);
+			CHECK(a.showUp == (s > 0.5f));
+			// The arrows sit in the margin, clear of the rows and of the bars.
+			CHECK(a.up.x >= l.colX + l.colW && a.down.x >= l.colX + l.colW && a.down.right() <= W);
+			CHECK(a.up.y >= l.viewTop && a.down.bottom() <= l.viewBottom);
+			const int first = firstRowInView(l);
+			CHECK(first >= 0 && l.rect[first].y >= l.viewTop - 0.5f && l.rect[first].bottom() <= l.viewBottom + 0.5f);
+			if (!a.showDown) break;
+			s = arrowScroll(s, 1, l.maxScroll);
+		}
+		for (size_t i = 0; i < rows.size(); i++) CHECK(seen[i]);
+		CHECK(presses > 0 && presses < 8);
+		for (int k = 0; k < presses; k++) s = arrowScroll(s, -1, top.maxScroll);
+		CHECK(s == 0);
+	}
+	// A list that fits shows no arrows.
+	const ScrollArrows none = scrollArrows(640, 480, 0, 0);
+	CHECK(!none.showUp && !none.showDown);
+}
+
+void testPicker() {
+	CHECK(pickerPerPage(480) == 6);
+	CHECK(pickerPages(0, 6) == 1 && pickerPages(6, 6) == 1 && pickerPages(7, 6) == 2 && pickerPages(200, 6) == 34);
+	CHECK(kPickTop + 6 * kPickH + 5 * kPickGap <= 480 - 64);
+}
+
 int main() {
 	testDebugOverlayRow();
 	testCatalogRows();
@@ -468,5 +594,10 @@ int main() {
 	testActivate();
 	testEmptyList();
 	testTextWidth();
+	testStepper();
+	testCycler();
+	testResetRow();
+	testFullOrderAndArrows();
+	testPicker();
 	return checkReport("settings_rows_test");
 }

@@ -374,14 +374,18 @@ void App::openDevStartScreen() {
 	else if (which == "downloads") stack.push_back(makeDownloadsScreen());
 	else if (which == "myapps") stack.push_back(makeMyAppsScreen());
 	else if (which == "settings") stack.push_back(makeSettingsScreen(*this));
+	else if (which == "music") stack.push_back(makeMusicScreen(*this));
+	else if (which == "musicpicker") stack.push_back(makeMusicPickerScreen());
 	else if (which == "help") stack.push_back(makeHelpScreen());
 	else if (which == "credits") stack.push_back(makeCreditsScreen());
 	else if (which == "licenses") stack.push_back(makeLicensesScreen());
 	else if (which == "dialog") quitPrompt();
 #ifdef OPENSHOP_DEBUGTOOLS
 	else if (which == "widgets") stack.push_back(makeWidgetsPreviewScreen());
+	else if (which == "settingsend") stack.push_back(makeSettingsScreen(*this, SettingsStart::End));
+	else if (which == "settingsreset") stack.push_back(makeSettingsScreen(*this, SettingsStart::Reset));
 #endif
-	else LOG("Unknown start screen '%s' (home, search, list, detail, detail:<slug>, downloads, myapps, settings, help, credits, licenses, dialog; debug builds also widgets)", which.c_str());
+	else LOG("Unknown start screen '%s' (home, search, list, detail, detail:<slug>, downloads, myapps, settings, music, musicpicker, help, credits, licenses, dialog; debug builds also widgets, settingsend, settingsreset)", which.c_str());
 }
 
 // The exit steps (Increment 16, the red-screen hunt). In a DEBUGTOOLS build every step is logged BEFORE it runs and the line is on the card
@@ -401,6 +405,17 @@ void App::setCheckDownloads(bool on) {
 	if (settings_.checkDownloads == on) return;
 	settings_.checkDownloads = on; // the next queued job copies it; saved by saveSettings() (Back from Settings, exit)
 	LOG("Settings: Check downloads turned %s", on ? "on" : "off");
+}
+
+void App::resetToDefaults() {
+	settings_.resetToDefaults();
+	audio::setMusicVolume(settings_.musicVolume);
+	audio::setSfxVolume(settings_.sfxVolume);
+	audio::setPlayMode(settings_.playMode);
+	audio::resetTrack(); // before the music is switched on: an old track that was off is never sounded
+	audio::setMusicEnabled(settings_.musicOn);
+	LOG("Settings: reset to defaults");
+	saveSettings();
 }
 
 void App::setShowDeprecated(bool on) {
@@ -2003,6 +2018,7 @@ void App::musicDemoTick() {
 	if (verb == "vol") audio::setMusicVolume(std::atoi(arg.c_str()));
 	else if (verb == "sfx") { audio::setSfxVolume(std::atoi(arg.c_str())); audio::play(audio::Sfx::Select); }
 	else if (verb == "next") audio::nextTrack();
+	else if (verb == "prev") audio::previousTrack();
 	else if (verb == "toggle") audio::toggleMusic();
 	else if (verb == "track") { if (!audio::setTrack(arg)) LOG("musicdemo: no such track: %s", arg.c_str()); }
 	else if (auto m = musiclib::parsePlayMode(arg); verb == "mode" && m) audio::setPlayMode(*m);

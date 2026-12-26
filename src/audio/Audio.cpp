@@ -603,10 +603,29 @@ int musicVolume() { return gMusicStep; }
 int sfxVolume() { return gSfxStep; }
 const std::vector<std::string>& listTracks() { return gBox.tracks(); }
 
-bool setTrack(const std::string& name) { return gOpen && gBox.choose(name, SDL_GetTicks()); }
+namespace {
+// With the music off the track being left is freed at once, so switching it on never sounds it (the new one starts when it has loaded).
+void dropStaleIfOff() {
+	if (!gMusicOn) gBox.dropStale();
+}
+} // namespace
+
+bool setTrack(const std::string& name) {
+	if (!gOpen || !gBox.choose(name, SDL_GetTicks())) return false;
+	dropStaleIfOff();
+	return true;
+}
 
 void nextTrack() {
-	if (hasMusic()) gBox.next(SDL_GetTicks());
+	if (!hasMusic()) return;
+	gBox.next(SDL_GetTicks());
+	dropStaleIfOff();
+}
+
+void previousTrack() {
+	if (!hasMusic()) return;
+	gBox.previous(SDL_GetTicks());
+	dropStaleIfOff();
 }
 
 void setPlayMode(musiclib::PlayMode mode) {
@@ -614,6 +633,13 @@ void setPlayMode(musiclib::PlayMode mode) {
 	gBox.setMode(mode); // the track and its position stay: it decides what follows when this one ends
 	LOG("Background music: play mode %s", musiclib::playModeName(mode));
 }
+
+void resetTrack() {
+	gBox.resetChoice(SDL_GetTicks());
+	dropStaleIfOff();
+}
+std::string wantedTrack() { return gBox.wanted() >= 0 ? gBox.tracks()[(size_t)gBox.wanted()] : std::string(); }
+int playableTracks() { return gOpen ? gBox.playable() : 0; }
 
 musiclib::PlayMode playMode() { return gBox.mode(); }
 std::string nowPlaying() { return gBox.loaded() >= 0 ? gBox.tracks()[(size_t)gBox.loaded()] : std::string(); }
@@ -626,6 +652,12 @@ void toggleMusic() {
 	if (!hasMusic()) return;
 	gMusicOn = !gMusicOn;
 	applyMusicState();
+}
+
+void setMusicEnabled(bool on) {
+	if (gMusicOn == on) return;
+	gMusicOn = on;
+	if (hasMusic()) applyMusicState();
 }
 
 void setMusicSuspended(bool suspended) {

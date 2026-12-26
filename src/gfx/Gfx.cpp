@@ -605,6 +605,75 @@ SDL_Texture* Gfx::iconTexture(Icon kind, int size) {
 			};
 			break;
 		}
+	case Icon::Prev:
+	case Icon::Next: {
+		// Two triangles and a bar at the end they point to. Prev is Next mirrored.
+		const bool prev = kind == Icon::Prev;
+		const V2 a[3] = {P(0.10f, 0.22f), P(0.10f, 0.78f), P(0.45f, 0.50f)};
+		const V2 b[3] = {P(0.43f, 0.22f), P(0.43f, 0.78f), P(0.78f, 0.50f)};
+		f = [=](float x, float y) {
+			if (prev) x = s - x;
+			const float bar = boxDist(x, y, 0.85f * s, 0.50f * s, 0.06f * s, 0.29f * s, 0.02f * s);
+			return std::min({polyDist(x, y, a, 3), polyDist(x, y, b, 3), bar});
+		};
+		break;
+	}
+	case Icon::Stop: {
+		f = [=](float x, float y) { return boxDist(x, y, 0.50f * s, 0.50f * s, 0.28f * s, 0.28f * s, 0.05f * s); };
+		break;
+	}
+	case Icon::List: {
+		// Three lines, each with a square bullet.
+		f = [=](float x, float y) {
+			float d = 1e9f;
+			for (float cy : {0.24f, 0.50f, 0.76f}) {
+				d = std::min(d, boxDist(x, y, 0.19f * s, cy * s, 0.07f * s, 0.07f * s, 0.02f * s));
+				d = std::min(d, boxDist(x, y, 0.62f * s, cy * s, 0.28f * s, 0.06f * s, 0.04f * s));
+			}
+			return d;
+		};
+		break;
+	}
+	case Icon::Speaker: {
+		const V2 cone[4] = {P(0.24f, 0.36f), P(0.52f, 0.14f), P(0.52f, 0.86f), P(0.24f, 0.64f)};
+		const V2 w0 = P(0.66f, 0.36f), w1 = P(0.73f, 0.50f), w2 = P(0.66f, 0.64f);
+		const V2 v0 = P(0.78f, 0.22f), v1 = P(0.91f, 0.50f), v2 = P(0.78f, 0.78f);
+		f = [=](float x, float y) {
+			const float body = std::min(boxDist(x, y, 0.17f * s, 0.50f * s, 0.10f * s, 0.14f * s, 0.02f * s), polyDist(x, y, cone, 4));
+			const float waves = std::min({segDist(x, y, w0, w1), segDist(x, y, w1, w2), segDist(x, y, v0, v1), segDist(x, y, v1, v2)}) - 0.045f * s;
+			return std::min(body, waves);
+		};
+		break;
+	}
+	case Icon::ModeOrder: {
+		const V2 a = P(0.12f, 0.50f), b = P(0.82f, 0.50f), u = P(0.58f, 0.26f), d = P(0.58f, 0.74f);
+		f = [=](float x, float y) { return std::min({segDist(x, y, a, b), segDist(x, y, u, b), segDist(x, y, d, b)}) - t; };
+		break;
+	}
+	case Icon::ModeShuffle: {
+		// Two paths that cross, each ending in an arrowhead.
+		const V2 a0 = P(0.10f, 0.28f), a1 = P(0.30f, 0.28f), a2 = P(0.64f, 0.72f), a3 = P(0.86f, 0.72f);
+		const V2 b0 = P(0.10f, 0.72f), b1 = P(0.30f, 0.72f), b2 = P(0.64f, 0.28f), b3 = P(0.86f, 0.28f);
+		const V2 ha[3] = {P(0.76f, 0.58f), P(0.96f, 0.72f), P(0.76f, 0.86f)}, hb[3] = {P(0.76f, 0.14f), P(0.96f, 0.28f), P(0.76f, 0.42f)};
+		f = [=](float x, float y) {
+			const float one = std::min({segDist(x, y, a0, a1), segDist(x, y, a1, a2), segDist(x, y, a2, a3)});
+			const float two = std::min({segDist(x, y, b0, b1), segDist(x, y, b1, b2), segDist(x, y, b2, b3)});
+			return std::min({std::min(one, two) - t * 0.8f, polyDist(x, y, ha, 3), polyDist(x, y, hb, 3)});
+		};
+		break;
+	}
+	case Icon::ModeOne: {
+		// A loop (open at the top right, ending in an arrowhead) around a "1".
+		const V2 p0 = P(0.56f, 0.20f), p1 = P(0.14f, 0.20f), p2 = P(0.14f, 0.82f), p3 = P(0.86f, 0.82f), p4 = P(0.86f, 0.52f);
+		const V2 head[3] = {P(0.54f, 0.04f), P(0.78f, 0.20f), P(0.54f, 0.36f)};
+		const V2 n0 = P(0.42f, 0.46f), n1 = P(0.53f, 0.38f), n2 = P(0.53f, 0.68f);
+		f = [=](float x, float y) {
+			const float loop = std::min({segDist(x, y, p0, p1), segDist(x, y, p1, p2), segDist(x, y, p2, p3), segDist(x, y, p3, p4)}) - t * 0.8f;
+			const float one = std::min(segDist(x, y, n0, n1), segDist(x, y, n1, n2)) - t * 0.65f;
+			return std::min({loop, one, polyDist(x, y, head, 3)});
+		};
+		break;
+	}
 	case Icon::Chart: {
 		// Three rising bars standing on a baseline.
 		f = [=](float x, float y) {

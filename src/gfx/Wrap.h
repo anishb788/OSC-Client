@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "gfx/TextRuns.h"
 #include "gfx/TextSize.h"
 
 namespace textwrap {
@@ -26,6 +27,33 @@ inline size_t charEnd(std::string_view s, size_t pos) {
 	pos++;
 	while (pos < s.size() && ((unsigned char)s[pos] & 0xC0) == 0x80) pos++;
 	return pos;
+}
+
+// Japanese line breaking, the basic rule (M4 15): a line does not start with closing punctuation or a small mark, and does not end with an
+// opening bracket. It applies where a word is broken between characters, which is where Japanese text breaks; none of these characters is
+// Latin, so Latin text wraps as before. The break only ever moves back, so no line gets wider.
+inline uint32_t codepoint(std::string_view s, size_t pos) { return textruns::next(s, pos); }
+
+inline bool noLineStart(uint32_t cp) {
+	static constexpr std::u32string_view set = U"。、，．・：；？！ヽヾゝゞ々ー」』）］｝〉》】〕ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ";
+	return set.find((char32_t)cp) != std::u32string_view::npos;
+}
+inline bool noLineEnd(uint32_t cp) {
+	static constexpr std::u32string_view set = U"「『（［｛〈《【〔";
+	return set.find((char32_t)cp) != std::u32string_view::npos;
+}
+
+// Where to break w, whose piece from `off` fits up to `end` (< w.size()): the last character boundary at or before `end` that obeys the rule
+// and leaves at least one character on the line. `end` itself when there is none (a run of marks longer than the line).
+inline size_t breakAt(std::string_view w, size_t off, size_t end) {
+	for (size_t at = end; at > off;) {
+		size_t prev = at - 1;
+		while (prev > off && ((unsigned char)w[prev] & 0xC0) == 0x80) prev--;
+		if (!noLineStart(codepoint(w, at)) && !noLineEnd(codepoint(w, prev))) return at;
+		if (prev == off) break;
+		at = prev;
+	}
+	return end;
 }
 
 class Wrapper {
@@ -124,6 +152,7 @@ private:
 				end = next;
 			}
 			if (end < w.size()) {
+				end = breakAt(w, off, end);
 				if (push(std::string(w.substr(off, end - off)), start + end)) return false;
 			} else {
 				line_ = std::string(w.substr(off));

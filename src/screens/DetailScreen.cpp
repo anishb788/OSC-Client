@@ -148,7 +148,7 @@ public:
 			Text* text = &ui.t;
 			const std::string& src = a.longDesc.empty() ? a.shortDesc : a.longDesc;
 			wrap_ = std::make_unique<textwrap::Wrapper>([text, fs](std::string_view s) { return text->width(Font::Medium, fs, s); }, src,
-			                                            wrappedW - 56);
+			                                            wrappedW - 56, 0, textsize::large() || text->mixed(Font::Medium, fs, src));
 			wrapMs_ = 0;
 			wrapFrames_ = 0;
 		}

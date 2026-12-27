@@ -37,7 +37,7 @@ void testContent() {
 	CHECK(b.size() == 4);
 	CHECK(b[0].label == "APP CATALOG" && b[0].text == "The Open Shop Channel and the OSC Team, via Repository Manager");
 	CHECK(b[1].label == "APPS" && b[1].text == "Every app, icon and description belongs to its authors");
-	CHECK(b[2].label == "FONT" && b[2].text == "M PLUS Rounded 1c, M+ FONTS Project (SIL Open Font License 1.1)");
+	CHECK(b[2].label == "FONT" && b[2].text == "M PLUS Rounded 1c, M+ FONTS Project (SIL Open Font License 1.1). Also in fonts/fallback.ttf, for Japanese and other text.");
 	CHECK(b[3].label == "BUILT WITH");
 	// The approved list, in order, then M3's libraries (user decision Q5 = A).
 	const std::string& bw = b[3].text;

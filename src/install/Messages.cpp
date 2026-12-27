@@ -2,6 +2,7 @@
 #include "install/Messages.h"
 
 #include "gfx/TextSize.h"
+#include "gfx/TextRuns.h"
 #include "gfx/Wrap.h"
 #include "install/Rules.h" // foldKey
 
@@ -256,17 +257,27 @@ ConfirmText folderConfirmText(const ConfirmRequest& req, const std::string& name
 // ---- Replace (Increment 19) ----
 namespace {
 // A width that is never LESS than the real one (the dialog's Medium font, hinted, kerning ignored): the advance of each ASCII character at 15 pt measured
-// from the font's glyph metrics (TTF_GlyphMetrics, hinted light; not TTF_SizeUTF8, which gives the ink width of a single glyph) (+ 1 px of slack per 4 characters and 3 px flat, rounded up), 16 px for any other character; scaled for other sizes. ConfirmText that "fits" by this measure
-// fits when drawn (tests compare it with the real Text::width).
+// from the font's glyph metrics (TTF_GlyphMetrics, hinted light; not TTF_SizeUTF8, which gives the ink width of a single glyph) (+ 1 px of slack per 4
+// characters and 3 px flat, rounded up). Any other character counts 16 px (a box is at most one em: gfx/TextRuns.h), except the glyphs below, which one of
+// the two fonts draws wider than that and which count 23 px. Scaled for other sizes. ConfirmText that "fits" by this measure fits when drawn.
 constexpr unsigned char kAdv15[95] = {4, 5, 6, 10, 9, 13, 11, 4, 6, 6, 8, 11, 5, 7, 5, 7, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 6, 6, 10, 11, 10, 9, 12, 10, 9, 9, 10, 9, 9, 10,
                                       10, 5, 8, 9, 9, 12, 10, 11, 9, 11, 9, 8, 10, 10, 10, 13, 9, 9, 9, 7, 7, 7, 9, 9, 4, 8, 9, 7, 9, 8, 8, 9, 9, 5, 5, 8, 5, 12, 9, 8, 9, 9, 7, 8, 8, 9, 8, 12, 8, 8, 8, 8, 5, 8, 10};
+// Every non-ASCII character that the built-in Medium font or the fallback font draws wider than 16 px at 15 pt (or 16 pt / 15 at the Large body size).
+// widget_test scans both fonts and fails if this list lacks one; `OPENSHOP_WIDE_GLYPHS=1 build-pc*/widget_test` prints the list anew.
+constexpr uint32_t kWideGlyphs[] = {
+    0x01C4, 0x01C5, 0x01C6, 0x01C7, 0x01CA, 0x01F1, 0x01F2, 0x01F3, 0x0478, 0x0479, 0x0508, 0x2031, 0x20AF, 0x2166, 0x2167, 0x216B, 0x2177, 0x222D,
+    0x2230, 0x26A7, 0x26AF, 0x2A0C};
 } // namespace
+int replaceCharAdvance15(uint32_t cp) {
+	if (cp >= 32 && cp < 127) return kAdv15[cp - 32];
+	return std::binary_search(std::begin(kWideGlyphs), std::end(kWideGlyphs), cp) ? 23 : 16;
+}
 int replaceWidthUpperBound(std::string_view s, int pt) {
 	int w = 0;
 	size_t chars = 0;
 	for (size_t i = 0; i < s.size(); i = textwrap::charEnd(s, i), chars++) {
-		const unsigned char c = (unsigned char)s[i];
-		w += c >= 32 && c < 127 ? kAdv15[c - 32] : 16;
+		size_t at = i;
+		w += replaceCharAdvance15(textruns::next(s, at));
 	}
 	w += (int)(chars / 4) + 3;
 	return (w * pt + 14) / 15;

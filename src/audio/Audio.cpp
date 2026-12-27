@@ -13,11 +13,19 @@
 #include <utility>
 #include <vector>
 
+#ifdef __wii__
+#include <sys/stat.h>
+#endif
+
 #include "core/AudioInfo.h"
 #include "core/FileUtil.h"
 #include "core/Log.h"
 #include "core/PerfPhase.h"
 #include "core/ThreadPriority.h"
+#ifdef __wii__
+#include "core/TrackSlots.h"
+#include "platform/Mem2.h"
+#endif
 
 namespace audio {
 namespace {
@@ -25,7 +33,10 @@ namespace {
 // Moving it keeps the buffer where it is.
 struct Track {
 	Mix_Music* music = nullptr;
-	std::vector<uint8_t> data;
+	std::vector<uint8_t> data; // the file's bytes, when they are on the heap
+#ifdef __wii__
+	unsigned char* slot = nullptr; // or their MEM2 slot
+#endif
 };
 
 bool gOpen = false;
@@ -284,6 +295,44 @@ Mix_MusicType typeFromName(const std::string& path) {
 // Loading the music into memory never reads more than this (the Wii has 64 MB of MEM2 for everything; a music file is a few MB).
 constexpr Sint64 kMaxMusicRam = 16 * 1024 * 1024;
 
+#ifdef __wii__
+// On the Wii a track is read into MEM2, into one of two slots (core/TrackSlots.h). A slot is only reserved if that leaves the heap this much of MEM2.
+constexpr size_t kHeapKeepsFree = 8u << 20;
+void* reserveSlot(size_t bytes) {
+	void* p = mem2::reserve(bytes, kHeapKeepsFree);
+	if (p) LOG("Background music: reserved %zu KB of MEM2 for a track buffer", bytes / 1024);
+	return p;
+}
+musiclib::TrackSlots gSlots{reserveSlot};
+#endif
+
+// Room for the track's bytes: a MEM2 slot on the Wii, the heap elsewhere and when no slot can be had. Null = no memory for it at all.
+uint8_t* trackBuffer(Track& t, size_t size, const std::string& path) {
+#ifdef __wii__
+	t.slot = gSlots.take(size);
+	if (t.slot) return t.slot;
+	LOG("Background music: no MEM2 room for %zu KB of %s; using the heap", size / 1024, path.c_str());
+#else
+	(void)path;
+#endif
+	try {
+		t.data.reserve(size);
+		t.data.resize(size);
+	} catch (const std::bad_alloc&) {
+		return nullptr;
+	}
+	return t.data.data();
+}
+
+// Only after the music that decodes from it has been freed.
+void freeBuffer(Track& t) {
+	std::vector<uint8_t>().swap(t.data);
+#ifdef __wii__
+	gSlots.give(t.slot);
+	t.slot = nullptr;
+#endif
+}
+
 Mix_Music* loadFromFile(const std::string& path) {
 #ifdef OPENSHOP_DEBUGTOOLS
 	// The timing wrapper around the file; the same type-from-extension load as the release path's Mix_LoadMUS.
@@ -330,36 +379,39 @@ Track loadTrack(const std::string& path, bool inRam, const std::atomic<bool>* ca
 	const Sint64 size = SDL_RWsize(rw);
 	bool ok = size > 0 && size <= kMaxMusicRam;
 	if (!ok) LOG("Background music: %s is %lld bytes (limit for loading into memory: %lld); playing from the card instead", path.c_str(), (long long)size, (long long)kMaxMusicRam);
+	uint8_t* buf = nullptr;
 	if (ok) {
-		try {
-			t.data.reserve((size_t)size);
-			t.data.resize((size_t)size);
+		buf = trackBuffer(t, (size_t)size, path);
+		if (buf) {
 			size_t got = 0;
 			while (got < (size_t)size) {
 				if (cancel && cancel->load()) break;
-				const size_t n = SDL_RWread(rw, t.data.data() + got, 1, std::min(kReadSlice, (size_t)size - got));
+				const size_t n = SDL_RWread(rw, buf + got, 1, std::min(kReadSlice, (size_t)size - got));
 				if (n == 0) break;
 				got += n;
 			}
 			ok = got == (size_t)size;
 			if (!ok && !(cancel && cancel->load())) LOG("Background music: short read of %s into memory after %u ms; playing from the card instead", path.c_str(), (unsigned)(SDL_GetTicks() - t0));
-		} catch (const std::bad_alloc&) {
+		} else {
 			ok = false;
 			LOG("Background music: no memory for %lld bytes of %s (after %u ms); playing from the card instead", (long long)size, path.c_str(), (unsigned)(SDL_GetTicks() - t0));
 		}
 	}
 	SDL_RWclose(rw);
-	if (cancel && cancel->load()) return Track{};
+	if (cancel && cancel->load()) {
+		freeBuffer(t);
+		return Track{};
+	}
 	if (ok) {
-		LOG("Background music: %s is in memory (%zu KB, read in %u ms on the %s); the audio thread does not read the card", path.c_str(), t.data.size() / 1024, (unsigned)(SDL_GetTicks() - t0), where);
+		LOG("Background music: %s is in memory (%zu KB, read in %u ms on the %s); the audio thread does not read the card", path.c_str(), (size_t)size / 1024, (unsigned)(SDL_GetTicks() - t0), where);
 #ifdef OPENSHOP_DEBUGTOOLS
-		logMusicInfo(t.data.data(), t.data.size());
+		logMusicInfo(buf, (size_t)size);
 #endif
-		t.music = Mix_LoadMUSType_RW(SDL_RWFromConstMem(t.data.data(), (int)t.data.size()), typeFromName(path), 1);
+		t.music = Mix_LoadMUSType_RW(SDL_RWFromConstMem(buf, (int)size), typeFromName(path), 1);
 		if (t.music) return t;
 		LOG("Background music: SDL_mixer could not load the in-memory copy of %s (%s) after %u ms; releasing it and playing from the card", path.c_str(), Mix_GetError(), (unsigned)(SDL_GetTicks() - t0));
 	}
-	std::vector<uint8_t>().swap(t.data);
+	freeBuffer(t);
 	t.music = loadFromFile(path);
 	return t;
 }
@@ -367,7 +419,7 @@ Track loadTrack(const std::string& path, bool inRam, const std::atomic<bool>* ca
 void freeTrack(Track& t) {
 	if (t.music) Mix_FreeMusic(t.music); // before the buffer it decodes from
 	t.music = nullptr;
-	std::vector<uint8_t>().swap(t.data);
+	freeBuffer(t);
 }
 
 // Audio thread. No SDL_mixer call, lock or log here: update() does the rest.
@@ -534,6 +586,19 @@ void init(const std::string& dataDir, int bufferFrames, bool musicInRam, const C
 		LOG("No background music (put bgm.mp3 in %s)", dataDir.c_str());
 		return;
 	}
+#ifdef __wii__
+	// Both slots are made big enough for the largest track that can be held in memory.
+	if (gInRam) {
+		const uint32_t t0 = SDL_GetTicks();
+		size_t largest = 0;
+		for (const std::string& name : tracks) {
+			struct stat st{};
+			if (::stat((dataDir + "/" + name).c_str(), &st) == 0 && st.st_size > 0 && st.st_size <= kMaxMusicRam) largest = std::max(largest, (size_t)st.st_size);
+		}
+		gSlots.setSlotSize(largest);
+		LOG("Background music: the largest track to hold in memory is %zu KB (sizes read in %u ms)", largest / 1024, (unsigned)(SDL_GetTicks() - t0));
+	}
+#endif
 	gBox.reset(std::move(tracks), config.playMode, (uint32_t)SDL_GetPerformanceCounter(), config.musicTrack);
 	const std::string& saved = config.musicTrack;
 	int first = saved.empty() ? -1 : musiclib::findTrack(gBox.tracks(), saved);

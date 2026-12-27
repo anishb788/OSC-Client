@@ -180,6 +180,8 @@ bool App::init(int argc, char** argv) {
 	// is the 54 px Download capsule's shadow, 27 + 2 + 6). Built here once so hovering never creates textures mid-frame.
 	gfx.prewarmCircles(40);
 	if (!text.init(gfx.renderer(), gfx.scaleX())) return false;
+	// Characters the built-in font lacks (M4 15): the font file next to the app, opened only when a string needs it.
+	text.setFallbackPath(platform::dataDir() + "/fonts/fallback.ttf");
 	audio::init(opts.bgmPath.empty() ? platform::dataDir() : opts.bgmPath, opts.audioBuf, opts.musicRam,
 	            {settings_.musicOn, settings_.musicVolume, settings_.sfxVolume, settings_.musicTrack, settings_.playMode}); // after the dev options: audiobuf= (Increment 17)
 #ifndef OPENSHOP_DEBUGTOOLS
@@ -1885,6 +1887,9 @@ void App::run() {
 		}
 #endif
 		if (fade > 0) gfx.fillRect({0, 0, (float)gfx.width(), (float)gfx.height()}, theme::white.withAlpha(fade));
+#ifdef OPENSHOP_DEBUGTOOLS
+		if (!opts.testText.empty()) drawTestText();
+#endif
 		if (settings_.debugOverlay) drawDebugOverlay(frameMs); // above dialogs, toasts and the fade
 		else overlay_.reset();
 		if (in.pointerValid) gfx.cursor(in.px, in.py);
@@ -2031,6 +2036,60 @@ void App::musicDemoTick() {
 	else if (verb == "track") { if (!audio::setTrack(arg)) LOG("musicdemo: no such track: %s", arg.c_str()); }
 	else if (auto m = musiclib::parsePlayMode(arg); verb == "mode" && m) audio::setPlayMode(*m);
 	else LOG("musicdemo: unknown action %s", action.c_str());
+}
+#endif
+
+#ifdef OPENSHOP_DEBUGTOOLS
+// testtext= (M4 14 and 15): Latin, kana, kanji, Hangul and an emoji, drawn whole, cut with "…" and wrapped, in both weights. Dev only.
+void App::drawTestText() {
+	const std::string str = opts.testText == "1" || opts.testText == "entry"
+	                            ? std::string("Latin café かな カタカナ 日本語 한글 🎮 Wiiリモコンで操作します。end")
+	                            : opts.testText;
+	if (!testTextMeasured_) {
+		testTextMeasured_ = true;
+		// What the chain costs at every size the screens use: the time to the first measurement, and memory before and after.
+		size_t a1 = 0, a2 = 0, b1 = 0, b2 = 0;
+		const bool known = platform::memoryClaimed(a1, a2);
+		const size_t heapA = platform::heapInUseBytes();
+		const Uint64 t0 = SDL_GetPerformanceCounter();
+		double first = 0;
+		int sizes = 0;
+		for (Role role : {Role::Tiny, Role::Micro, Role::Caption, Role::Hint, Role::Body, Role::Item, Role::Control, Role::Emphasis, Role::Prominent,
+		                  Role::Action, Role::DialogTitle, Role::ScreenTitle, Role::Headline}) {
+			for (Font f : {Font::Medium, Font::Bold}) text.width(f, textsize::pt(role), str);
+			if (!sizes++) first = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+		}
+		const double all = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+		platform::memoryClaimed(b1, b2);
+		LOG("testtext: %d sizes measured, first %.0f ms, all %.0f ms; heap in use %zu -> %zu KB; claimed MEM1 %zu -> %zu KB, MEM2 %zu -> %zu KB%s", sizes, first, all,
+		    heapA / 1024, platform::heapInUseBytes() / 1024, a1 / 1024, b1 / 1024, a2 / 1024, b2 / 1024, known ? "" : " (claimed: not known here)");
+	}
+	if (opts.testText == "entry") return;
+	const float W = (float)gfx.width(), x = 40, w = W - 80, y = 96;
+	const int body = textsize::pt(Role::Body), title = textsize::pt(Role::ScreenTitle);
+	gfx.fillRect({x - 12, y - 12, w + 24, 312}, Color{255, 255, 255});
+	gfx.fillRect({x - 12, y - 12, w + 24, 3}, theme::textMuted);
+	gfx.fillRect({x - 12, y + 297, w + 24, 3}, theme::textMuted);
+	float cy = y;
+	text.drawIn(Font::Medium, body, str, {x, cy, w, (float)text.lineHeight(Font::Medium, body)}, theme::text);
+	cy += (float)text.lineHeight(Font::Medium, body) + 6;
+	text.drawIn(Font::Bold, title, str, {x, cy, w, (float)text.lineHeight(Font::Bold, title)}, theme::text);
+	cy += (float)text.lineHeight(Font::Bold, title) + 10;
+	// Cut to a narrow box, then wrapped into the same width; the grey rectangles are the boxes' edges.
+	for (Font f : {Font::Medium, Font::Bold}) {
+		const float lh = (float)text.lineHeight(f, body);
+		gfx.fillRect({x, cy, 270, lh}, Color{225, 232, 240});
+		text.draw(f, body, text.ellipsize(f, body, str, 270), x, cy, theme::text);
+		cy += lh + 6;
+	}
+	const std::string para = str + " " + str;
+	const float lh = (float)text.lineHeight(Font::Medium, body);
+	const std::vector<std::string> lines = text.wrap(Font::Medium, body, para, 270, 6);
+	gfx.fillRect({x, cy, 270, lh * (float)lines.size()}, Color{225, 232, 240});
+	for (const std::string& l : lines) {
+		text.draw(Font::Medium, body, l, x, cy, theme::text);
+		cy += lh;
+	}
 }
 #endif
 

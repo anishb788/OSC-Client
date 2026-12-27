@@ -5,6 +5,7 @@
 
 #include <algorithm>
 
+#include "gfx/TextRuns.h"
 #include "gfx/Wrap.h"
 
 static int failures = 0;
@@ -158,7 +159,98 @@ static void testMeasureWhole() {
 	for (const std::string& l : large.lines()) CHECK(width(l) <= 112);
 }
 
+// M4 Increment 14: decoding, what needs no glyph, and the runs by coverage (fake fonts: the primary has ASCII, the fallback has kana).
+static void testRuns() {
+	const auto decode = [](std::string_view s) {
+		std::vector<uint32_t> out;
+		for (size_t i = 0; i < s.size();) out.push_back(textruns::next(s, i));
+		return out;
+	};
+	CHECK((decode("a\xC3\xA9\xE3\x81\x82\xF0\x9F\x8E\xAE") == std::vector<uint32_t>{'a', 0xE9, 0x3042, 0x1F3AE}));
+	CHECK((decode("\x80\xC3") == std::vector<uint32_t>{0xFFFD, 0xFFFD}));                  // a stray byte, a cut sequence
+	CHECK((decode("\xC0\xAF") == std::vector<uint32_t>{0xFFFD, 0xFFFD}));                  // overlong
+	CHECK((decode("\xE3\x81z") == std::vector<uint32_t>{0xFFFD, 0xFFFD, 'z'}));
+	CHECK((decode("\xED\xA0\x80").front() == 0xFFFD));                                    // a surrogate
+	const auto ascii = [](uint32_t cp) { return cp >= 32 && cp < 127; };
+	const auto kana = [](uint32_t cp) { return cp >= 0x3040 && cp < 0x3100; };
+	using textruns::Kind;
+	CHECK(textruns::allPrimary("plain text", ascii));
+	CHECK(textruns::allPrimary("tab\there \xEF\xBB\xBF\xE2\x80\x8B", ascii)); // nothing to show: no chain needed
+	CHECK(!textruns::allPrimary("a\xE3\x81\x82", ascii));
+	auto r = textruns::split("ab\tかな한🎮\xEF\xB8\x8Fz\xE2\x80\x8D", ascii, kana);
+	CHECK(r.size() == 4);
+	CHECK(r[0].kind == Kind::Primary && r[0].text == "ab ");
+	CHECK(r[1].kind == Kind::Fallback && r[1].text == "かな");
+	CHECK(r[2].kind == Kind::Box && (r[2].boxes == std::vector<uint32_t>{0xD55C, 0x1F3AE})); // the variation selector after the emoji is no box
+	CHECK(r[3].kind == Kind::Primary && r[3].text == "z");
+	// A combining mark from the fallback takes its base character (and any marks between) into its run; without the base there, it stays apart.
+	const auto marks = [](uint32_t cp) { return cp == 0x301 || cp == 0x302 || cp == 'e'; };
+	r = textruns::split("Cafe\xCC\x81\xCC\x82!", ascii, marks);
+	CHECK(r.size() == 3 && r[0].text == "Caf" && r[1].kind == Kind::Fallback && r[1].text == "e\xCC\x81\xCC\x82" && r[2].text == "!");
+	r = textruns::split("e\xCC\x81", ascii, marks);
+	CHECK(r.size() == 1 && r[0].kind == Kind::Fallback);
+	r = textruns::split("x\xCC\x81", ascii, marks);
+	CHECK(r.size() == 2 && r[0].text == "x" && r[1].text == "\xCC\x81");
+	r = textruns::split("\xCC\x81" "a", ascii, marks);
+	CHECK(r.size() == 2 && r[0].kind == Kind::Fallback);
+	// Without a fallback, kana are boxes too; a stray byte is handed on as a whole U+FFFD.
+	r = textruns::split("かな", ascii, [](uint32_t) { return false; });
+	CHECK(r.size() == 1 && r[0].kind == Kind::Box && r[0].boxes.size() == 2);
+	r = textruns::split("\x80", ascii, [](uint32_t cp) { return cp == 0xFFFD; });
+	CHECK(r.size() == 1 && r[0].text == "\xEF\xBF\xBD");
+	for (int pt = 8; pt <= 60; pt++)
+		for (uint32_t cp : {0x61u, 0x3042u, 0xD55Cu, 0x1F3AEu, 0x3000u, 0x416u}) {
+			const int a = textruns::boxAdvance(cp, pt);
+			CHECK(a > 0 && a <= pt); // never more than an em: the Replace fit check counts on it
+		}
+	CHECK(textruns::space(0x3000) && !textruns::space(0x3042));
+}
+
+// M4 15: a line does not start with closing punctuation or a small mark and does not end with an opening bracket (fake font: 25 px).
+static void testKinsoku() {
+	using V = std::vector<std::string>;
+	// Four characters fit: the plain cut would start the second line with the mark.
+	CHECK((wrapAll("あいうえ。かき", 100) == V{"あいう", "え。かき"}));
+	CHECK((wrapAll("あいうえ、かき", 100) == V{"あいう", "え、かき"}));
+	CHECK((wrapAll("あいうえっかき", 100) == V{"あいう", "えっかき"}));
+	CHECK((wrapAll("アイウエーカキ", 100) == V{"アイウ", "エーカキ"}));
+	CHECK((wrapAll("あいうえ」かき", 100) == V{"あいう", "え」かき"}));
+	// Two marks in a row take the character before them along.
+	CHECK((wrapAll("あいう。」かき", 100) == V{"あい", "う。」か", "き"}));
+	// An opening bracket is pushed to the next line.
+	CHECK((wrapAll("あいう「えお", 100) == V{"あいう", "「えお"}));
+	CHECK((wrapAll("あい「（えお", 100) == V{"あい", "「（えお"}));
+	// Nothing to obey with: a run of marks longer than the line is cut where it must be, and the wrap ends.
+	CHECK((wrapAll("。。。。。。", 100) == V{"。。。。", "。。"}));
+	CHECK((wrapAll("。。", 10) == V{"。", "。"}));
+	CHECK((wrapAll("「「「", 10) == V{"「", "「", "「"}));
+	// No line ever gets wider, at any width, and nothing is lost.
+	const std::string text = "「テスト」は、ちょっと長い（説明）です。ゲームを『遊ぼう』！いいですか？はい・いいえ。";
+	for (const float scale : {1.0f, textsize::kLargeScale}) {
+		textsize::setScale(scale);
+		for (int w = 75; w <= 500; w++) {
+			std::string joined;
+			const V lines = wrapAll(text, w);
+			for (size_t i = 0; i < lines.size(); i++) {
+				CHECK(fakeWidth(lines[i]) <= w);
+				if (i) CHECK(!noLineStart(codepoint(lines[i], 0)));
+				joined += lines[i];
+				size_t last = lines[i].size() - 1;
+				while (last > 0 && ((unsigned char)lines[i][last] & 0xC0) == 0x80) last--;
+				if (i + 1 < lines.size()) CHECK(!noLineEnd(codepoint(lines[i], last)));
+			}
+			CHECK(joined == text);
+		}
+		textsize::setScale(1.0f);
+	}
+	// Latin text has none of these characters: ASCII punctuation breaks as before.
+	CHECK((wrapAll("abcd.efgh", 40) == V{"abcd", ".efg", "h"}));
+	CHECK((wrapAll("abc(defg", 40) == V{"abc(", "defg"}));
+}
+
 int main() {
+	testKinsoku();
+	testRuns();
 	testMeasureWhole();
 	testBasic();
 	testHardBreak();

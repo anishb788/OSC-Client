@@ -33,8 +33,10 @@ say exactly which and where, and where nothing ships at all.
   newlib                                    no licence file ships; per-file notices in its headers
   libstdc++, libgcc                         GNU GPL version 3 with the GCC Runtime Library Exception
 
-Font: M PLUS Rounded 1c by the M+ FONTS Project, SIL Open Font License 1.1 (see LICENCES/OFL-1.1.txt in the app
-folder).
+Fonts: M PLUS Rounded 1c by the M+ FONTS Project, SIL Open Font License 1.1 (see LICENCES/OFL-1.1.txt in the app
+folder). A Latin subset of the Medium and Bold weights is built into boot.dol. fonts/fallback.ttf in the app folder is
+the whole Medium weight (version 1.060, unmodified), used for characters the built-in subset lacks. The font files
+carry the notice "Copyright 2016 The Rounded M+ Project Authors."
 
 Portions of this software are copyright (c) The FreeType Project (www.freetype.org). All rights reserved.
 

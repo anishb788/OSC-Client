@@ -1,10 +1,12 @@
 #include "gfx/Text.h"
 #include "gfx/TextEvict.h"
+#include "gfx/TextRuns.h"
 #include "gfx/TextSize.h"
 #include "gfx/Wrap.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "core/Log.h"
 #include "core/PerfPhase.h"
@@ -19,6 +21,16 @@ extern const unsigned char asset_font_bold[], asset_font_bold_end[];
 namespace {
 constexpr int kMaxTextureW = 1024; // Wii GX limit
 constexpr size_t kCacheSoftLimit = 400;
+constexpr Sint64 kMaxFallbackBytes = 16 << 20; // the shipped file is a few MB
+// A size that would not open is tried again after 1 s, then twice as long each time, up to 30 s.
+constexpr Uint32 kRetryMs = 1000, kRetryMaxMs = 30000;
+// A file that has never opened, and has failed kDeadFails times at each of kDeadSizes sizes, is not a font this build can use.
+constexpr int kDeadSizes = 3, kDeadFails = 3;
+
+// TrueType ("\0\1\0\0" or "true"), OpenType ("OTTO") or a collection ("ttcf").
+bool looksLikeFont(const unsigned char* d, size_t n) {
+	return n > 12 && (!std::memcmp(d, "\0\1\0\0", 4) || !std::memcmp(d, "true", 4) || !std::memcmp(d, "OTTO", 4) || !std::memcmp(d, "ttcf", 4));
+}
 
 bool isContinuation(unsigned char c) { return (c & 0xC0) == 0x80; }
 
@@ -38,13 +50,185 @@ bool Text::init(SDL_Renderer* renderer, float scaleX) {
 	return font(Font::Medium, textsize::pt(Role::Item)) && font(Font::Bold, textsize::pt(Role::Item));
 }
 
-void Text::shutdown() {
+void Text::dropRendered() {
 	for (auto& [k, e] : cache) SDL_DestroyTexture(e.tex);
 	cache.clear();
 	cacheBytes_ = 0;
+	widths.clear();
+}
+
+void Text::flush() {
+	dropRendered();
+	for (auto& [k, s] : fallbacks_)
+		if (s.font) TTF_CloseFont(s.font);
+	fallbacks_.clear();
+	fallbackData_.clear(); // after the fonts that read from it
+	fallbackRead_ = false;
+	everOpened_ = recovered_ = false;
+}
+
+void Text::setFallbackPath(std::string path) {
+	flush();
+	fallbackPath_ = std::move(path);
+	fallbackFailed_ = false;
+	chain_++;
+}
+
+void Text::shutdown() {
+	flush(); // closes the fallback's files too
 	for (auto& [k, f] : fonts) TTF_CloseFont(f);
 	fonts.clear();
 	TTF_Quit();
+}
+
+// Reads the whole fallback file, once. An empty buffer afterwards means there is none; the one log line has then been written.
+void Text::readFallback() {
+	if (fallbackRead_) return;
+	fallbackRead_ = true;
+	const Uint64 t0 = SDL_GetPerformanceCounter();
+	const char* why = "can't be read";
+	if (SDL_RWops* rw = SDL_RWFromFile(fallbackPath_.c_str(), "rb")) {
+		const Sint64 bytes = SDL_RWsize(rw);
+		if (bytes > 0 && bytes <= kMaxFallbackBytes) {
+			if (!fallbackData_.resize((size_t)bytes)) why = "doesn't fit in memory";
+			else if (SDL_RWread(rw, fallbackData_.data(), 1, (size_t)bytes) != (size_t)bytes) fallbackData_.clear();
+			else if (!looksLikeFont(fallbackData_.data(), (size_t)bytes)) { why = "is not a usable font"; fallbackData_.clear(); }
+		}
+		SDL_RWclose(rw);
+	}
+	const double ms = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+	if (fallbackData_.empty()) fallbackLost(why);
+	else LOG("Fallback font: read %zu KB in %.0f ms", fallbackData_.size() / 1024, ms);
+}
+
+void Text::fallbackLost(const char* why) {
+	if (fallbackFailed_) return;
+	fallbackFailed_ = true;
+	LOG("Fallback font: %s %s; showing boxes instead", fallbackPath_.c_str(), why);
+}
+
+Uint32 Text::ticks() const {
+#if defined(OPENSHOP_TESTS) && OPENSHOP_TESTS
+	return SDL_GetTicks() + testTicks;
+#else
+	return SDL_GetTicks();
+#endif
+}
+
+void Text::openFallback(int size, Sized& s) {
+	const Uint64 t0 = SDL_GetPerformanceCounter();
+#if defined(OPENSHOP_TESTS) && OPENSHOP_TESTS
+	if (!failOpen || !failOpen(size))
+#endif
+		s.font = TTF_OpenFontRW(SDL_RWFromConstMem(fallbackData_.data(), (int)fallbackData_.size()), 1, size);
+	const double ms = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+	if (s.font) {
+		TTF_SetFontHinting(s.font, TTF_HINTING_LIGHT);
+		LOG("Fallback font: opened at %d pt in %.0f ms", size, ms);
+		everOpened_ = true;
+		if (s.fails) recovered_ = true; // what was drawn with boxes meanwhile is drawn again
+		return;
+	}
+	if (s.fails == 0) LOG("Fallback font: can't open at %d pt (%s); showing boxes at this size for now", size, TTF_GetError());
+	if (s.fails < 16) s.fails++;
+	s.retryAt = ticks() + std::min(kRetryMs << std::min(s.fails - 1, 5), kRetryMaxMs);
+	if (!everOpened_ && std::count_if(fallbacks_.begin(), fallbacks_.end(), [](const auto& e) { return e.second.fails >= kDeadFails; }) >= kDeadSizes)
+		fallbackLost("is not a usable font");
+}
+
+void Text::retryFallback() {
+	if (!fallbackFailed_ && !fallbackData_.empty()) {
+		const Uint32 now = ticks();
+		std::pair<const int, Sized>* due = nullptr; // one a frame, the longest overdue first
+		for (auto& e : fallbacks_)
+			if (!e.second.font && (Sint32)(now - e.second.retryAt) >= 0 && (!due || (Sint32)(e.second.retryAt - due->second.retryAt) < 0)) due = &e;
+		if (due) openFallback(due->first, due->second);
+	}
+	if (recovered_) {
+		dropRendered();
+		recovered_ = false;
+	}
+}
+
+TTF_Font* Text::fallback(Font f, int size) {
+	if (fallbackPath_.empty()) return nullptr;
+	auto it = fallbacks_.find(size);
+	if (it == fallbacks_.end()) {
+		readFallback();
+		if (fallbackData_.empty() || fallbackFailed_) return nullptr;
+		it = fallbacks_.emplace(size, Sized{}).first;
+		openFallback(size, it->second);
+	}
+	TTF_Font* fnt = it->second.font;
+	// One font serves both weights: the file is Medium, and SDL_ttf thickens it for Bold.
+	const int style = f == Font::Bold ? TTF_STYLE_BOLD : TTF_STYLE_NORMAL;
+	if (fnt && TTF_GetFontStyle(fnt) != style) TTF_SetFontStyle(fnt, style);
+	return fnt;
+}
+
+std::vector<textruns::Run> Text::runs(TTF_Font* primary, Font f, int size, std::string_view s) {
+	return textruns::split(s, [primary](uint32_t cp) { return TTF_GlyphIsProvided32(primary, cp) != 0; }, [&](uint32_t cp) {
+		TTF_Font* fb = fallback(f, size);
+		return fb && TTF_GlyphIsProvided32(fb, cp) != 0;
+	});
+}
+
+int Text::runWidth(const textruns::Run& run, TTF_Font* primary, Font f, int size) {
+	int w = 0, h = 0;
+	if (run.kind == textruns::Kind::Box) {
+		for (uint32_t cp : run.boxes) w += textruns::boxAdvance(cp, size);
+		return w;
+	}
+	if (TTF_Font* fnt = run.kind == textruns::Kind::Primary ? primary : fallback(f, size)) TTF_SizeUTF8(fnt, run.text.c_str(), &w, &h);
+	return w;
+}
+
+// The white-on-transparent picture of one line. A string the built-in font covers is rendered in one piece; any other is put together
+// run by run on a surface of the built-in font's line height, with the baselines level.
+SDL_Surface* Text::render(TTF_Font* primary, Font f, int size, std::string_view s) {
+	const SDL_Color white{255, 255, 255, 255};
+	if (textruns::allPrimary(s, [primary](uint32_t cp) { return TTF_GlyphIsProvided32(primary, cp) != 0; })) {
+		const std::string str(s);
+		return TTF_RenderUTF8_Blended(primary, str.c_str(), white);
+	}
+	const std::vector<textruns::Run> parts = runs(primary, f, size, s);
+	std::vector<int> ws;
+	int total = 0;
+	for (const textruns::Run& r : parts) {
+		ws.push_back(runWidth(r, primary, f, size));
+		total += ws.back();
+	}
+	const int height = TTF_FontHeight(primary), ascent = TTF_FontAscent(primary);
+	SDL_Surface* out = SDL_CreateRGBSurfaceWithFormat(0, std::clamp(total, 1, kMaxTextureW), height, 32, SDL_PIXELFORMAT_ARGB8888);
+	if (!out) return nullptr;
+	SDL_FillRect(out, nullptr, SDL_MapRGBA(out->format, 255, 255, 255, 0));
+	const Uint32 ink = SDL_MapRGBA(out->format, 255, 255, 255, 255);
+	int x = 0;
+	for (size_t i = 0; i < parts.size() && x < out->w; x += ws[i], i++) {
+		const textruns::Run& r = parts[i];
+		if (r.kind == textruns::Kind::Box) {
+			const int line = std::max(1, (size + 7) / 14) + (f == Font::Bold ? 1 : 0);
+			const int top = ascent - (int)std::lround(size * 0.72f), tall = ascent - top;
+			int bx = x;
+			for (uint32_t cp : r.boxes) {
+				const int adv = textruns::boxAdvance(cp, size), pad = std::max(1, adv / 10), w = adv - 2 * pad;
+				if (!textruns::space(cp)) {
+					const SDL_Rect edges[4] = {{bx + pad, top, w, line}, {bx + pad, ascent - line, w, line}, {bx + pad, top, line, tall}, {bx + pad + w - line, top, line, tall}};
+					SDL_FillRects(out, edges, 4, ink); // clipped to the surface
+				}
+				bx += adv;
+			}
+			continue;
+		}
+		TTF_Font* fnt = r.kind == textruns::Kind::Primary ? primary : fallback(f, size);
+		SDL_Surface* piece = fnt ? TTF_RenderUTF8_Blended(fnt, r.text.c_str(), white) : nullptr;
+		if (!piece) continue;
+		SDL_SetSurfaceBlendMode(piece, SDL_BLENDMODE_NONE);
+		SDL_Rect dst{x, ascent - TTF_FontAscent(fnt), piece->w, piece->h};
+		SDL_BlitSurface(piece, nullptr, out, &dst);
+		SDL_FreeSurface(piece);
+	}
+	return out;
 }
 
 TTF_Font* Text::font(Font f, int size) {
@@ -74,8 +258,7 @@ const Text::Entry* Text::get(Font f, int size, std::string_view s) {
 	TTF_Font* fnt = font(f, size);
 	if (!fnt) return nullptr;
 	const double perfT0 = perfphase::active() ? perfphase::nowMs() : -1; // perf=1: what a text texture costs, and which strings keep being made
-	std::string str(s);
-	SDL_Surface* surf = TTF_RenderUTF8_Blended(fnt, str.c_str(), SDL_Color{255, 255, 255, 255});
+	SDL_Surface* surf = render(fnt, f, size, s);
 	if (!surf) return nullptr;
 	SDL_Rect src{0, 0, std::min(surf->w, kMaxTextureW), surf->h};
 	SDL_Surface* clipped = surf;
@@ -102,6 +285,7 @@ const Text::Entry* Text::get(Font f, int size, std::string_view s) {
 
 void Text::endFrame() {
 	frame++;
+	retryFallback();
 	// Strings drawn this frame have lastUsed == frame - 1 now; they are never evicted here.
 	auto drop = [&](auto it) {
 		cacheBytes_ -= size_t(it->second.w) * size_t(it->second.h) * 4;
@@ -138,6 +322,11 @@ void Text::endFrame() {
 		LOG("Text cache over budget: %zu KB in %zu textures -> %zu KB in %zu", before / 1024, count, cacheBytes_ / 1024, cache.size());
 }
 
+bool Text::mixed(Font f, int size, std::string_view s) {
+	TTF_Font* fnt = font(f, size);
+	return fnt && !textruns::allPrimary(s, [fnt](uint32_t cp) { return TTF_GlyphIsProvided32(fnt, cp) != 0; });
+}
+
 int Text::width(Font f, int size, std::string_view s) {
 	if (s.empty()) return 0;
 	const int fs = fontKey(f, size);
@@ -145,8 +334,12 @@ int Text::width(Font f, int size, std::string_view s) {
 	if (it != widths.end()) return it->second;
 	int w = 0, h = 0;
 	if (TTF_Font* fnt = font(f, size)) {
-		std::string str(s); // TTF_SizeUTF8 wants a terminated string; only a miss pays for the copy
-		TTF_SizeUTF8(fnt, str.c_str(), &w, &h);
+		if (textruns::allPrimary(s, [fnt](uint32_t cp) { return TTF_GlyphIsProvided32(fnt, cp) != 0; })) {
+			std::string str(s); // TTF_SizeUTF8 wants a terminated string; only a miss pays for the copy
+			TTF_SizeUTF8(fnt, str.c_str(), &w, &h);
+		} else {
+			for (const textruns::Run& r : runs(fnt, f, size, s)) w += runWidth(r, fnt, f, size);
+		}
 	}
 	if (widths.size() > 4000) widths.clear();
 	widths.emplace(Key{fs, std::string(s)}, w);
@@ -203,7 +396,7 @@ std::string Text::ellipsize(Font f, int size, std::string_view s, int maxW) {
 }
 
 std::vector<std::string> Text::wrap(Font f, int size, std::string_view s, int maxW, int maxLines, bool measureWhole) {
-	textwrap::Wrapper w([&](std::string_view t) { return width(f, size, t); }, s, maxW, maxLines > 0 ? (size_t)maxLines : 0, measureWhole);
+	textwrap::Wrapper w([&](std::string_view t) { return width(f, size, t); }, s, maxW, maxLines > 0 ? (size_t)maxLines : 0, measureWhole || mixed(f, size, s));
 	w.step();
 	std::vector<std::string> lines = w.lines();
 	if (w.truncated() && !lines.empty()) lines.back() = ellipsize(f, size, lines.back() + " …", maxW);

@@ -25,7 +25,8 @@ float lineHeight(Style s) { return std::round((float)spec(s).pt * 1.4f); }
 
 namespace {
 std::vector<std::string> wrapped(const MeasureFn& m, Style st, std::string_view text, float w) {
-	textwrap::Wrapper wr([&](std::string_view s) { return m(st, s); }, text, std::max(1, (int)w));
+	// Measured whole near the edge: the word sums run short, and a line of the FONT block ran 2 px past its column.
+	textwrap::Wrapper wr([&](std::string_view s) { return m(st, s); }, text, std::max(1, (int)w), 0, true);
 	wr.step();
 	return wr.lines();
 }

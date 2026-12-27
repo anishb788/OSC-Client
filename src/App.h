@@ -306,6 +306,8 @@ private:
 	void drawDebugOverlay(double frameMs);
 	diag::Overlay overlay_;
 #ifdef OPENSHOP_DEBUGTOOLS
+	void drawTestText(); // testtext= (M4 14): the text panel; logs what the first fallback use cost, once
+	bool testTextMeasured_ = false;
 	void musicDemoTick(); // musicdemo= (M4 5)
 	size_t musicDemoStep_ = 0; // actions run so far
 	uint32_t musicDemoAt_ = 0; // when the last one ran (0 = not started)

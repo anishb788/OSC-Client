@@ -24,6 +24,7 @@
 #     --icons <base-url>                          fetch icons from <base-url>/<slug>/icon.png instead of the catalog's URLs (a local test server)
 #     --autorefresh[=| ]<ms>                      press Refresh by itself after Home has been up that long (no clicking needed; 0 = every time Home appears)
 #     --topbar all                                preview every top-bar action button (fake progress and badge)
+#     --testtext 1|entry|<text>                   dev-only (M4 14, builds the DEBUGTOOLS variant by itself): 1 = a panel over every screen with a built-in string of Latin, kana, kanji, Hangul and an emoji (drawn, cut and wrapped); <text> = the panel with that string; entry = no panel. With --mock any value also adds a Japanese app to the mock catalog (--screen detail:jp-test). Logs what the first use of the fallback font cost
 #     --perf                                      log draw / present / frame times and the texture count every 120 frames, and (M3 Increment 17) one line per stretch with a job in line: "perf: job window closed ... worst <ms>, over 50 ms, over 100 ms; heap in use start / peak / end; text textures max" (plus "perf: slow frame" lines for frames over 60 ms, and the install worker's stack high-water at exit). The queue-time free-space check logs "queue-time check for <slug> took <ms>" on every click. In a DEBUGTOOLS build (M3 Increment 18 Part 4) it also times every phase of the main loop (poll, jobs, log pump, draw, present, ...), the text textures made (and which strings), the main-thread file calls, lock waits and LOG() lines: a "perf: slow frame" line then ends with "where it went: ...", every 120 frames "perf: phases (avg/worst ms)" and "perf: N text textures created: ..." print, and a job window ends with its phase totals and the slow frames by cause. devstart key logmem=1 (DEBUGTOOLS) keeps the log in memory until a job window closes or the app exits, so the log file's card writes do not count
 #     --heapprobe                                 dev-only, once at startup: allocate 1 MB blocks until failure (cap 80 MB), log the MEM1/MEM2 split, the gap between them and sbrk before/peak/after, then free them. Not together with --stackprobe (then neither runs)
 #     --stackprobe                                dev-only, once at startup: run a 64 KB-stack thread, log the stack bounds (assumed on Wii), the stack high-water and what SDL_SetThreadPriority does. One probe per launch
@@ -81,7 +82,7 @@
 #   Dolphin's virtual SD card is synced with ./sdcard (put bgm.mp3 in sdcard/apps/OpenShop/, more tracks in its music/ folder).
 #   ./sdcard is a symlink to .dolphin/sdcard; .dolphin/ is the only repo dir Dolphin may write to.
 #   ./dev package [--dev]     clean release build (never DEBUGTOOLS) into dist/OpenShop-<version>.zip for the Homebrew Channel (SD:/apps/OpenShop). The zip holds
-#                             boot.dol, meta.xml (from hbc/meta.xml.in), music/README.txt (from hbc/music-README.txt), LICENCES/ (OpenShop-GPL-3.0-or-later.txt, OFL-1.1.txt, THIRD_PARTY_NOTICES.txt) and
+#                             boot.dol, meta.xml (from hbc/meta.xml.in), music/README.txt (from hbc/music-README.txt), fonts/fallback.ttf (from assets/fonts/fallback/), LICENCES/ (OpenShop-GPL-3.0-or-later.txt, OFL-1.1.txt, THIRD_PARTY_NOTICES.txt) and
 #                             SOURCE.txt (the project URL from `git remote get-url origin`, the exact commit and tag). A release REFUSES a work tree with uncommitted
 #                             changes (or no origin remote); --dev builds one anyway into dist/OpenShop-<version>-dev.zip, with a "DEV PACKAGE - NOT A RELEASE"
 #                             marker at the top of SOURCE.txt
@@ -154,7 +155,7 @@ dkp() {
 # when DEBUGTOOLS changes, so the next plain ./dev run builds the normal variant again.
 probe_make_args() {
 	PROBE_ARGS=()
-	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_REPLACEANSWER" ]] || [[ "$OPT_INSTALL" == *,* ]] || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )) || [[ "$START_SCREEN" == widgets || "$START_SCREEN" == settingsend || "$START_SCREEN" == settingsreset ]] || [[ -n "$OPT_QUITAFTER$OPT_CLOSEAFTER$OPT_RESETAFTER$OPT_POWEROFFAFTER$OPT_TRIGGERAT$OPT_COMMITDELAYMS$OPT_COMMITWAITMS$OPT_EXITWATCH$OPT_EXITTEST$OPT_EXITPROBEHOLD$OPT_MUSICDEMO" ]]; then
+	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_REPLACEANSWER" ]] || [[ "$OPT_INSTALL" == *,* ]] || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )) || [[ "$START_SCREEN" == widgets || "$START_SCREEN" == settingsend || "$START_SCREEN" == settingsreset ]] || [[ -n "$OPT_QUITAFTER$OPT_CLOSEAFTER$OPT_RESETAFTER$OPT_POWEROFFAFTER$OPT_TRIGGERAT$OPT_COMMITDELAYMS$OPT_COMMITWAITMS$OPT_EXITWATCH$OPT_EXITTEST$OPT_EXITPROBEHOLD$OPT_MUSICDEMO$OPT_TESTTEXT" ]]; then
 		case " $* " in *" DEBUGTOOLS="*) ;; *) PROBE_ARGS=(DEBUGTOOLS=1) ;; esac
 	fi
 }
@@ -331,6 +332,19 @@ install_music_readme() {
 	mkdir -p "$1/music" && cp hbc/music-README.txt "$1/music/README.txt"
 }
 
+# The fallback font (M4 15) in the app's fonts/ folder, $1 being the app's folder: a byte copy of assets/fonts/fallback/fallback.ttf, refused
+# unless its sha256 is the one in assets/fonts/fallback/fallback.sha256.
+install_fallback_font() {
+	local src=assets/fonts/fallback/fallback.ttf want got
+	want="$(awk '!/^#/ { print $1; exit }' assets/fonts/fallback/fallback.sha256 2>/dev/null)" || want=""
+	got="$(sha256sum "$src" | awk '{ print $1 }')"
+	if [[ -z "$want" || "$got" != "$want" ]]; then
+		err "$src is not the font this version ships: its sha256 is ${got:-unreadable}, assets/fonts/fallback/fallback.sha256 says ${want:-nothing}. Restore the file (assets/fonts/fallback/README.md names the source)."
+		return 1
+	fi
+	mkdir -p "$1/fonts" && cp "$src" "$1/fonts/fallback.ttf"
+}
+
 # Dev options (see top of file) as key=value lines for the Wii build's devstart file.
 devstart_text() {
 	[[ -n "$START_SCREEN" ]] && echo "screen=$START_SCREEN"
@@ -349,6 +363,7 @@ devstart_text() {
 	(( OPT_AUTOREFRESHANY )) && echo "autorefreshany=1"
 	[[ -n "$OPT_TOPBAR" ]] && echo "topbar=$OPT_TOPBAR"
 	(( OPT_PERF )) && echo "perf=1"
+	[[ -n "$OPT_TESTTEXT" ]] && echo "testtext=$OPT_TESTTEXT"
 	(( OPT_HEAPPROBE )) && echo "heapprobe=1"
 	(( OPT_STACKPROBE )) && echo "stackprobe=1"
 	[[ -n "$OPT_COMMITPROBE" ]] && echo "commitprobe=$OPT_COMMITPROBE"
@@ -455,6 +470,7 @@ prepare_sd() {
 	mkdir -p "$APP_DIR"
 	install_meta "$APP_DIR/meta.xml" || return 1
 	install_music_readme "$APP_DIR" || return 1
+	install_fallback_font "$APP_DIR" || return 1
 	apply_settings
 	local text; text="$(devstart_text)"
 	if [[ -n "$text" ]]; then echo "$text" > "$APP_DIR/devstart"
@@ -501,7 +517,7 @@ launch_pc() {
 	info "Launching Linux build (Ctrl+C or close window to stop)"
 	OPENSHOP_DATA="$APP_DIR" OPENSHOP_START="$START_SCREEN" OPENSHOP_MOCK="$OPT_MOCK" \
 		OPENSHOP_OFFLINE="$OPT_OFFLINE" OPENSHOP_REFRESH="$OPT_REFRESH" OPENSHOP_FAIL="$OPT_FAIL" OPENSHOP_TOPBAR="$OPT_TOPBAR" \
-		OPENSHOP_MOCKDELAY="$OPT_MOCKDELAY" OPENSHOP_MOCKDROP="$OPT_MOCKDROP" OPENSHOP_MOCKBUMP="$OPT_MOCKBUMP" OPENSHOP_RATELIMIT="$OPT_RATELIMIT" OPENSHOP_CACHETTL="$OPT_CACHETTL" OPENSHOP_API="$OPT_API" OPENSHOP_ICONS="$OPT_ICONS" OPENSHOP_AUTOREFRESH="$OPT_AUTOREFRESH" OPENSHOP_AUTOREFRESHANY="$OPT_AUTOREFRESHANY" OPENSHOP_PERF="$OPT_PERF" OPENSHOP_HEAPPROBE="$OPT_HEAPPROBE" OPENSHOP_STACKPROBE="$OPT_STACKPROBE" \
+		OPENSHOP_MOCKDELAY="$OPT_MOCKDELAY" OPENSHOP_MOCKDROP="$OPT_MOCKDROP" OPENSHOP_MOCKBUMP="$OPT_MOCKBUMP" OPENSHOP_RATELIMIT="$OPT_RATELIMIT" OPENSHOP_CACHETTL="$OPT_CACHETTL" OPENSHOP_API="$OPT_API" OPENSHOP_ICONS="$OPT_ICONS" OPENSHOP_AUTOREFRESH="$OPT_AUTOREFRESH" OPENSHOP_AUTOREFRESHANY="$OPT_AUTOREFRESHANY" OPENSHOP_PERF="$OPT_PERF" OPENSHOP_TEST_TEXT="$OPT_TESTTEXT" OPENSHOP_HEAPPROBE="$OPT_HEAPPROBE" OPENSHOP_STACKPROBE="$OPT_STACKPROBE" \
 		OPENSHOP_COMMITPROBE="$OPT_COMMITPROBE" OPENSHOP_COMMITPROBE_FILES="$OPT_COMMITPROBE_FILES" OPENSHOP_COMMITPROBE_STACK="$OPT_COMMITPROBE_STACK" OPENSHOP_CLAIMPROBE="$OPT_CLAIMPROBE" \
 		OPENSHOP_NETTEST="$OPT_NETTEST" OPENSHOP_NETTESTBG="$OPT_NETTESTBG" OPENSHOP_NETTESTQUIT="$OPT_NETTESTQUIT" \
 		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_CONSOLE="$OPT_CONSOLE" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBFAILFIRST="$OPT_DEVJOBFAILFIRST" OPENSHOP_DEVJOBASK="$OPT_DEVJOBASK" OPENSHOP_REPLACE_ANSWER="$OPT_REPLACEANSWER" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" OPENSHOP_STALEMD5="$OPT_STALEMD5" OPENSHOP_DEV_DELETE="$OPT_DELETE" OPENSHOP_DEV_UPDATEALL="$OPT_UPDATEALL" OPENSHOP_DELETE_STEP_MS="$OPT_DELETESTEPMS" OPENSHOP_DELETE_ABORT="$OPT_DELETEABORT" OPENSHOP_QUIT_AFTER="$OPT_QUITAFTER" OPENSHOP_CLOSE_AFTER="$OPT_CLOSEAFTER" OPENSHOP_RESET_AFTER="$OPT_RESETAFTER" OPENSHOP_POWEROFF_AFTER="$OPT_POWEROFFAFTER" OPENSHOP_TRIGGER_AT="$OPT_TRIGGERAT" OPENSHOP_COMMIT_DELAY_MS="$OPT_COMMITDELAYMS" OPENSHOP_COMMIT_WAIT_MS="$OPT_COMMITWAITMS" OPENSHOP_STEP_MS="$OPT_STEPMS" OPENSHOP_EXIT_WATCH="$OPT_EXITWATCH" OPENSHOP_EXIT_TEST="$OPT_EXITTEST" OPENSHOP_EXIT_PROBE_HOLD="$OPT_EXITPROBEHOLD" OPENSHOP_AUDIO_BUF="$OPT_AUDIOBUF" OPENSHOP_MUSIC_RAM="$OPT_MUSICRAM" OPENSHOP_MUSIC_DEMO="$OPT_MUSICDEMO" "$PC_BIN" &
@@ -642,6 +658,7 @@ package() {
 	# OpenShop's own licence plus the texts the statically linked libraries and the bundled font require us to pass on, and where the source is.
 	install_licences "$stage/LICENCES" || return 1
 	install_music_readme "$stage" || return 1
+	install_fallback_font "$stage" || return 1
 	write_source_txt "$stage/SOURCE.txt" "$devpkg"
 	# On the same machine and toolchain image, the same commit and SOURCE_DATE_EPOCH give the same zip: fixed permissions, file times set to
 	# the build time (zip cannot hold one before 1980) and written as UTC; Python's zipfile adds the entries in sorted order. Elsewhere the
@@ -672,7 +689,7 @@ headers() {
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 
 cmd="${1:-}"; shift || true
-START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_CONSOLE=""; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_REPLACEANSWER=""; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0; OPT_QUITAFTER=""; OPT_CLOSEAFTER=""; OPT_RESETAFTER=""; OPT_POWEROFFAFTER=""; OPT_TRIGGERAT=""; OPT_COMMITDELAYMS=""; OPT_COMMITWAITMS=""; OPT_STEPMS=""; OPT_AUDIOBUF=""; OPT_MUSICRAM=""; OPT_MUSICDEMO=""; OPT_EXITWATCH=""; OPT_EXITPROBEHOLD=""; OPT_EXITTEST=""; OPT_SETTINGS=()
+START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_TESTTEXT=""; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_CONSOLE=""; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_REPLACEANSWER=""; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0; OPT_QUITAFTER=""; OPT_CLOSEAFTER=""; OPT_RESETAFTER=""; OPT_POWEROFFAFTER=""; OPT_TRIGGERAT=""; OPT_COMMITDELAYMS=""; OPT_COMMITWAITMS=""; OPT_STEPMS=""; OPT_AUDIOBUF=""; OPT_MUSICRAM=""; OPT_MUSICDEMO=""; OPT_EXITWATCH=""; OPT_EXITPROBEHOLD=""; OPT_EXITTEST=""; OPT_SETTINGS=()
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--screen)
@@ -690,6 +707,7 @@ while [[ $# -gt 0 ]]; do
 		--offline) OPT_OFFLINE=1; shift ;;
 		--refresh) OPT_REFRESH=1; shift ;;
 		--perf)    OPT_PERF=1; shift ;;
+		--testtext) [[ -n "${2:-}" ]] || { err "--testtext: needs 1, entry or a string"; exit 1; }; OPT_TESTTEXT="$2"; shift 2 ;;
 		--heapprobe)  OPT_HEAPPROBE=1; shift ;;
 		--stackprobe) OPT_STACKPROBE=1; shift ;;
 		--commitprobe)

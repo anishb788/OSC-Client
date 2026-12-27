@@ -136,6 +136,8 @@ bool replaceTextFits(const ConfirmText& t);
 bool replaceShownLarge(const ConfirmText& t);
 // The width (px) replaceTextFits assumes for `s` at `pt` points: never below the real width in the dialog's font (tests compare it with Text::width).
 int replaceWidthUpperBound(std::string_view s, int pt);
+// The room one character is counted as at 15 pt, before the slack.
+int replaceCharAdvance15(uint32_t cp);
 // What App does next with the queue-time questions (one per old app, in `owners` order = sorted by name). `confirmed`: the slugs the user already said Replace to.
 //   Proceed  every owner has been agreed to (or there are none): queue the job.
 //   Ask      show `text` (the question about owners[next]); a Replace calls this again with `next`'s slug added; Cancel stops everything, nothing is queued.

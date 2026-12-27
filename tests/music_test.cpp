@@ -6,6 +6,7 @@
 
 #include "Check.h"
 #include "core/MusicLibrary.h"
+#include "core/TrackSlots.h"
 
 using musiclib::PlayMode;
 using Names = std::vector<std::string>;
@@ -424,7 +425,39 @@ static void testBack() {
 	}
 }
 
+// The two MEM2 buffers: reserved on first need, at one size, then only reused.
+static int gReservations = 0;
+static bool gNoRoom = false;
+static unsigned char gBlocks[4][8];
+static void testTrackSlots() {
+	musiclib::TrackSlots s([](size_t bytes) -> void* { return gNoRoom || bytes != 100 ? nullptr : gBlocks[gReservations++]; });
+	CHECK(!s.take(1) && gReservations == 0); // no size set yet
+	s.setSlotSize(100);
+	CHECK(!s.take(0) && !s.take(101) && gReservations == 0);
+	unsigned char* a = s.take(100);
+	CHECK(a && s.reserved() == 1);
+	for (int i = 0; i < 50; i++) { // one track at a time: one slot is enough
+		s.give(a);
+		CHECK(s.take(1 + i) == a);
+	}
+	CHECK(gReservations == 1);
+	gNoRoom = true;
+	CHECK(!s.take(50) && s.reserved() == 1); // no room for the second: the caller uses the heap
+	gNoRoom = false;
+	unsigned char* b = s.take(50); // and it is tried again
+	CHECK(b && b != a && !s.take(50));
+	for (int i = 0; i < 50; i++) { // "Next" again and again: the new one loads, then the old one is freed
+		unsigned char*& old = i % 2 ? b : a;
+		s.give(old);
+		CHECK(s.take(100) == old);
+	}
+	CHECK(gReservations == 2);
+	s.give(nullptr);
+	CHECK(!s.take(1));
+}
+
 int main() {
+	testTrackSlots();
 	testBack();
 	testResetChoice();
 	testList();

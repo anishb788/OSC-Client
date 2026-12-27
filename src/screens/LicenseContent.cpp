@@ -19,7 +19,7 @@ std::string_view span(const char* begin, const char* end) { return std::string_v
 // code and every other library the Wii build links, plus the FreeType acknowledgement.
 const Entry kEntries[] = {
 	{"gpl", "OpenShop", "OpenShop: GNU GPL 3.0 or later", span(asset_license_gpl, asset_license_gpl_end)},
-	{"ofl", "Font", "Font: SIL Open Font License 1.1", span(asset_license_ofl, asset_license_ofl_end)},
+	{"ofl", "Fonts", "Fonts: SIL Open Font License 1.1", span(asset_license_ofl, asset_license_ofl_end)},
 	{"notices", "Libraries", "Libraries: third-party notices", span(asset_license_notices, asset_license_notices_end)},
 };
 } // namespace

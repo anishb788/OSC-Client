@@ -17,6 +17,7 @@ LoaderOptions LoaderOptions::from(const DevOptions& o) {
 	l.apiBase = o.apiBase;
 	l.mockDrop = o.mockDrop;
 	l.mockBump = o.mockBump;
+	l.testEntry = !o.testText.empty();
 	return l;
 }
 

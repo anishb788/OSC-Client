@@ -15,7 +15,7 @@ const std::vector<creditslayout::Block>& blocks() {
 	static const std::vector<creditslayout::Block> b = {
 		{"APP CATALOG", "The Open Shop Channel and the OSC Team, via Repository Manager"},
 		{"APPS", "Every app, icon and description belongs to its authors"},
-		{"FONT", "M PLUS Rounded 1c, M+ FONTS Project (SIL Open Font License 1.1)"},
+		{"FONT", "M PLUS Rounded 1c, M+ FONTS Project (SIL Open Font License 1.1). Also in fonts/fallback.ttf, for Japanese and other text."},
 		{"BUILT WITH", "devkitPro, libogc, SDL2, SDL2_ttf, SDL2_mixer, SDL2_image, jansson, libzip (BSD-3-Clause), bzip2, the MD5 code and the libraries listed under Licenses"},
 	};
 	return b;

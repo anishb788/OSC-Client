@@ -6,6 +6,11 @@
 // ListScreen's rows and Home's tiles use the same rule but are private to their screens; they were checked by perf=1 on the PC (see the Part 4 notes).
 #include <SDL.h>
 
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
 #include <string>
 #include <algorithm>
 #include <vector>
@@ -16,6 +21,8 @@
 #include "gfx/Gfx.h"
 #include "gfx/Text.h"
 #include "gfx/TextSize.h"
+#include "gfx/TextRuns.h"
+#include "gfx/Wrap.h"
 #include "gfx/Theme.h"
 #include "install/Messages.h"
 #include "screens/CreditsContent.h"
@@ -135,6 +142,13 @@ ReplaceShape replaceShape(const install::ConfirmText& c) {
 	return {textsize::basePt(textsize::Role::Body), install::kReplaceBodyW, install::kReplaceBodyLines};
 }
 
+// Every character of `s` as its own string.
+std::vector<std::string> characters(const std::string& s) {
+	std::vector<std::string> out;
+	for (size_t i = 0; i < s.size(); i = textwrap::charEnd(s, i)) out.push_back(s.substr(i, textwrap::charEnd(s, i) - i));
+	return out;
+}
+
 std::string wrappedTrim(Text& t, const install::ConfirmText& c, size_t* bodyLines, size_t* footLines) {
 	const ReplaceShape shape = replaceShape(c);
 	size_t total = 0, at = 0;
@@ -181,21 +195,19 @@ void testReplaceLargeNeverRefusesMore() {
 	CHECK(large > 100 && normalOnly > 100 && refusedBoth > 100);
 }
 
-void testReplaceNeverTrimmed() {
+void testReplaceNeverTrimmed(const std::string& fallback = "") {
 	Env env;
+	if (!fallback.empty()) env.t.setFallbackPath(fallback);
 	unsigned seed = 12345;
 	auto rnd = [&](unsigned n) { seed = seed * 1103515245u + 12345u; return (seed >> 16) % n; };
-	const char* alphabets[] = {"WMwm@%", "iIl1.,:;' ", "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "aA _-.WiMl", "a\xc3\xa9\xe6\x97\xa5 b"};
+	const char* alphabets[] = {"かなカナ漢字（）ＷＭ、。", "「』っゃー。、？！あ", "한글🎮 ab", "WMwm@%", "iIl1.,:;' ", "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "aA _-.WiMl", "a\xc3\xa9\xe6\x97\xa5 b",
+	                           "\xe2\x85\xb7", "\xd1\xb9\xe2\x88\xb0 ", "\xc7\x84 a"}; // glyphs wider than 16 px
 	auto word = [&](size_t len) {
-		const char* a = alphabets[rnd(6)];
+		const char* a = alphabets[rnd((unsigned)std::size(alphabets))];
 		std::string al = a, out;
 		// the non-ASCII alphabet is handled as whole characters
 		std::vector<std::string> chars;
-		for (size_t i = 0; i < al.size();) {
-			size_t n = (unsigned char)al[i] < 0x80 ? 1 : (unsigned char)al[i] < 0xE0 ? 2 : 3;
-			chars.push_back(al.substr(i, n));
-			i += n;
-		}
+		chars = characters(al);
 		for (size_t i = 0; i < len; i++) out += chars[rnd((unsigned)chars.size())];
 		return out;
 	};
@@ -226,12 +238,12 @@ void testReplaceNeverTrimmed() {
 	}
 	CHECK(fitted > 200 && refused > 200); // both outcomes happen: the check is neither always-yes nor always-no
 	// the longest name that is still allowed through, for several letter shapes, wraps within the limit; one more is refused or also fits
-	for (const char* ch : {"x", "W", "i", "m", "a"}) {
+	for (const char* ch : {"x", "W", "i", "m", "a", "\xe2\x85\xb7", "\xd1\xb9", "\xe2\x88\xb0", "\xc7\x84"}) {
 		size_t last = 0;
 		for (size_t n = 1; n < 500; n++) {
 			install::ReplaceOwner o;
 			o.slug = "x";
-			o.name = std::string(n, ch[0]);
+			for (size_t i = 0; i < n; i++) o.name += ch;
 			o.shared = {"wiimc"};
 			const install::ConfirmText c = install::replaceConfirmText("WiiMC-SS", o, install::Device::Sd, "sd");
 			if (!install::replaceTextFits(c)) break;
@@ -240,7 +252,7 @@ void testReplaceNeverTrimmed() {
 			wrappedTrim(env.t, c, &body, &foot);
 			CHECK(body <= (size_t)replaceShape(c).lines && foot == 1);
 		}
-		CHECK(last >= 40);
+		CHECK(last >= (ch[1] ? 15 : 40));
 	}
 }
 // M4 Increment 8: every role is today's size at scale 1, and setScale() reaches pt(), the pure layouts and the default button label.
@@ -278,6 +290,304 @@ void testFitPt() {
 	CHECK(pillLabelPt(env.t, textsize::pt(Role::Item), "Search", 104, true, false) == textsize::basePt(Role::Item));
 	textsize::setScale(1.0f);
 	CHECK(pillLabelPt(env.t, textsize::pt(Role::Item), "Search", 40, true, false) == textsize::basePt(Role::Item));
+}
+
+// ---- M4 Increments 14 and 15: the font chain ----
+// The fallback font, the file the package ships.
+const std::string kFallback = "assets/fonts/fallback/fallback.ttf";
+
+// The pixels `s` leaves on a black 640x480 surface at (10, 10).
+std::vector<Uint32> pixelsOf(Env& env, Font f, int pt, const std::string& s) {
+	SDL_SetRenderDrawColor(env.r, 0, 0, 0, 255);
+	SDL_RenderClear(env.r);
+	env.t.draw(f, pt, s, 10, 10, Color{255, 255, 255});
+	SDL_RenderFlush(env.r);
+	const Uint32* p = (const Uint32*)env.s->pixels;
+	return std::vector<Uint32>(p, p + (size_t)env.s->pitch / 4 * kH);
+}
+
+// Runs `fn` with stderr in a file and returns what LOG wrote there.
+std::string logged(const std::function<void()>& fn) {
+	std::fflush(stderr);
+	std::FILE* tmp = std::tmpfile();
+	const int keep = dup(2);
+	dup2(fileno(tmp), 2);
+	fn();
+	std::fflush(stderr);
+	dup2(keep, 2);
+	close(keep);
+	std::rewind(tmp);
+	std::string out;
+	for (int c; (c = std::fgetc(tmp)) != EOF;) out += (char)c;
+	std::fclose(tmp);
+	return out;
+}
+
+const std::string kMixed = "Mixed text かな、漢字 and 한글 🎮 too";
+
+// Mixed strings: the width is the sum of the runs, and ellipsize and wrap stay inside their boxes, at both text sizes, in both weights.
+void checkMixedFits(Env& env) {
+	const std::string solid = "これは長い日本語の説明文で、空白がありません。한글🎮漢字かなカナ（）「」！？これは長い日本語の説明文です。";
+	for (const float scale : {1.0f, textsize::kLargeScale}) {
+		textsize::setScale(scale);
+		for (const Font f : {Font::Medium, Font::Bold}) {
+			const int pt = textsize::pt(textsize::Role::Body);
+			for (int w = 60; w <= 420; w += 13) {
+				for (const std::string& s : {kMixed, solid}) {
+					const std::string cut = env.t.ellipsize(f, pt, s, w);
+					CHECK(env.t.width(f, pt, cut) <= w);
+					if (env.t.width(f, pt, s) > w) CHECK(cut.size() >= 3 && cut.compare(cut.size() - 3, 3, "\xE2\x80\xA6") == 0);
+					else CHECK(cut == s);
+				}
+				std::string joined;
+				for (const std::string& l : env.t.wrap(f, pt, solid, w, 0)) {
+					CHECK(env.t.width(f, pt, l) <= w);
+					if (env.t.width(f, pt, l) > w) std::printf("DBG wrap scale=%.1f bold=%d w=%d got=%d [%s]\n", scale, f == Font::Bold, w, env.t.width(f, pt, l), l.c_str());
+					joined += l;
+				}
+				CHECK(joined == solid);
+				for (const std::string& l : env.t.wrap(f, pt, kMixed + " " + kMixed, w, 0)) {
+					CHECK(env.t.width(f, pt, l) <= w);
+					if (env.t.width(f, pt, l) > w) std::printf("DBG mixed scale=%.1f bold=%d w=%d got=%d [%s]\n", scale, f == Font::Bold, w, env.t.width(f, pt, l), l.c_str());
+				}
+				const std::vector<std::string> two = env.t.wrap(f, pt, solid, w, 2);
+				CHECK(two.size() <= 2);
+				for (const std::string& l : two) CHECK(env.t.width(f, pt, l) <= w);
+			}
+		}
+	}
+	textsize::setScale(1.0f);
+}
+
+void testBoxes() {
+	Env env; // no fallback: everything the built-in font lacks is a box
+	for (const Font f : {Font::Medium, Font::Bold})
+		for (const int pt : {11, 15, 18, 24}) {
+			const int ab = env.t.width(f, pt, "ab"), cd = env.t.width(f, pt, "cd");
+			CHECK(env.t.width(f, pt, "abかなcd") == ab + 2 * textruns::boxAdvance(0x304B, pt) + cd);
+			CHECK(env.t.width(f, pt, "ab🎮\xEF\xB8\x8F" "cd") == ab + textruns::boxAdvance(0x1F3AE, pt) + cd);
+			CHECK(env.t.width(f, pt, "한글") == 2 * pt);
+			CHECK(env.t.draw(f, pt, "abかなcd", 10, 10, Color{0, 0, 0}) == env.t.width(f, pt, "abかなcd"));
+		}
+	// The box: an outline with an empty middle, inside its advance and the line.
+	const int pt = 24, adv = textruns::boxAdvance(0x3042, pt), h = env.t.lineHeight(Font::Medium, pt);
+	const std::vector<Uint32> px = pixelsOf(env, Font::Medium, pt, "あ");
+	const int stride = env.s->pitch / 4;
+	const Uint32 black = px[0];
+	int x0 = kW, x1 = -1, y0 = kH, y1 = -1;
+	for (int y = 0; y < kH; y++)
+		for (int x = 0; x < kW; x++)
+			if (px[(size_t)y * stride + x] != black) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+	CHECK(x0 > 10 && x1 < 10 + adv && y0 > 10 && y1 < 10 + h && x1 - x0 > adv / 2 && y1 - y0 > pt / 2);
+	CHECK(px[(size_t)((y0 + y1) / 2) * stride + (x0 + x1) / 2] == black);
+	CHECK(px[(size_t)y0 * stride + (x0 + x1) / 2] != black && px[(size_t)((y0 + y1) / 2) * stride + x0] != black);
+	// An ideographic space is room, not a box.
+	const std::vector<Uint32> blank = pixelsOf(env, Font::Medium, pt, "\xE3\x80\x80");
+	CHECK(env.t.width(Font::Medium, pt, "\xE3\x80\x80") == pt && std::all_of(blank.begin(), blank.end(), [&](Uint32 v) { return v == black; }));
+	checkMixedFits(env);
+}
+
+// A string the built-in font covers is measured and drawn exactly as without the chain, and never opens the fallback.
+void testLatinUntouched() {
+	Env env;
+	std::vector<std::vector<Uint32>> before;
+	const std::vector<std::string> latin = {"Download", "WiiMC-SS 1.2 \xC2\xB7 12.5 MB\xE2\x80\xA6", "tab\tand control", "Ap\xC3\xA9ritif"};
+	for (const std::string& s : latin) before.push_back(pixelsOf(env, Font::Bold, 18, s));
+	const size_t bytes = env.t.cacheBytes();
+	env.t.setFallbackPath(kFallback);
+	CHECK(env.t.cacheCount() == 0);
+	const std::string log = logged([&] {
+		for (size_t i = 0; i < latin.size(); i++) {
+			CHECK(pixelsOf(env, Font::Bold, 18, latin[i]) == before[i]);
+			env.t.width(Font::Medium, 15, latin[i]);
+		}
+	});
+	CHECK(log.find("Fallback font") == std::string::npos);
+	CHECK(env.t.cacheBytes() == bytes);
+}
+
+void testMissingFallback() {
+	Env env;
+	const int boxes = env.t.width(Font::Medium, 15, "かな");
+	env.t.setFallbackPath("/nonexistent/fallback.ttf");
+	const std::string log = logged([&] {
+		for (const int pt : {13, 15, 18, 24})
+			for (const Font f : {Font::Medium, Font::Bold}) {
+				CHECK(env.t.width(f, pt, "かな") == 2 * pt);
+				CHECK(env.t.draw(f, pt, "漢字 text", 10, 10, Color{0, 0, 0}) > 0);
+			}
+	});
+	CHECK(env.t.width(Font::Medium, 15, "かな") == boxes);
+	size_t lines = 0;
+	for (size_t at = log.find("Fallback font"); at != std::string::npos; at = log.find("Fallback font", at + 1)) lines++;
+	CHECK(lines == 1);
+	CHECK(log.find("boxes") != std::string::npos);
+}
+
+// The Replace question's width bound is never below what Text draws, for every character of the built-in font, of the fallback, and boxes.
+void checkReplaceBound(Env& env) {
+	size_t checked = 0;
+	for (uint32_t cp = 0x20; cp < 0x30000; cp++) {
+		if (cp >= 0xD800 && cp < 0xE000) continue;
+		char u[5] = {};
+		if (cp < 0x80) u[0] = (char)cp;
+		else if (cp < 0x800) { u[0] = (char)(0xC0 | cp >> 6); u[1] = (char)(0x80 | (cp & 63)); }
+		else if (cp < 0x10000) { u[0] = (char)(0xE0 | cp >> 12); u[1] = (char)(0x80 | (cp >> 6 & 63)); u[2] = (char)(0x80 | (cp & 63)); }
+		else { u[0] = (char)(0xF0 | cp >> 18); u[1] = (char)(0x80 | (cp >> 12 & 63)); u[2] = (char)(0x80 | (cp >> 6 & 63)); u[3] = (char)(0x80 | (cp & 63)); }
+		for (const int pt : {15, 18}) {
+			const int real = env.t.width(Font::Medium, pt, u), bound = install::replaceWidthUpperBound(u, pt);
+			CHECK(bound >= real);
+			if (bound < real) std::printf("DBG U+%04X pt=%d real=%d bound=%d\n", cp, pt, real, bound);
+		}
+		checked++;
+	}
+	CHECK(checked > 0x20000);
+}
+
+void testFallbackFont() {
+	Env env;
+	const std::vector<Uint32> boxMedium = pixelsOf(env, Font::Medium, 24, "あ");
+	env.t.setFallbackPath(kFallback);
+	const std::vector<Uint32> medium = pixelsOf(env, Font::Medium, 24, "あ"), bold = pixelsOf(env, Font::Bold, 24, "あ");
+	CHECK(medium != boxMedium);
+	const auto inked = [](const std::vector<Uint32>& v) { return std::count_if(v.begin(), v.end(), [&](Uint32 p) { return p != v[0]; }); };
+	CHECK(inked(bold) > inked(medium)); // synthesized bold
+	CHECK(pixelsOf(env, Font::Medium, 24, "あ") == medium); // and Medium again after it
+	// Hangul and emoji stay boxes; the mixed width is the sum of its runs.
+	CHECK(env.t.width(Font::Medium, 15, "한") == 15 && env.t.width(Font::Medium, 15, "🎮") == 15);
+	for (const Font f : {Font::Medium, Font::Bold})
+		CHECK(env.t.width(f, 15, "abかな한cd") == env.t.width(f, 15, "ab") + env.t.width(f, 15, "かな") + env.t.width(f, 15, "한") + env.t.width(f, 15, "cd"));
+	checkMixedFits(env);
+	checkReplaceBound(env);
+}
+
+// The Replace fit check's allowance, character by character and without its flat slack: 40 copies of every glyph either font has, at the dialog's
+// body sizes, are no wider than 40 allowances; and every character given more than 16 px needs it. OPENSHOP_WIDE_GLYPHS=1 prints the list.
+void testWideGlyphs() {
+	Env env;
+	env.t.setFallbackPath(kFallback);
+	TTF_Font* primary = TTF_OpenFont("assets/fonts/RoundedMplus-Medium.ttf", 15);
+	TTF_Font* fallback = TTF_OpenFont(kFallback.c_str(), 15);
+	CHECK(primary && fallback);
+	if (!primary || !fallback) return;
+	const int normal = textsize::basePt(textsize::Role::Body);
+	textsize::setScale(textsize::kLargeScale);
+	const int large = textsize::pt(textsize::Role::Body);
+	textsize::setScale(1.0f);
+	std::vector<uint32_t> wider;
+	size_t checked = 0;
+	for (uint32_t cp = 0x80; cp < 0x30000; cp++) {
+		if ((cp >= 0xD800 && cp < 0xE000) || textruns::invisible(cp)) continue;
+		if (!TTF_GlyphIsProvided32(primary, cp) && !TTF_GlyphIsProvided32(fallback, cp)) continue;
+		std::string u;
+		if (cp < 0x800) u = {(char)(0xC0 | cp >> 6), (char)(0x80 | (cp & 63))};
+		else if (cp < 0x10000) u = {(char)(0xE0 | cp >> 12), (char)(0x80 | (cp >> 6 & 63)), (char)(0x80 | (cp & 63))};
+		else u = {(char)(0xF0 | cp >> 18), (char)(0x80 | (cp >> 12 & 63)), (char)(0x80 | (cp >> 6 & 63)), (char)(0x80 | (cp & 63))};
+		std::string forty;
+		for (int i = 0; i < 40; i++) forty += u;
+		const int adv = install::replaceCharAdvance15(cp);
+		bool over16 = false;
+		for (const int pt : {normal, large}) {
+			const int w = env.t.width(Font::Medium, pt, forty);
+			CHECK(w * 15 <= 40 * adv * pt);
+			if (w * 15 > 40 * adv * pt) std::printf("DBG U+%04X pt=%d width of 40=%d, allowance %d\n", cp, pt, w, adv);
+			over16 = over16 || w * 15 > 40 * 16 * pt;
+		}
+		if (over16) wider.push_back(cp);
+		CHECK(adv == (over16 ? 23 : 16));
+		checked++;
+	}
+	CHECK(checked > 5000 && wider.size() >= 20);
+	for (const uint32_t cp : {0xD55Cu, 0x1F3AEu, 0x0E01u}) CHECK(install::replaceCharAdvance15(cp) == 16 && textruns::boxAdvance(cp, large) * 15 <= 16 * large);
+	if (std::getenv("OPENSHOP_WIDE_GLYPHS")) {
+		for (const uint32_t cp : wider) std::printf("0x%04X, ", cp);
+		std::printf("\n");
+	}
+	TTF_CloseFont(primary);
+	TTF_CloseFont(fallback);
+}
+
+// The box of the ink `s` leaves, from (10, 10).
+SDL_Rect inkBox(Env& env, int pt, const std::string& s) {
+	const std::vector<Uint32> px = pixelsOf(env, Font::Medium, pt, s);
+	int x0 = kW, y0 = kH, x1 = -1, y1 = -1;
+	for (int y = 0; y < kH; y++)
+		for (int x = 0; x < kW; x++)
+			if (px[(size_t)y * kW + x] != px.back()) x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x), y1 = std::max(y1, y);
+	return {x0, y0, x1 - x0 + 1, y1 - y0 + 1};
+}
+
+// A combining mark only the fallback has is drawn on its base character. (The pairs a font has a precomposed glyph for: M PLUS has no mark
+// positioning, so a pair without one, such as x with an acute, keeps the mark beside the letter.)
+void testCombining() {
+	Env env;
+	env.t.setFallbackPath(kFallback);
+	const std::string nfd = "Cafe\xCC\x81", nfc = "Caf\xC3\xA9";
+	for (const int pt : {15, 18, 24}) {
+		CHECK(std::abs(env.t.width(Font::Medium, pt, nfd) - env.t.width(Font::Medium, pt, nfc)) <= 2);
+		const SDL_Rect a = inkBox(env, pt, nfd), b = inkBox(env, pt, nfc), plain = inkBox(env, pt, "Cafe");
+		CHECK(std::abs(a.w - b.w) <= 2 && std::abs(a.y - b.y) <= 2 && a.w <= plain.w + 2);
+		CHECK(std::abs(inkBox(env, pt, "man\xCC\x83" "ana").w - inkBox(env, pt, "ma\xC3\xB1" "ana").w) <= 2);
+	}
+}
+
+// A size that will not open shows boxes and is tried again later; only a file that opens at no size is given up.
+void testFallbackRetry() {
+	const std::string kana = "\xE3\x81\x8B\xE3\x81\xAA";
+	{
+		Env env;
+		int tries = 0;
+		bool fail = true;
+		env.t.failOpen = [&](int size) { if (size == 15) tries++; return fail && size == 15; };
+		env.t.setFallbackPath(kFallback);
+		const std::vector<Uint32> boxes = pixelsOf(env, Font::Medium, 15, kana);
+		const std::string log = logged([&] {
+			for (int i = 0; i < 100; i++) env.t.width(Font::Medium, 15, kana), env.t.endFrame();
+		});
+		CHECK(tries == 1); // not every frame
+		CHECK(pixelsOf(env, Font::Medium, 17, kana) != pixelsOf(env, Font::Medium, 15, kana));
+		env.t.testTicks += 1100;
+		env.t.endFrame();
+		CHECK(tries == 2);
+		env.t.testTicks += 1100; // the second wait is twice the first
+		env.t.endFrame();
+		CHECK(tries == 2);
+		fail = false;
+		env.t.testTicks += 1100;
+		env.t.endFrame();
+		CHECK(tries == 3);
+		CHECK(pixelsOf(env, Font::Medium, 15, kana) != boxes); // drawn again, not the cached boxes
+		CHECK(log.find("usable") == std::string::npos);
+	}
+	{
+		Env env;
+		int tries = 0;
+		env.t.failOpen = [&](int) { tries++; return true; };
+		env.t.setFallbackPath(kFallback);
+		const std::string log = logged([&] {
+			for (const int pt : {13, 15, 18}) env.t.width(Font::Medium, pt, kana);
+			for (int i = 0; i < 50; i++) env.t.testTicks += 60000, env.t.endFrame();
+		});
+		CHECK(tries == 9); // three sizes, three times each
+		CHECK(log.find("is not a usable font") != std::string::npos);
+		size_t cant = 0;
+		for (size_t at = log.find("can't open at"); at != std::string::npos; at = log.find("can't open at", at + 1)) cant++;
+		CHECK(cant == 3); // once per size
+		CHECK(env.t.width(Font::Medium, 24, kana) == 48 && tries == 9);
+	}
+	{
+		char path[] = "/tmp/openshop-notafont-XXXXXX";
+		const int fd = mkstemp(path);
+		CHECK(fd >= 0 && write(fd, "this is not a font file", 23) == 23);
+		close(fd);
+		Env env;
+		int tries = 0;
+		env.t.failOpen = [&](int) { tries++; return false; };
+		env.t.setFallbackPath(path);
+		const std::string log = logged([&] { CHECK(env.t.width(Font::Medium, 15, kana) == 30); });
+		CHECK(log.find("is not a usable font") != std::string::npos && tries == 0);
+		unlink(path);
+	}
 }
 
 } // namespace
@@ -1122,6 +1432,17 @@ int main() {
 	testReplaceNeverTrimmed();
 	textsize::setScale(textsize::kLargeScale);
 	testReplaceNeverTrimmed();
+	textsize::setScale(1.0f);
+	testBoxes();
+	testLatinUntouched();
+	testMissingFallback();
+	testFallbackFont();
+	testWideGlyphs();
+	testCombining();
+	testFallbackRetry();
+	testReplaceNeverTrimmed(kFallback); // the Replace question with names in the fallback font
+	textsize::setScale(textsize::kLargeScale);
+	testReplaceNeverTrimmed(kFallback);
 	textsize::setScale(1.0f);
 	testSettingRowSubtitle();
 	testAppsDeviceRowFits();

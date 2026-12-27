@@ -27,6 +27,7 @@
 #include "core/PathRoot.h"
 #include "core/StackProbe.h"
 #include "install/AppsDevice.h" // deviceId / deviceLabel: the one spelling of "sd" / "usb" / "SD card" / "USB drive"
+#include "platform/Mem2.h"
 
 #ifdef __wii__
 #include <fat.h>
@@ -404,7 +405,7 @@ std::string rootOf(const std::string& path) {
 std::string heapSummary() {
 	static size_t highUsed = 0;
 	const HeapNumbers h = heapNumbers();
-	char buf[320];
+	char buf[440];
 #ifdef __wii__
 	const size_t gap = memGap(); // mallinfo counts the hole between MEM1 and MEM2 once the heap has crossed over
 	const size_t arena = h.arena > gap ? h.arena - gap : h.arena;
@@ -414,6 +415,10 @@ std::string heapSummary() {
 	const unsigned a2 = (unsigned)((uintptr_t)SYS_GetArena2Hi() - (uintptr_t)SYS_GetArena2Lo());
 	std::snprintf(buf, sizeof buf, "heap: malloc arena %zu KB, in use %zu KB (high-water at 120-frame samples %zu KB; MEM1/MEM2 gap %zu KB removed), free SYS arena1 (MEM1) %u KB, arena2 (MEM2) %u KB",
 	              arena / 1024, used / 1024, highUsed / 1024, gap / 1024, a1 / 1024, a2 / 1024);
+	size_t c1 = 0, c2 = 0;
+	memoryClaimed(c1, c2);
+	const size_t len = std::strlen(buf);
+	std::snprintf(buf + len, sizeof buf - len, "; claimed MEM1 %zu KB, MEM2 %zu KB (%zu KB of it reserved)", c1 / 1024, c2 / 1024, mem2::reservedBytes() / 1024);
 #else
 	highUsed = std::max(highUsed, h.used);
 	long rssKb = -1;
@@ -434,7 +439,7 @@ bool memoryClaimed(size_t& mem1, size_t& mem2) {
 	constexpr size_t kMem1Bytes = 24u << 20;
 	const size_t free1 = (uintptr_t)SYS_GetArena1Hi() - (uintptr_t)SYS_GetArena1Lo();
 	mem1 = kMem1Bytes - std::min(free1, kMem1Bytes);
-	mem2 = (uintptr_t)SYS_GetArena2Lo() - kMem2Base;
+	mem2 = (uintptr_t)SYS_GetArena2Lo() - kMem2Base + mem2::reservedBytes(); // the reservations are at the top
 	return true;
 #else
 	(void)mem1;

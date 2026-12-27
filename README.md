@@ -26,6 +26,8 @@ MD5 the catalog gives; the MD5 detects a damaged or truncated download, it does 
   Home. If it fails, the previous catalog is kept and a "Couldn't refresh" message gives the reason.
   Press B to cancel. A Refresh within 60 s of the last successful fetch only rebuilds Home.
 - Real 128x48 icons, loaded as they come into view and cached on the SD card.
+- Japanese and other text the built-in font lacks is drawn with `fonts/fallback.ttf`. Characters neither has, such as Korean and emoji,
+  show as boxes. Without the file they all show as boxes.
 - Home: featured app, category tiles, Popular and Newest.
 - Paged app lists with Popular / Newest / A–Z sorting.
 - App details: version, release date, downloads, supported consoles and controllers,
@@ -224,6 +226,7 @@ Everything lives in `sd:/apps/OpenShop/` (`sdcard/apps/OpenShop/` in Dolphin and
 ```
 boot.dol, meta.xml             the Homebrew Channel package (./dev package); an icon.png is optional and not yet provided
 LICENCES/                      OpenShop-GPL-3.0-or-later.txt, OFL-1.1.txt (the font), THIRD_PARTY_NOTICES.txt (the linked libraries)
+fonts/fallback.ttf             M PLUS Rounded 1c Medium (SIL OFL 1.1): Japanese and other characters the built-in font lacks
 SOURCE.txt                     where the source of this boot.dol is
 settings.ini                   the saved choices: version, musicOn (play or stop; 1 / F2 does the same), musicVolume and sfxVolume (0 to 10, default 10), musicTrack (the chosen track), playMode (one, inorder or shuffle), checkDownloads, showDeprecated, showUnsupported and appsDevice ("Show apps on": sd or usb, present once chosen); appsDevice is saved as soon as the row flips, the rest when you leave; never written on a launch that changes nothing
 bgm.mp3 or bgm.ogg             optional background music (you provide it; 16 MB or smaller is loaded into memory, a larger file plays from the SD card and can crackle during downloads)
@@ -264,7 +267,7 @@ src/
   catalog/         app model, search/sort, OSC API parsing, SD cache, loaders, mock data (tools/gen_mock_catalog.py)
   net/             HTTP client (Wii and POSIX sockets), the one cooperative network worker, test hooks
   audio/           SDL_mixer: synthesized UI sounds, user background music
-assets/fonts/      M PLUS Rounded 1c, Latin subset (SIL OFL 1.1, see OFL.txt)
+assets/fonts/      M PLUS Rounded 1c: the Latin subsets built in, and the whole Medium in fallback/ (SIL OFL 1.1, see OFL.txt)
 ```
 
 ## Roadmap
@@ -291,7 +294,8 @@ App catalog and metadata: the Open Shop Channel, the Open Shop Channel Team and 
 credits the Open Shop Channel, the OSC Team and Repository Manager on its loading screen and on Home, it describes itself
 as an "Open Shop Channel client", and it is free software that neither mirrors oscwii.org's library under another name
 nor carries ads or a price.
-Font: M PLUS Rounded 1c by the M+ FONTS Project (SIL Open Font License 1.1, `assets/fonts/OFL.txt`).
+Font: M PLUS Rounded 1c by the M+ FONTS Project (SIL Open Font License 1.1, `assets/fonts/OFL.txt`). The release package also has its whole
+Medium weight as `fonts/fallback.ttf`.
 
 OpenShop isn't affiliated with or endorsed by the Open Shop Channel. The Wii build statically links SDL2,
 SDL2_ttf, SDL2_image, SDL2_mixer, FreeType, HarfBuzz, libpng, zlib, bzip2, Brotli, libogg, Opus, opusfile,
@@ -317,4 +321,4 @@ warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Gen
 You should have received a copy of the GNU General Public License along with this program (the file `LICENSE`). If not,
 see <https://www.gnu.org/licenses/>.
 
-The libraries it links keep their own licences (`THIRD_PARTY_NOTICES.txt`); the font is under the SIL OFL 1.1.
+The libraries it links keep their own licences (`THIRD_PARTY_NOTICES.txt`); the fonts are under the SIL OFL 1.1.

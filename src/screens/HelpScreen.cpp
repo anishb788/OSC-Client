@@ -88,7 +88,7 @@ public:
 		const float scroll = scroll_.update(ui, maxScroll, view.h, helplayout::lineHeight(Style::Para), inContent_);
 
 		// No highlight for a pointer resting on the card: it is not a button (the D-pad focus ring still shows).
-		drawCard(ui, card, scrolls && !ui.pointerMode() ? ui.hover(contentId) : 0.0f, 14);
+		drawCard(ui, card, scrolls && !ui.pointerMode() ? ui.hover(contentId) : 0.0f, 14, scrolls ? contentId : 0);
 		drawDoc(ui, view, scroll);
 		if (scrolls) scrollpane::drawBar(ui, card, scroll, view.h, doc_->height);
 

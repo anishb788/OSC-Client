@@ -1,10 +1,12 @@
 #pragma once
+#include <optional>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "core/Input.h"
 #include "core/Types.h"
+#include "gfx/Theme.h"
 
 class Gfx;
 class Text;
@@ -24,6 +26,8 @@ public:
 	float dt = 0;
 	double time = 0;
 	bool inputEnabled = true;
+	// theme::anim::kAnimations; a test turns it off (or on) for one Ui.
+	bool animate = theme::anim::kAnimations;
 	// Set by App once the renderer exists; widgets that draw app icons ask it for textures. Null = placeholders only.
 	IconCache* icons = nullptr;
 
@@ -49,7 +53,18 @@ public:
 	float hover(Id id) const;
 	// A 0..1 value that glides toward `target` (a switch knob). The first call for an id starts AT the target, so a switch that is on when its
 	// screen opens does not slide in. Keep the ids apart from item ids: they are separate state.
-	float ease(Id id, float target, float speed = 14.0f);
+	float ease(Id id, float target, float speed = theme::anim::kSwitchRate);
+	// The press squash (M4 18): 1 just after `id` was activated, 0 from kPressSec on.
+	float squash(Id id) const;
+	void clearPress() { pressedId = 0; }
+	// What the moving focus ring goes around for item `id` (drawCard, pillButton): the widget as drawn, which may differ from the item's
+	// rect (a card whose D-pad rect stretches to the screen's bottom, a row whose item stops short of its pill). `clip` = the band of a
+	// scrolled list the widget is drawn in; a ring travelling between two such widgets is cut at it, as the widgets are.
+	void noteRing(Id id, const Rect& rect, float radius, std::optional<Rect> clip = std::nullopt);
+	// The focus ring on its way from the widget the D-pad left to the one it went to (M4 18): call once, after everything else was
+	// drawn. False when none is moving. While it moves the destination's own ring (hover()) grows with it.
+	struct Ring { Rect r; float radius = 0, alpha = 0; std::optional<Rect> clip; };
+	bool movingRing(Ring& out) const;
 	bool focused(Id id) const { return focus == id && focus != 0; }
 	void setFocus(Id id) { focus = id; }
 	// Gives `id` focus in D-pad mode so A works at once, but only when this layer is live (no dialog or fade on
@@ -81,16 +96,16 @@ public:
 	// is blocked even when the dialog registers no items (e.g. a Progress dialog). A change of depth resets focus.
 	void setModalDepth(int d) { modal = d; }
 	// Draw-side layer bookkeeping: a dialog wraps its widgets in pushLayer()/popLayer().
-	void pushLayer() { layer++; }
+	void pushLayer() { layer++; topLayer = std::max(topLayer, layer); }
 	void popLayer() { layer--; }
 	// Prevents any item from being activated by Confirm this frame.
 	void consumeConfirm() { activationUsed = true; }
 	// Forgets focus, the hover-sound memory and the D-pad default (e.g. when one dialog replaces another).
-	void clearFocus() { focus = 0; lastFocus = 0; defaultFocus = 0; }
-	void resetFocusMemory() { clearFocus(); items.clear(); prevItems.clear(); links.clear(); prevLinks.clear(); }
+	void clearFocus() { focus = 0; lastFocus = 0; defaultFocus = 0; ringTo = 0; }
+	void resetFocusMemory() { clearFocus(); items.clear(); prevItems.clear(); links.clear(); prevLinks.clear(); clearPress(); }
 
 private:
-	struct Item { Id id; Rect r; Rect hit; int layer; bool nav; };
+	struct Item { Id id; Rect r; Rect hit; int layer; bool nav; float radius; Rect ring; std::optional<Rect> clip; };
 	const Item* findPrev(Id id) const;
 
 	struct Link { Id from; uint32_t dir; Id to; };
@@ -99,6 +114,14 @@ private:
 	const Link* findLink(Id from, uint32_t dir) const;
 	std::unordered_map<Id, float> anim;
 	std::unordered_map<Id, float> eased;
+	Id pressedId = 0;
+	double pressedAt = 0;
+	Id ringTo = 0; // 0 = no ring is moving
+	Rect ringFrom;
+	float ringFromRadius = 0;
+	bool ringFromClipped = false;
+	double ringStart = 0;
+	float ringProgress() const; // 0..1 of the move; 1 when none
 	Id focus = 0, defaultFocus = 0, lastFocus = 0;
 	bool usePointer = true;
 	float anchorX = 0, anchorY = 0;
@@ -107,4 +130,5 @@ private:
 	bool pointerOnly = false;
 	uint32_t navUnhandled = 0;
 	int layer = 0, activeLayer = 0, modal = 0;
+	int topLayer = 0; // the highest layer drawn this frame: a dialog opened during it is above the live layer already
 };

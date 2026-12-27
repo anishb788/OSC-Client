@@ -1,8 +1,14 @@
 #include "ui/Ui.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "audio/Audio.h"
+#include "ui/Anim.h"
+
+namespace {
+constexpr float kDefaultRadius = 12.0f; // an item no widget gave a radius (Ui::noteRing)
+}
 
 Id makeId(std::string_view s, uint32_t salt) {
 	uint32_t h = 2166136261u ^ (salt * 16777619u);
@@ -27,6 +33,7 @@ void Ui::beginFrame(const Input& input, float frameDt) {
 	time += frameDt;
 	navUnhandled = 0;
 	activationUsed = false;
+	topLayer = 0;
 
 	prevItems.swap(items);
 	items.clear();
@@ -61,6 +68,7 @@ void Ui::beginFrame(const Input& input, float frameDt) {
 		anchorY = in.py;
 		const Item* cur = findPrev(focus);
 		if (cur && !cur->nav) cur = nullptr; // the pointer rested on a pointer-only item: start at the default
+		const Item* left = cur;
 		if (!cur) {
 			const Item* def = findPrev(defaultFocus);
 			if (!def) {
@@ -89,6 +97,14 @@ void Ui::beginFrame(const Input& input, float frameDt) {
 			if (best) focus = best->id;
 			else navUnhandled = dir;
 		}
+		// The ring travels from the widget left to the one reached; not when the D-pad only just appeared, and not from one out of view.
+		if (animate && left && focus != left->id && left->hit.w > 0 && left->hit.h > 0) {
+			ringTo = focus;
+			ringFrom = left->ring;
+			ringFromRadius = left->radius;
+			ringFromClipped = left->clip.has_value();
+			ringStart = time - dt; // it has moved one frame's worth when it is first drawn
+		}
 	}
 
 	if (focus != lastFocus && focus != 0) audio::play(audio::Sfx::Hover);
@@ -98,7 +114,7 @@ void Ui::beginFrame(const Input& input, float frameDt) {
 bool Ui::item(Id id, Rect r, Rect hit) {
 	bool silent = silenceNext;
 	silenceNext = false;
-	items.push_back({id, r, hit, layer, !pointerOnly});
+	items.push_back({id, r, hit, layer, !pointerOnly, kDefaultRadius, r, std::nullopt});
 	pointerOnly = false;
 	bool interactive = inputEnabled && layer == activeLayer;
 
@@ -106,18 +122,56 @@ bool Ui::item(Id id, Rect r, Rect hit) {
 	if (interactive && usePointer && in.pointerValid && focus == 0 && hit.contains(in.px, in.py)) focus = id;
 
 	float& a = anim[id];
-	a = approach(a, (interactive && focus == id) ? 1.0f : 0.0f, 16.0f, dt);
+	a = approach(a, (interactive && focus == id) ? 1.0f : 0.0f, theme::anim::kHoverRate, dt);
 
 	if (!interactive || activationUsed || focus != id || !(in.pressed & BTN_CONFIRM)) return false;
 	if (usePointer && !(in.pointerValid && hit.contains(in.px, in.py))) return false;
 	activationUsed = true;
+	pressedId = id;
+	pressedAt = time;
 	if (!silent) audio::play(audio::Sfx::Select);
 	return true;
 }
 
 float Ui::hover(Id id) const {
 	auto it = anim.find(id);
-	return it == anim.end() ? 0.0f : easeOutCubic(it->second);
+	const float h = it == anim.end() ? 0.0f : easeOutCubic(it->second);
+	return id == ringTo && id != 0 ? h * easeOutCubic(ringProgress()) : h;
+}
+
+float Ui::squash(Id id) const {
+	return animate && id != 0 && id == pressedId ? anim::squash((float)(time - pressedAt)) : 0.0f;
+}
+
+void Ui::noteRing(Id id, const Rect& rect, float radius, std::optional<Rect> clip) {
+	for (auto it = items.rbegin(); it != items.rend(); ++it)
+		if (it->id == id && it->layer == layer) {
+			it->ring = rect;
+			it->radius = radius;
+			it->clip = clip;
+			return;
+		}
+}
+
+float Ui::ringProgress() const { return ringTo ? anim::progress((float)(time - ringStart), theme::anim::kRingSec) : 1.0f; }
+
+bool Ui::movingRing(Ring& out) const {
+	const float p = ringProgress();
+	// Gone when it has arrived, when the focus went elsewhere meanwhile (the pointer took over, a screen moved it), or when a dialog is
+	// above the layer it travels on (one that opened this frame has not changed the live layer yet).
+	if (p >= 1.0f || focus != ringTo || !inputEnabled || modal != activeLayer || topLayer > activeLayer) return false;
+	for (const Item& it : items) {
+		if (it.id != ringTo || it.layer != activeLayer) continue;
+		const float e = easeOutCubic(p);
+		out.r = {mixf(ringFrom.x, it.ring.x, e), mixf(ringFrom.y, it.ring.y, e), mixf(ringFrom.w, it.ring.w, e), mixf(ringFrom.h, it.ring.h, e)};
+		const auto rad = [](float radius, const Rect& r) { return std::min({radius, r.w / 2, r.h / 2}); };
+		out.radius = mixf(rad(ringFromRadius, ringFrom), rad(it.radius, it.ring), e);
+		out.alpha = std::min(1.0f, (1.0f - p) / theme::anim::kRingFadePart);
+		// Only between two widgets of a scrolled band: a ring coming from a button on a bar has to be able to leave it.
+		out.clip = ringFromClipped ? it.clip : std::nullopt;
+		return true;
+	}
+	return false;
 }
 
 float Ui::ease(Id id, float target, float speed) {

@@ -15,7 +15,17 @@
 
 using textsize::Role;
 
-void drawCard(Ui& ui, Rect r, float hov, float radius) {
+void drawFocusRing(Ui& ui) {
+	Ui::Ring ring;
+	if (!ui.movingRing(ring)) return;
+	// Where the widget's own ring will be: just outside its grown shape.
+	if (ring.clip) ui.g.pushClip(*ring.clip);
+	ui.g.roundRectRing(ring.r.inset(-3.5f), ring.radius + 3.5f, 3.0f, theme::accent.withAlpha(0.9f * ring.alpha));
+	if (ring.clip) ui.g.popClip();
+}
+
+void drawCard(Ui& ui, Rect r, float hov, float radius, Id ringId, std::optional<Rect> ringClip) {
+	if (ringId) ui.noteRing(ringId, r, radius, ringClip);
 	Rect g = r.inset(-2.5f * hov);
 	ui.g.softShadow(g, radius, 1.0f + hov * 0.8f);
 	if (hov > 0.01f) ui.g.fillRoundRect(g.inset(-3), radius + 3, theme::accent.withAlpha(0.28f * hov));
@@ -51,8 +61,10 @@ bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& s
 	const bool inert = spec.style == Pill::Disabled || spec.style == Pill::Installed;
 	if (inert && !spec.reportInert) ui.silenceNextActivation(); // no click sound for something that does nothing
 	bool clicked = ui.item(id, r) && (!inert || spec.reportInert);
+	ui.noteRing(id, r, spec.radius >= 0 ? spec.radius : std::min(r.w, r.h) / 2);
 	float hov = ui.hover(id);
-	Rect g = r.inset(-2.0f * hov);
+	const float sq = inert ? 0.0f : ui.squash(id);
+	Rect g = r.inset(-2.0f * hov).inset(theme::anim::kPressSquashX * sq, theme::anim::kPressSquashY * sq);
 	float rad = spec.radius >= 0 ? std::min(spec.radius, std::min(g.w, g.h) / 2) : std::min(g.w, g.h) / 2;
 	const theme::Gloss& gloss = glossFor(spec.style);
 	Color fg = spec.labelColor.value_or(gloss.text);
@@ -98,8 +110,10 @@ bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& s
 
 bool progressCapsule(Ui& ui, Id id, Rect r, std::string_view label, float fraction, std::string_view chip, int fontSize) {
 	const bool clicked = ui.item(id, r);
+	ui.noteRing(id, r, std::min(r.w, r.h) / 2);
 	const float hov = ui.hover(id);
-	const Rect g = r.inset(-2.0f * hov);
+	const float sq = ui.squash(id);
+	const Rect g = r.inset(-2.0f * hov).inset(theme::anim::kPressSquashX * sq, theme::anim::kPressSquashY * sq);
 	const float rad = g.h / 2;
 	ui.g.softShadow(g, rad, 0.8f + hov * 0.6f);
 	if (hov > 0.01f) ui.g.fillRoundRect(g.inset(-3), rad + 3, theme::accent.withAlpha(0.25f * hov));
@@ -113,7 +127,7 @@ bool progressCapsule(Ui& ui, Id id, Rect r, std::string_view label, float fracti
 		}
 	} else {
 		const float segW = in.w * 0.36f;
-		const float t = 0.5f + 0.5f * std::sin((float)ui.time * 2.6f); // 0..1..0 about every 2.4 s
+		const float t = 0.5f + 0.5f * std::sin((float)ui.time * theme::anim::kSweepSpeed); // 0..1..0 about every 2.4 s
 		ui.g.glossyRoundRect({in.x + (in.w - segW) * t, in.y, segW, in.h}, in.h / 2, theme::glossProgress, 0.0f);
 	}
 	float right = g.right() - 14;
@@ -212,7 +226,7 @@ void progressBar(Ui& ui, Rect r, float fraction) {
 		if (f > 0.0f) ui.g.glossyRoundRect({in.x, in.y, std::min(in.w, std::max(in.h, in.w * f)), in.h}, in.h / 2, theme::glossProgress, 0.0f);
 	} else {
 		const float segW = in.w * 0.30f;
-		const float t = 0.5f + 0.5f * std::sin((float)ui.time * 2.6f);
+		const float t = 0.5f + 0.5f * std::sin((float)ui.time * theme::anim::kSweepSpeed);
 		ui.g.glossyRoundRect({in.x + (in.w - segW) * t, in.y, segW, in.h}, in.h / 2, theme::glossProgress, 0.0f);
 	}
 }
@@ -315,7 +329,7 @@ bool topBarCapsule(Ui& ui, Id id, const topbar::Box& box, Icon icon, const TopBa
 		ui.g.fillRoundRect(track, 2, Color{215, 225, 233});
 		if (st.progressSweeps) {
 			const float segW = track.w * 0.36f;
-			const float t = 0.5f + 0.5f * std::sin((float)ui.time * 2.6f);
+			const float t = 0.5f + 0.5f * std::sin((float)ui.time * theme::anim::kSweepSpeed);
 			ui.g.fillRoundRect({track.x + (track.w - segW) * t, track.y, segW, track.h}, 2, theme::accent);
 		} else {
 			float p = std::clamp(*st.progress, 0.0f, 1.0f);
@@ -490,7 +504,7 @@ void volumeRow(Ui& ui, Id id, const player::VolumeRects& r, const settingsrows::
 		audio::play(audio::Sfx::Error);
 	}
 
-	drawCard(ui, r.card, ui.hover(id), 16);
+	drawCard(ui, r.card, ui.hover(id), 16, id);
 	const int v = model.value ? model.value() : 0;
 	ui.g.icon(Icon::Speaker, r.icon, enabled ? theme::iconBlue : theme::muted);
 	ui.t.drawIn(Font::Bold, textsize::pt(Role::Body), model.title, r.label, enabled ? theme::text : theme::muted);
@@ -543,7 +557,7 @@ bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std:
 		if (delta && row.adjust(delta)) audio::play(audio::Sfx::Select); // the sound effects row: heard at its new volume
 	}
 	const float hov = ui.hover(id);
-	drawCard(ui, r, hov, 16);
+	drawCard(ui, r, hov, 16, id, view);
 	const Rect g = r.inset(-2.5f * hov);
 
 	// Icon: flat blue with the Home tiles' faint drop shadow, ~32 px in a 44 px slot.

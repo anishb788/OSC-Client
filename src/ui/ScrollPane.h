@@ -35,7 +35,7 @@ struct State {
 	float update(Ui& ui, float maxScroll, float viewH, float lineH, bool dpad = true) {
 		target = moved(std::clamp(target, 0.0f, std::max(0.0f, maxScroll)), maxScroll, viewH, lineH, ui.unhandledNav(),
 		               (ui.pressed(BTN_PLUS) ? BTN_PLUS : 0u) | (ui.pressed(BTN_MINUS) ? BTN_MINUS : 0u), ui.wheel(), dpad);
-		shown = approach(shown, target, 18.0f, ui.dt);
+		shown = approach(shown, target, theme::anim::kScrollRate, ui.dt);
 		if (std::abs(shown - target) < 0.3f) shown = target;
 		return std::round(shown);
 	}

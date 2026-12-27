@@ -79,7 +79,7 @@ public:
 			musicOn_ = phase % 2 == 0;
 			target_ = (phase / 2) % 2 == 0 ? 0.0f : lay.maxScroll;
 		}
-		shown_ = approach(shown_, target_, 18.0f, ui.dt);
+		shown_ = approach(shown_, target_, theme::anim::kScrollRate, ui.dt);
 		if (std::abs(shown_ - target_) < 0.3f) shown_ = target_;
 
 		drawBottomBar(ui);

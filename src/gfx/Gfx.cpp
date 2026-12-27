@@ -129,17 +129,21 @@ void Gfx::endFrame() {
 void Gfx::background() { drawTexture(bgTex, {0, 0, (float)W, (float)H}); }
 
 void Gfx::fillRect(Rect rc, Color c) {
+	c = faded(c);
 	SDL_SetRenderDrawColor(r, c.r, c.g, c.b, c.a);
 	SDL_FRect f = map(rc);
 	SDL_RenderFillRectF(r, &f);
 }
 
 void Gfx::gradientV(Rect rc, Color top, Color bottom) {
+	top = faded(top);
+	bottom = faded(bottom);
+	const SDL_FRect f = map(rc);
 	SDL_Vertex v[4] = {
-		{{rc.x * sx, rc.y}, {top.r, top.g, top.b, top.a}, {0, 0}},
-		{{rc.right() * sx, rc.y}, {top.r, top.g, top.b, top.a}, {0, 0}},
-		{{rc.right() * sx, rc.bottom()}, {bottom.r, bottom.g, bottom.b, bottom.a}, {0, 0}},
-		{{rc.x * sx, rc.bottom()}, {bottom.r, bottom.g, bottom.b, bottom.a}, {0, 0}},
+		{{f.x, f.y}, {top.r, top.g, top.b, top.a}, {0, 0}},
+		{{f.x + f.w, f.y}, {top.r, top.g, top.b, top.a}, {0, 0}},
+		{{f.x + f.w, f.y + f.h}, {bottom.r, bottom.g, bottom.b, bottom.a}, {0, 0}},
+		{{f.x, f.y + f.h}, {bottom.r, bottom.g, bottom.b, bottom.a}, {0, 0}},
 	};
 	const int idx[6] = {0, 1, 2, 0, 2, 3};
 	SDL_RenderGeometry(r, nullptr, v, 4, idx, 6);
@@ -179,6 +183,7 @@ void Gfx::prewarmCircles(int maxRadius) {
 
 void Gfx::drawTexture(SDL_Texture* tex, Rect dst, Color tint, const SDL_Rect* src) {
 	if (!tex) return;
+	tint = faded(tint);
 	SDL_SetTextureColorMod(tex, tint.r, tint.g, tint.b);
 	SDL_SetTextureAlphaMod(tex, tint.a);
 	SDL_FRect d = map(dst);
@@ -190,10 +195,11 @@ void Gfx::drawTexture(SDL_Texture* tex, Rect dst, Color tint, const SDL_Rect* sr
 // to whole pixels (horizontally after the squeeze).
 Gfx::Snapped Gfx::snap(Rect rc, float radius) const {
 	Snapped g;
-	g.x0 = (int)std::lround(rc.x * sx);
-	g.x1 = (int)std::lround(rc.right() * sx);
-	g.y0 = (int)std::lround(rc.y);
-	g.y1 = (int)std::lround(rc.bottom());
+	const int ox = offX(), oy = offY();
+	g.x0 = (int)std::lround(rc.x * sx) + ox;
+	g.x1 = (int)std::lround(rc.right() * sx) + ox;
+	g.y0 = (int)std::lround(rc.y) + oy;
+	g.y1 = (int)std::lround(rc.bottom()) + oy;
 	g.rad = (int)std::lround(std::max(0.0f, std::min({radius, rc.w / 2.0f, rc.h / 2.0f})));
 	g.rx = std::min((int)std::lround(g.rad * sx), (g.x1 - g.x0) / 2);
 	g.ry = std::min(g.rad, (g.y1 - g.y0) / 2);
@@ -206,6 +212,7 @@ void Gfx::fillRoundRect(Rect rc, float radius, Color c) {
 	const Snapped g = snap(rc, radius);
 	const int x0 = g.x0, x1 = g.x1, y0 = g.y0, y1 = g.y1, rx = g.rx, ry = g.ry, rad = g.rad;
 	if (x1 <= x0 || y1 <= y0) return;
+	c = faded(c);
 	if (rad <= 0 || rx <= 0 || ry <= 0) {
 		SDL_SetRenderDrawColor(r, c.r, c.g, c.b, c.a);
 		SDL_Rect all{x0, y0, x1 - x0, y1 - y0};
@@ -283,7 +290,8 @@ void Gfx::gradientRoundRect(Rect rc, float radius, const GradStop* stops, int n)
 	int ni = 0;
 	for (int i = 0; i < nr; i++) {
 		float in = insetAt(rows[i].y);
-		SDL_Color c{rows[i].c.r, rows[i].c.g, rows[i].c.b, rows[i].c.a};
+		const Color f = faded(rows[i].c);
+		SDL_Color c{f.r, f.g, f.b, f.a};
 		v[2 * i] = {{x0 + in, rows[i].y}, c, {0, 0}};
 		v[2 * i + 1] = {{x1 - in, rows[i].y}, c, {0, 0}};
 		if (i > 0 && rows[i].y > rows[i - 1].y) {
@@ -303,8 +311,9 @@ void Gfx::glossyRoundRect(Rect rc, float radius, const theme::Gloss& gl, float h
 	if (o.x1 <= o.x0 || o.y1 <= o.y0) return;
 	const float bw = 1.5f + 1.5f * hover;
 	const int ny = std::max(1, (int)std::lround(bw)), nx = std::max(1, (int)std::lround(bw * sx));
+	// Back to layout coordinates without the mod's offset: the calls below snap again and add it again.
 	auto layout = [this](int x0, int y0, int x1, int y1) {
-		return Rect{x0 / sx, (float)y0, (x1 - x0) / sx, (float)(y1 - y0)};
+		return Rect{(x0 - offX()) / sx, (float)(y0 - offY()), (x1 - x0) / sx, (float)(y1 - y0)};
 	};
 	const Rect outer = layout(o.x0, o.y0, o.x1, o.y1);
 	Color border = gl.outlineToWhite ? lerp(gl.border, Color{255, 255, 255}, 0.5f * hover) : lerp(gl.border, theme::accent, hover);
@@ -331,6 +340,39 @@ void Gfx::glossyRoundRect(Rect rc, float radius, const theme::Gloss& gl, float h
 void Gfx::roundRectBorder(Rect rc, float radius, float bw, Color border, Color fill) {
 	fillRoundRect(rc, radius, border);
 	fillRoundRect(rc.inset(bw), std::max(0.0f, radius - bw), fill);
+}
+
+void Gfx::roundRectRing(Rect rc, float radius, float width, Color c) {
+	if (rc.w <= 0 || rc.h <= 0 || width <= 0) return;
+	c = faded(c);
+	radius = std::max(0.0f, std::min({radius, rc.w / 2.0f, rc.h / 2.0f}));
+	constexpr int kArc = 8, kLoop = 4 * (kArc + 1);
+	// Four loops from the outside in: a clear edge 1 px out, the two solid edges, a clear edge 1 px in.
+	const float inset[4] = {-0.5f, 0.5f, width - 0.5f, width + 0.5f};
+	const Uint8 alpha[4] = {0, c.a, c.a, 0};
+	SDL_Vertex v[4 * kLoop];
+	const SDL_FRect o = map(rc);
+	for (int l = 0; l < 4; l++) {
+		const float in = inset[l], rad = std::max(0.0f, radius - in);
+		const float x0 = rc.x + in, x1 = rc.right() - in, y0 = rc.y + in, y1 = rc.bottom() - in;
+		// Corner centres, clockwise from the top right, each with the angle its quarter starts at.
+		const float cx[4] = {x1 - rad, x1 - rad, x0 + rad, x0 + rad}, cy[4] = {y0 + rad, y1 - rad, y1 - rad, y0 + rad};
+		for (int q = 0; q < 4; q++)
+			for (int i = 0; i <= kArc; i++) {
+				const float a = 1.5707963f * ((float)(q - 1) + (float)i / kArc);
+				const float px = cx[q] + rad * std::cos(a), py = cy[q] + rad * std::sin(a);
+				v[l * kLoop + q * (kArc + 1) + i] = {{o.x + (px - rc.x) * sx, o.y + (py - rc.y)}, {c.r, c.g, c.b, alpha[l]}, {0, 0}};
+			}
+	}
+	int idx[3 * kLoop * 6];
+	int n = 0;
+	for (int l = 0; l < 3; l++)
+		for (int i = 0; i < kLoop; i++) {
+			const int a = l * kLoop + i, b = l * kLoop + (i + 1) % kLoop;
+			const int quad[6] = {a, b, b + kLoop, a, b + kLoop, a + kLoop};
+			for (int k : quad) idx[n++] = k;
+		}
+	SDL_RenderGeometry(r, nullptr, v, 4 * kLoop, idx, n);
 }
 
 void Gfx::softShadow(Rect rc, float radius, float strength) {
@@ -736,7 +778,7 @@ void Gfx::cursor(float x, float y) {
 
 void Gfx::spinner(float cx, float cy, float radius, double time, Color c) {
 	const int n = 10;
-	float head = (float)std::fmod(time * 1.4, 1.0);
+	float head = (float)std::fmod(time * theme::anim::kSpinnerTurns, 1.0);
 	for (int i = 0; i < n; i++) {
 		float a = (float)i / n * 6.2831853f - 1.5707963f;
 		float age = std::fmod(head - (float)i / n + 1.0f, 1.0f);
@@ -747,9 +789,14 @@ void Gfx::spinner(float cx, float cy, float radius, double time, Color c) {
 }
 
 void Gfx::pushClip(Rect rc) {
-	SDL_FRect f = map(rc);
+	// Not moved by the mod: the clip stays where the content rests.
+	const SDL_FRect f{rc.x * sx, rc.y, rc.w * sx, rc.h};
 	SDL_Rect c{(int)std::lround(f.x), (int)std::lround(f.y), (int)std::lround(f.w), (int)std::lround(f.h)};
-	if (!clips.empty()) SDL_IntersectRect(&clips.back(), &c, &c);
+	c.w = std::max(c.w, 0);
+	c.h = std::max(c.h, 0);
+	// Rects that don't overlap leave nothing to draw in. SDL_IntersectRect then returns negative sizes, which SDL_RenderSetClipRect
+	// reads as "no clipping at all".
+	if (!clips.empty() && !SDL_IntersectRect(&clips.back(), &c, &c)) c.w = c.h = 0;
 	clips.push_back(c);
 	SDL_RenderSetClipRect(r, &c);
 }

@@ -60,6 +60,10 @@ struct DevOptions {
 	// mock=1 any value also adds a Japanese app to the mock catalog (slug jp-test). Empty = off.
 	std::string testText;
 
+	// animdemo=1 (env OPENSHOP_ANIM_DEMO; M4 17 and 18, DEBUGTOOLS builds only; `./dev run --animdemo` sets it up on a throwaway card): the app plays
+	// its animations by itself in a loop, captioned (AnimDemo.cpp). Real input is ignored but HOME, which ends it.
+	bool animDemo = false;
+
 	// perf=1: log the average CPU draw time, present (vsync) time and frame time every 120 frames, plus the number of
 	// textures Gfx has created so far (it must stay flat once a screen has been drawn).
 	bool perf = false;

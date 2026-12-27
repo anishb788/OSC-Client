@@ -357,8 +357,8 @@ int Text::draw(Font f, int size, std::string_view s, float x, float y, Color c, 
 	if (a == Align::Center) x -= e->w / 2.0f;
 	else if (a == Align::Right) x -= e->w;
 	SDL_SetTextureColorMod(e->tex, c.r, c.g, c.b);
-	SDL_SetTextureAlphaMod(e->tex, c.a);
-	SDL_FRect d{std::round(x * sx), std::round(y), e->w * sx, (float)e->h};
+	SDL_SetTextureAlphaMod(e->tex, mod.alpha < 1.0f ? c.withAlpha(std::max(0.0f, mod.alpha)).a : c.a);
+	SDL_FRect d{std::round(x * sx) + std::round(mod.dx * sx), std::round(y) + std::round(mod.dy), e->w * sx, (float)e->h};
 	SDL_RenderCopyF(r, e->tex, nullptr, &d);
 	return e->w;
 }

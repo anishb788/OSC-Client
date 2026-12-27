@@ -2,6 +2,7 @@
 #include "audio/Audio.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
+#include "ui/Anim.h"
 #include "ui/Paging.h"
 #include "ui/Widgets.h"
 
@@ -38,7 +39,9 @@ public:
 			generation = app.catalog.viewGeneration();
 			base = source(app.catalog);
 			resort();
+			flipDir = 0; // the page that was leaving indexed the old rows
 		}
+		if (born == -1) born = ui.time; // the entrance runs from the screen's first frame
 		int pages = paging::pageCount((int)apps.size(), perPage());
 		page = std::clamp(page, 0, pages - 1);
 
@@ -60,6 +63,7 @@ public:
 				resort();
 				page = 0;
 				slide = 0.0f;
+				flipDir = 0;
 			}
 			px += w + 10;
 		}
@@ -67,8 +71,10 @@ public:
 		// Rows.
 		float listTop = y + 32 + 14, listBottom = H - theme::bottomBarH - 10;
 		float rowGap = 8, rowH = std::floor((listBottom - listTop - rowGap * (perPage() - 1)) / perPage());
-		slide = approach(slide, 0.0f, 18.0f, ui.dt);
-		float dx = slide * 60;
+		slide = approach(slide, 0.0f, theme::anim::kPageNudgeRate, ui.dt);
+		const float dx = slide * theme::anim::kPageNudge; // stays 0 with ui.animate
+		const anim::PageSlide flip = anim::pageSlide((float)(ui.time - flippedAt), flipDir);
+		if (flip.done) flipDir = 0;
 
 		int first = page * perPage();
 		int shown = std::min(perPage(), (int)apps.size() - first);
@@ -77,13 +83,20 @@ public:
 			            Align::Center);
 		}
 		ui.g.pushClip({0, listTop - 8, W, listBottom - listTop + 16});
+		if (!flip.done) { // the page that is leaving: drawn only, no items
+			const int was = fromPage * perPage(), n = std::min(perPage(), (int)apps.size() - was);
+			const PosedDraw posed(ui, flip.out);
+			for (int i = 0; i < n; i++) drawRow(app, ui, {side, listTop + i * (rowH + rowGap), W - 2 * side, rowH}, 0.0f, *apps[was + i], 0);
+		}
 		for (int i = 0; i < shown; i++) {
 			const AppEntry& a = *apps[first + i];
 			Rect r{side + dx, listTop + i * (rowH + rowGap), W - 2 * side, rowH};
 			Id id = makeId("list:row", (uint32_t)i);
 			if (ui.item(id, r)) app.push(makeDetailScreen(a));
 			if (i == 0) ui.setDefaultFocus(id);
-			drawRow(app, ui, r, ui.hover(id), a);
+			// The item above is at the row's resting place; only the drawing moves.
+			const PosedDraw posed(ui, !flip.done ? flip.in : ui.animate ? anim::entrance((float)(ui.time - born), i) : DrawMod{});
+			drawRow(app, ui, r, ui.hover(id), a, id);
 		}
 		ui.g.popClip();
 
@@ -104,7 +117,14 @@ public:
 		}
 		want = std::clamp(want, 0, pages - 1);
 		if (want != page) {
-			slide = want > page ? 1.0f : -1.0f;
+			if (ui.animate) {
+				// A held direction turns pages faster than they slide: those cut, so the pages do not flicker.
+				flipDir = anim::turnDir((float)(ui.time - flippedAt), want > page ? 1 : -1);
+				flippedAt = ui.time;
+				fromPage = page;
+				born = -1e9; // a page turned during the entrance ends it
+			} else
+				slide = want > page ? 1.0f : -1.0f;
 			page = want;
 			audio::play(audio::Sfx::Page);
 		}
@@ -123,8 +143,8 @@ private:
 		Catalog::sort(apps, sort);
 	}
 
-	void drawRow(App& app, Ui& ui, Rect r, float hov, const AppEntry& a) {
-		drawCard(ui, r, hov, 12);
+	void drawRow(App& app, Ui& ui, Rect r, float hov, const AppEntry& a, Id id) {
+		drawCard(ui, r, hov, 12, id);
 		Rect g = r.inset(-2.5f * hov);
 		// The icon's size comes from the row at rest too: the placeholder draws the app's name inside the icon box at a size and width taken from it, so a
 		// box that grows with the hover made a new text texture for that name on every frame of the hover animation (Increment 18 Part 4).
@@ -192,6 +212,9 @@ private:
 	std::string emptyMessage;
 	int page = 0;
 	float slide = 0;
+	double born = -1;          // ui.time of the first frame (the entrance)
+	double flippedAt = -1e9;    // ui.time of the last page change,
+	int flipDir = 0, fromPage = 0; // its direction (0 = none running) and the page it left
 };
 } // namespace
 

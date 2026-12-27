@@ -73,6 +73,51 @@ inline constexpr Gloss glossWarning{{252, 196, 120}, {240, 146, 32}, {206, 110, 
 inline constexpr Gloss glossSwitchOff{{206, 213, 220}, {184, 192, 201}, {164, 173, 183}, {146, 155, 166}, 110, 0,
                                       white, {0, 0, 0, 0}, white, 0.1f, false};
 
+// Every animation timing in the app (M4 Increments 17 and 18). tools/timing_check.sh finds a timing written anywhere else.
+// Rates are the speed of an exponential approach (approach() in core/Types.h): larger is quicker. Seconds are whole durations.
+#ifndef OPENSHOP_ANIMATIONS
+#define OPENSHOP_ANIMATIONS 1
+#endif
+namespace anim {
+// The switch for the motion of Increments 17 and 18: the two-page list slide, the staggered entrance, the press squash and the gliding
+// focus ring. false (-DOPENSHOP_ANIMATIONS=0) gives exactly what the app did before them. The older animations below are not switched.
+inline constexpr bool kAnimations = OPENSHOP_ANIMATIONS != 0;
+
+// Older than the switch.
+inline constexpr float kScreenFadeRate = 7.0f;  // the white screen fade, levels a second (each way takes 1 / 7 s)
+inline constexpr float kDialogRate = 14.0f;     // a dialog easing in
+inline constexpr float kHoverRate = 16.0f;      // the hover / focus growth and ring of a widget
+inline constexpr float kSwitchRate = 14.0f;     // a switch's knob
+inline constexpr float kScrollRate = 18.0f;     // Settings', Help's and the other scrolled pages
+inline constexpr float kPageNudgeRate = 18.0f;  // Downloads and My apps (and the lists without kAnimations): a new page settles from
+inline constexpr float kPageNudge = 60.0f;      // this many px to the side
+inline constexpr float kIconFadeSec = 0.20f;    // an icon over its placeholder
+inline constexpr float kToastInSec = 0.25f;     // a toast's slide / fade in
+inline constexpr float kToastOutSec = 0.30f;    // and out
+inline constexpr float kSpinnerTurns = 1.4f;    // the spinner, turns a second
+inline constexpr float kSweepSpeed = 2.6f;      // the indeterminate progress segment, radians a second
+inline constexpr float kCaretSec = 1.0f;        // Search's caret: blink period,
+inline constexpr float kCaretOnSec = 0.55f;     // and how much of it the caret shows
+
+// The list page slide: both pages move kSlideTravel px; the old one is gone at kSlideOutEnd (a part of the duration), the new one
+// starts to show at kSlideInStart, so two rows of text are never both strong on top of each other.
+inline constexpr float kSlideSec = 0.20f;
+inline constexpr float kSlideTravel = 72.0f;
+inline constexpr float kSlideOutEnd = 0.45f;
+inline constexpr float kSlideInStart = 0.20f;
+// The staggered entrance: item n starts kEntranceStaggerSec * n late, rises kEntranceRise px and fades in over kEntranceSec.
+inline constexpr float kEntranceSec = 0.17f;
+inline constexpr float kEntranceStaggerSec = 0.025f;
+inline constexpr float kEntranceRise = 10.0f;
+// The press squash: a pill shrinks by this much on every side at the press and eases back.
+inline constexpr float kPressSec = 0.14f;
+inline constexpr float kPressSquashX = 3.0f;
+inline constexpr float kPressSquashY = 2.0f;
+// The focus ring's move between widgets (D-pad only); it fades out over the last kRingFadePart of the way.
+inline constexpr float kRingSec = 0.14f;
+inline constexpr float kRingFadePart = 0.3f;
+} // namespace anim
+
 inline constexpr int topBarH = 56;
 inline constexpr int bottomBarH = 64;
 inline constexpr int margin = 24;

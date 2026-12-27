@@ -59,7 +59,7 @@ public:
 				shown.erase(0, cut);
 			}
 			int w = ui.t.draw(Font::Bold, textsize::pt(Role::Action), shown, tx, field.cy() - ui.t.lineHeight(Font::Bold, textsize::pt(Role::Action)) / 2.0f, theme::text);
-			if (std::fmod(ui.time, 1.0) < 0.55) ui.g.fillRect({tx + w + 2, field.y + 12, 2, field.h - 24}, theme::accent);
+			if (std::fmod(ui.time, theme::anim::kCaretSec) < theme::anim::kCaretOnSec) ui.g.fillRect({tx + w + 2, field.y + 12, 2, field.h - 24}, theme::accent);
 		}
 		std::string count = query.empty() ? "" : formatCount((uint32_t)results.size()) + (results.size() == 1 ? " match" : " matches");
 		ui.t.drawIn(Font::Medium, textsize::pt(Role::Body), count, {field.right() - 150, field.y, 132, field.h}, theme::textMuted, Align::Right);

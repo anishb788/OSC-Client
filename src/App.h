@@ -32,6 +32,7 @@
 #include "net/Worker.h"
 #include "ui/ToastFeed.h"
 #include "ui/Toasts.h"
+#include "ui/Transition.h"
 #include "ui/Ui.h"
 #include "ui/Widgets.h"
 
@@ -165,8 +166,8 @@ public:
 	// What shutdown() decided (quitflow::planExit); main() reads it before the App is destroyed.
 	const quitflow::ExitPlan& exitPlan() const { return exitPlan_; }
 
-	void push(std::unique_ptr<Screen> s);
-	void pop();
+	void push(std::unique_ptr<Screen> s, Transition t = Transition::Fade);
+	void pop(Transition t = Transition::Fade);
 	// False while a transition is fading out, when push/pop/resetTo would be ignored or refused.
 	bool canChangeScreen() const { return fadeDir != 1; }
 	bool dialogOpen() const { return dialog.has_value(); }
@@ -308,6 +309,16 @@ private:
 #ifdef OPENSHOP_DEBUGTOOLS
 	void drawTestText(); // testtext= (M4 14): the text panel; logs what the first fallback use cost, once
 	bool testTextMeasured_ = false;
+	// animdemo= (M4 17 and 18, AnimDemo.cpp): plays the animations by itself.
+	void animDemoTick(Input& in);
+	void animDemoFrame(double rawMs);
+	void drawAnimDemo();
+	struct AnimMeasure { const char* name = ""; int left = 0, slow = 0, text = 0, textMax = 0; double sum = 0, worst = 0, drawWorst = 0; };
+	AnimMeasure animMeasure_;
+	size_t animStep_ = 0;
+	uint32_t animAt_ = 0; // when the last step ran (0 = not started)
+	bool animOver_ = false;
+	std::string animLabel_;
 	void musicDemoTick(); // musicdemo= (M4 5)
 	size_t musicDemoStep_ = 0; // actions run so far
 	uint32_t musicDemoAt_ = 0; // when the last one ran (0 = not started)
@@ -423,6 +434,7 @@ private:
 	bool resetOpensDevStart = false;
 	bool pendingPop = false;
 	float fade = 1.0f; // 1 = fully white
+	Transition fadeType = Transition::Fade; // of the change that fadeDir == 1 is leading to
 	int fadeDir = -1;  // +1 fading out to white, -1 fading in
 	std::optional<Dialog> dialog;
 	float dialogAnim = 0;

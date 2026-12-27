@@ -19,6 +19,7 @@
 #include "gfx/Theme.h"
 #include "install/MyAppsRows.h"
 #include "install/ProgressText.h"
+#include "ui/Anim.h"
 #include "ui/Widgets.h"
 
 using textsize::Role;
@@ -68,9 +69,11 @@ public:
 		const bool heads = tab == MyAppsTab::All;
 		const int pages = (int)starts_.size();
 		page_ = std::clamp(page_, 0, std::max(0, pages - 1));
-		slide_ = approach(slide_, 0.0f, 18.0f, ui.dt);
-		const float dx = slide_ * 60;
+		slide_ = approach(slide_, 0.0f, theme::anim::kPageNudgeRate, ui.dt);
+		const float dx = slide_ * theme::anim::kPageNudge;
 
+		// The entrance waits for the rows: the first scan may still be running when the screen opens.
+		if (born_ == -1 && !rows_.empty()) born_ = ui.time;
 		const install::JobSnapshot& snap = app.jobs().snapshot();
 		std::vector<Id> items; // this page's focusable things, for the focus memory
 		Id firstRow = 0;
@@ -84,6 +87,7 @@ public:
 			MyRowKind cur = MyRowKind::Update;
 			for (size_t i = first; i < last; i++) {
 				const MyAppsRow& r = rows_[i];
+				const PosedDraw posed(ui, ui.animate ? anim::entrance((float)(ui.time - born_), (int)(i - first)) : DrawMod{});
 				if (heads && (!haveSection || r.kind != cur)) {
 					if (haveSection) y += install::kSecGap;
 					sectionLabel(ui, kSide + dx, y + 2, install::sectionTitle(r.kind));
@@ -150,6 +154,7 @@ public:
 			slide_ = want > page_ ? 1.0f : -1.0f;
 			pendingFirst_ = true;
 			page_ = want;
+			born_ = -1e9; // a page turned during the entrance ends it
 			audio::play(audio::Sfx::Page);
 		}
 	}
@@ -211,7 +216,7 @@ private:
 
 		const bool clickedRow = ui.item(rowId, {r.x, r.y, std::max(0.0f, textRight + 6 - r.x), r.h});
 		items.push_back(rowId);
-		drawCard(ui, r, ui.hover(rowId), 12);
+		drawCard(ui, r, ui.hover(rowId), 12, rowId);
 
 		bool clickedPill = false;
 		if (hasPill) {
@@ -345,6 +350,7 @@ private:
 	std::vector<size_t> starts_{0};
 	int page_ = 0;
 	float slide_ = 0;
+	double born_ = -1; // ui.time of the first frame with rows (the entrance); -1 = not yet
 	bool pendingFirst_ = false, wasOnTop_ = true;
 	Id remembered_ = 0;
 };

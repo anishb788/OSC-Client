@@ -24,6 +24,7 @@
 #include <set>
 #include <string>
 
+#include "gfx/Theme.h"     // theme::anim: the slide timings (constants only)
 #include "install/JobQueue.h" // JobId, JobKind (pure)
 
 namespace toasts {
@@ -33,12 +34,12 @@ enum class Verb { Installed, Updated, Deleted, Mixed, Notice }; // Mixed: a summ
 enum class Sound { None, Select, Error };
 
 inline constexpr size_t kMaxPending = 4;
-inline constexpr float kShowSec = 4.0f;   // a toast's whole life on screen
-inline constexpr float kInSec = 0.25f;    // slide / fade in
-inline constexpr float kOutSec = 0.30f;   // slide / fade out
-inline constexpr float kGapSec = 0.12f;   // between two toasts
-inline constexpr float kSettleSec = 0.30f; // from idle: wait this long after the LAST arrival, so a burst is summarised ...
-inline constexpr float kSettleMaxSec = 1.2f; // ... but never longer than this after the first
+inline constexpr float kShowSec = 4.0f;   // timing-ok: how long a toast stays, not a motion
+inline constexpr float kInSec = theme::anim::kToastInSec;
+inline constexpr float kOutSec = theme::anim::kToastOutSec;
+inline constexpr float kGapSec = 0.12f;   // timing-ok: the pause between two toasts, not a motion
+inline constexpr float kSettleSec = 0.30f; // timing-ok: from idle, wait this long after the LAST arrival, so a burst is summarised ...
+inline constexpr float kSettleMaxSec = 1.2f; // timing-ok: ... but never longer than this after the first
 
 struct Toast {
 	Tone tone = Tone::Info;

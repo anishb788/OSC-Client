@@ -47,6 +47,10 @@ public:
 	// Textures created by maskTexture (circles, icons, cursor) so far; stays flat once the UI has been drawn.
 	int masksCreated() const { return masks; }
 
+	// Moves and fades everything drawn from now on, until it is set back (DrawMod{}): the entrance and the page slide. The offset is
+	// rounded to whole output pixels; clip rects are not moved. Text has its own copy (set both, as PosedDraw does).
+	DrawMod mod;
+
 	void fillRect(Rect rc, Color c);
 	void gradientV(Rect rc, Color top, Color bottom);
 	void fillRoundRect(Rect rc, float radius, Color c);
@@ -62,6 +66,9 @@ public:
 	// a hard step) using one SDL_RenderGeometry call. The edge is not anti-aliased: draw it over a matching border.
 	void gradientRoundRect(Rect rc, float radius, const GradStop* stops, int n);
 	void roundRectBorder(Rect rc, float radius, float bw, Color border, Color fill);
+	// Only the outline, `width` px wide inside `rc`, with soft edges (the moving focus ring). One SDL_RenderGeometry call from arrays
+	// on the stack: no texture, no allocation.
+	void roundRectRing(Rect rc, float radius, float width, Color c);
 	void softShadow(Rect rc, float radius, float strength = 1.0f);
 	// Round shapes are for decoration only: page-indicator dots and the spinner's dots. Buttons are never circles:
 	// every button is a capsule or a rounded rectangle (pillButton / arrowButton), so do not add circular buttons.
@@ -93,7 +100,11 @@ private:
 	Uint64 lastPresent_ = 0; // the last present's time, for the frame cap
 	struct Snapped { int x0, x1, y0, y1, rad, rx, ry; };
 	Snapped snap(Rect rc, float radius) const;
-	SDL_FRect map(Rect rc) const { return {rc.x * sx, rc.y, rc.w * sx, rc.h}; }
+	// The mod's offset in output pixels, and a colour as the mod's alpha leaves it.
+	int offX() const { return (int)std::lround(mod.dx * sx); }
+	int offY() const { return (int)std::lround(mod.dy); }
+	Color faded(Color c) const { return mod.alpha < 1.0f ? c.withAlpha(std::max(0.0f, mod.alpha)) : c; }
+	SDL_FRect map(Rect rc) const { return {rc.x * sx + (float)offX(), rc.y + (float)offY(), rc.w * sx, rc.h}; }
 	SDL_Texture* circleTexture(int radius);
 	SDL_Texture* iconTexture(Icon kind, int size);
 

@@ -249,11 +249,14 @@ wording-check:
 textsize-check:
 	tools/textsize_check.sh
 
-test: $(TESTBINS) devhooks-check wording-check textsize-check
+timing-check:
+	tools/timing_check.sh
+
+test: $(TESTBINS) devhooks-check wording-check textsize-check timing-check
 	@set -e; for t in $(RUNTESTS); do echo "== $$t"; $$t; done
 
 clean:
 	rm -rf $(BUILD)
 
 -include $(OBJS:.o=.d) $(TESTOBJS:.o=.d)
-.PHONY: clean test devhooks-check wording-check textsize-check
+.PHONY: clean test devhooks-check wording-check textsize-check timing-check

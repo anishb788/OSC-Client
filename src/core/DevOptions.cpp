@@ -112,6 +112,7 @@ void DevOptions::parseFile(const std::string& text, DevOptions& o) {
 		else if (key == "icons") o.iconBase = cleanApiBase(val);
 		else if (key == "topbar") o.topbarAll = val == "all";
 		else if (key == "testtext") o.testText = val;
+		else if (key == "animdemo") o.animDemo = truthy(val);
 		else if (key == "perf") o.perf = truthy(val);
 		else if (key == "heapprobe") o.heapProbe = truthy(val);
 		else if (key == "stackprobe") o.stackProbe = truthy(val);
@@ -183,6 +184,7 @@ DevOptions DevOptions::load(const std::string& dataDir) {
 	if (const char* v = std::getenv("OPENSHOP_ICONS"); v && *v) o.iconBase = cleanApiBase(v);
 	if (const char* v = std::getenv("OPENSHOP_TOPBAR"); v && *v) o.topbarAll = std::string(v) == "all";
 	if (const char* v = std::getenv("OPENSHOP_TEST_TEXT"); v && *v) o.testText = trim(v);
+	if (const char* v = std::getenv("OPENSHOP_ANIM_DEMO"); v && *v) o.animDemo = truthy(trim(v));
 	if (const char* v = std::getenv("OPENSHOP_PERF"); v && *v) o.perf = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_HEAPPROBE"); v && *v) o.heapProbe = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_STACKPROBE"); v && *v) o.stackProbe = truthy(v);
@@ -258,7 +260,7 @@ std::string DevOptions::describe() const {
 	                    : std::string()) +
 	       (replaceAnswer.empty() ? std::string() : " replaceanswer=" + replaceAnswer) +
 	       (devToast.empty() ? std::string() : " devtoast=" + devToast) +
-	       (testText.empty() ? std::string() : " testtext=" + testText) +
+	       (testText.empty() ? std::string() : " testtext=" + testText) + (animDemo ? " animdemo=1" : "") +
 	       (installSlug.empty() ? std::string() : " install=" + installSlug) + (testBadMd5 ? " badmd5=1" : "") +
 	       (undeclared.empty() ? std::string() : " undeclared=" + undeclared) + (staleMd5.empty() ? std::string() : " stalemd5=" + staleMd5) + (deleteSlug.empty() ? std::string() : " delete=" + deleteSlug) + (updateAll ? " updateall=1" : "") +
 	       (deleteStepMs > 0 ? " deletestepms=" + std::to_string(deleteStepMs) : std::string()) +
@@ -289,6 +291,7 @@ std::string DevOptions::active() const {
 	if (autoRefreshMs >= 0) add("autorefresh=" + std::to_string(autoRefreshMs));
 	if (autoRefreshMs >= 0 && autoRefreshAny) add("autorefreshany=1");
 	if (!testText.empty()) add("testtext=" + testText);
+	if (animDemo) add("animdemo=1");
 	if (perf) add("perf=1");
 	if (heapProbe) add("heapprobe=1");
 	if (stackProbe) add("stackprobe=1");

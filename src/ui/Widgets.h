@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include "gfx/Gfx.h"
+#include "gfx/Text.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "ui/PlayerModel.h"
@@ -20,8 +21,21 @@ struct AppEntry;
 // Installed (M3 Increment 11) is the green status capsule of an installed app: also inert, but green and white-on-green.
 enum class Pill { Normal, Primary, Selected, Destructive, Disabled, Installed };
 
+// Draws what follows (shapes and text) moved and faded by `m`, until the end of the scope; items registered meanwhile keep their place.
+struct PosedDraw {
+	Ui& ui;
+	PosedDraw(Ui& u, const DrawMod& m) : ui(u) { ui.g.mod = m; ui.t.mod = m; }
+	~PosedDraw() { ui.g.mod = {}; ui.t.mod = {}; }
+	PosedDraw(const PosedDraw&) = delete;
+	PosedDraw& operator=(const PosedDraw&) = delete;
+};
+
+// The focus ring on its way between two widgets (Ui::movingRing). Call once a frame, after the screen and any dialog.
+void drawFocusRing(Ui& ui);
+
 // White card with soft shadow; hov (0..1) grows it slightly and adds the blue focus ring.
-void drawCard(Ui& ui, Rect r, float hov, float radius = 14);
+// `ringId`: the item this card is the picture of, so the moving focus ring goes around the card (Ui::noteRing; `ringClip` likewise).
+void drawCard(Ui& ui, Rect r, float hov, float radius = 14, Id ringId = 0, std::optional<Rect> ringClip = std::nullopt);
 
 // Everything about a pill besides its id, rect and label, as designated initialisers:
 //   pillButton(ui, id, r, "Search", {.style = Pill::Primary, .icon = Icon::Search, .fontSize = textsize::pt(textsize::Role::Item)})

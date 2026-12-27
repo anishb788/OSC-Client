@@ -129,7 +129,7 @@ public:
 		const bool dpad = onTop && (ui.in.repeat & BTN_DIRS);
 		if (focusedNow >= 0 && (focusedNow != focused_ || dpad) && !ui.pointerMode()) target_ = scrollToReveal(rows_, W, H, target_, focusedNow);
 		focused_ = focusedNow;
-		shown_ = approach(shown_, target_, 18.0f, ui.dt);
+		shown_ = approach(shown_, target_, theme::anim::kScrollRate, ui.dt);
 		if (std::abs(shown_ - target_) < 0.3f) shown_ = target_;
 		if (start_ == SettingsStart::Reset && onTop) { // dev screen "settingsreset"
 			start_ = SettingsStart::Top;

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # M3 Increment 17 (AC 27): checks the SOURCE.txt logic of `./dev package` in a throw-away git repo (no build, no container):
 # a release needs a remote and a clean tree, credentials are stripped from the URL, the scp form becomes https, --dev marks the file.
-# Also runs tools/textsize_check.sh (M4 Increment 8).
+# Also runs tools/textsize_check.sh (M4 Increment 8) and tools/timing_check.sh (M4 Increment 17).
 #   tools/source_check.sh        exit 0 = all checks passed
 set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -10,6 +10,7 @@ T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 fails=0
 check() { if "$@"; then :; else echo "FAIL: $*"; fails=$((fails + 1)); fi; }
 check "$HERE/tools/textsize_check.sh" # M4 Increment 8: no literal font size outside gfx/TextSize.h
+check "$HERE/tools/timing_check.sh"   # M4 Increment 17: no animation timing outside gfx/Theme.h
 cp "$HERE/dev" "$HERE/app.mk" "$HERE/VERSION" "$T/"
 cd "$T"
 git init -q . && git config user.email t@example.invalid && git config user.name t

@@ -3,6 +3,7 @@
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "platform/Platform.h"
+#include "ui/Anim.h"
 #include "ui/HomeLayout.h"
 #include "ui/TopBarLayout.h"
 #include "ui/Widgets.h"
@@ -48,7 +49,7 @@ public:
 		if (const AppEntry* f = app.catalog.featured()) {
 			Id id = makeId("home:featured");
 			if (ui.item(id, feat)) app.push(makeDetailScreen(*f));
-			drawCard(ui, feat, ui.hover(id), 16);
+			drawCard(ui, feat, ui.hover(id), 16, id);
 			drawFeatured(ui, feat, L.wideColumn, *f);
 			ui.setDefaultFocus(id);
 		}
@@ -77,6 +78,7 @@ public:
 		for (size_t i = 0; i < app.catalog.categories.size() && i < 5; i++)
 			tiles.push_back({app.catalog.categories[i].name, app.catalog.categories[i].display});
 		tiles.push_back({"", "All apps"});
+		if (born_ == -1) born_ = ui.time;
 		for (size_t i = 0; i < tiles.size() && i < 6; i++) {
 			Rect r{L.grid.x + (i % 2) * (L.tileW + homelayout::kTileGap),
 			       L.grid.y + (i / 2) * (L.tileH + homelayout::kTileGap), L.tileW, L.tileH};
@@ -85,7 +87,8 @@ public:
 				app.push(makeListScreen(tiles[i].label, [name = tiles[i].name](const Catalog& c) { return c.inCategory(name); }, kAllSorts,
 				                        SortMode::Popular));
 			}
-			drawTile(app, ui, r, ui.hover(id), L.wideTiles, tiles[i].name, tiles[i].label);
+			const PosedDraw posed(ui, ui.animate ? anim::entrance((float)(ui.time - born_), (int)i) : DrawMod{});
+			drawTile(app, ui, id, r, ui.hover(id), L.wideTiles, tiles[i].name, tiles[i].label);
 		}
 
 #ifdef OPENSHOP_DEBUGTOOLS
@@ -133,6 +136,7 @@ private:
 	}
 
 	std::optional<RefreshNotice> notice_;
+	double born_ = -1; // ui.time of the first frame (the tiles' entrance)
 	int settled_ = 0; // input-enabled frames seen while a notice waits
 
 	// Featured card: chip, then icon + name / author side by side, then the short description on one line. The
@@ -156,8 +160,8 @@ private:
 	}
 
 	// Flat blue pictogram (with a faint drop shadow) above the name and count; on wide tiles (16:9) to their left.
-	void drawTile(App& app, Ui& ui, Rect r, float hov, bool wide, const std::string& cat, const std::string& label) {
-		drawCard(ui, r, hov, 16);
+	void drawTile(App& app, Ui& ui, Id id, Rect r, float hov, bool wide, const std::string& cat, const std::string& label) {
+		drawCard(ui, r, hov, 16, id);
 		Rect g = r.inset(-2.5f * hov);
 		int n = app.catalog.count(cat);
 		std::string count = std::to_string(n) + (n == 1 ? " app" : " apps");

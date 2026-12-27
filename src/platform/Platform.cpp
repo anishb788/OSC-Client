@@ -63,7 +63,7 @@ float gRepeatTimer = 0;
 float gLastPx = -1, gLastPy = -1;
 
 constexpr float kRepeatDelay = 0.38f;
-constexpr float kRepeatRate = 0.085f;
+constexpr float kRepeatRate = 0.085f; // timing-ok: the D-pad's auto-repeat, input not motion
 
 // Turns raw held state into pressed / auto-repeat edges. `downEvents` are buttons
 // that went down during this poll even if already released again (quick clicks).

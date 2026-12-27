@@ -41,6 +41,7 @@
 #include <string_view>
 #include <unordered_map>
 
+#include "gfx/Theme.h"
 #include "core/FileUtil.h"
 
 struct SDL_Renderer;
@@ -69,8 +70,8 @@ struct IconCacheConfig {
 	int fetchIdleMs = 4000;              // no bytes for this long
 	size_t maxFileBytes = 64 * 1024;     // network body and SD file cap (iconpng::kMaxFileBytes)
 	uint32_t staleFrames = 8;            // frames without get() before a request is cancelled, queued or running
-	double fadeSec = 0.20;               // fade-in over the placeholder
-	double retrySec = 20;                // wait before retrying a transient failure
+	double fadeSec = theme::anim::kIconFadeSec; // fade-in over the placeholder
+	double retrySec = 20;                // timing-ok: the wait before retrying a transient failure, not a motion
 	int maxAttempts = 3;                 // tries per slug and generation for transient failures
 	FileOps fileOps;                     // the SD writes' filesystem calls; tests inject failures
 };

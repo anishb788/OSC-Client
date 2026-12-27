@@ -176,6 +176,72 @@ void testRowIcons(float sx) {
 	}
 }
 
+// M4 Increment 17 (code review L1): clips that don't overlap leave nothing to draw in, not everything.
+void testNestedClip(float sx) {
+	Canvas c(sx);
+	const auto fill = [&] { c.g.fillRect({0, 0, kW / sx, kH}, Color{0, 0, 0}); };
+	c.g.pushClip({10, 10, 50, 50});
+	c.g.pushClip({100, 100, 40, 40}); // apart from the first
+	fill();
+	CHECK(c.strays(0, 0, 0, 0) == 0);
+	c.g.pushClip({0, 0, 200, 150}); // inside an empty clip: still empty
+	fill();
+	CHECK(c.strays(0, 0, 0, 0) == 0);
+	c.g.popClip();
+	c.g.popClip();
+	fill(); // the outer clip is back
+	CHECK(!c.bg((int)(20 * sx), 20) && c.strays((int)std::lround(10 * sx), 10, (int)std::lround(10 * sx) + (int)std::lround(50 * sx), 60) == 0);
+	c.g.popClip();
+	c.clear();
+	c.g.pushClip({20, 20, -5, 30}); // a negative size is nothing too
+	fill();
+	CHECK(c.strays(0, 0, 0, 0) == 0);
+	c.g.popClip();
+	c.g.pushClip({20, 20, 40, 40});
+	c.g.pushClip({60, 20, 40, 40}); // only touching
+	fill();
+	CHECK(c.strays(0, 0, 0, 0) == 0);
+	c.g.popClip();
+	c.g.popClip();
+}
+
+// M4 Increments 17 and 18: Gfx::mod moves what is drawn by whole output pixels and nothing else (the glossy button, which snaps twice
+// inside, is moved once), and at alpha 0 nothing shows.
+void testDrawMod(float sx) {
+	const Rect r{30, 30, 120, 40};
+	const auto paint = [&](Canvas& c) {
+		c.g.softShadow(r, 20, 1.0f);
+		c.g.glossyRoundRect(r, 20, theme::glossPrimary, 0.5f);
+		c.g.roundRectBorder({30, 80, 120, 30}, 12, 2, theme::border, theme::card);
+		c.g.icon(Icon::Check, {40, 85, 20, 20}, theme::ok);
+		c.g.gradientV({160, 30, 40, 40}, theme::accent, theme::accentDark);
+		c.g.fillRect({160, 80, 40, 20}, theme::warn);
+	};
+	Canvas at(sx), moved(sx), faint(sx);
+	paint(at);
+	moved.g.mod = {24, 7, 1};
+	paint(moved);
+	const int ox = (int)std::lround(24 * sx), oy = 7;
+	int differ = 0;
+	for (int y = 0; y < kH - oy; y++)
+		for (int x = 0; x < kW - ox; x++)
+			if (!Canvas::same(at.at(x, y), moved.at(x + ox, y + oy))) differ++;
+	CHECK(differ <= 2); // a pixel on a slanted triangle edge may round the other way; a part moved twice or not at all differs in hundreds
+	faint.g.mod = {0, 0, 0};
+	paint(faint);
+	CHECK(faint.strays(0, 0, 0, 0) == 0);
+}
+
+// The moving focus ring is an outline: nothing inside it is touched.
+void testRing(float sx) {
+	Canvas c(sx);
+	const Rect r{40, 30, 160, 60};
+	c.g.roundRectRing(r, 16, 3, Color{0, 0, 0});
+	const int mx = (int)std::lround(r.cx() * sx);
+	CHECK(!c.bg(mx, 31) && !c.bg(mx, 88) && c.bg(mx, 60) && c.bg(mx, 36) && c.bg(mx, 25));
+	CHECK(c.strays((int)std::lround(r.x * sx) - 1, 29, (int)std::lround(r.right() * sx) + 1, 91) == 0);
+}
+
 int main() {
 	setenv("SDL_VIDEODRIVER", "dummy", 0);
 	if (SDL_Init(SDL_INIT_VIDEO) != 0) {
@@ -188,6 +254,9 @@ int main() {
 		testTinyRects(sx);
 		testFillMatchesGradient(sx);
 		testRowIcons(sx);
+		testNestedClip(sx);
+		testDrawMod(sx);
+		testRing(sx);
 	}
 	SDL_Quit();
 	if (failures) {

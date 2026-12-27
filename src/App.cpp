@@ -191,6 +191,7 @@ bool App::init(int argc, char** argv) {
 	if (!opts.logPath.empty()) LOG("Dev options: logpath= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 	if (opts.logMem) LOG("Dev options: logmem= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 	if (!opts.musicDemo.empty()) LOG("Dev options: musicdemo= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
+	if (opts.animDemo) LOG("Dev options: animdemo= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 #endif
 	platform::initConsole(opts.console); // after the dev options: the console= override; logs what was detected
 	// The app stays usable without it, but submit() then returns 0 and nothing network-related can run.
@@ -607,16 +608,18 @@ void App::handOver(quitflow::End end) {
 	}
 }
 
-void App::push(std::unique_ptr<Screen> s) {
+void App::push(std::unique_ptr<Screen> s, Transition t) {
 	if (fadeDir == 1) return; // a transition is already in progress
 	pendingPush = std::move(s);
+	fadeType = t;
 	fadeDir = 1;
 }
 
-void App::pop() {
+void App::pop(Transition t) {
 	if (fadeDir == 1 || stack.size() <= 1) return;
 	audio::play(audio::Sfx::Back);
 	pendingPop = true;
+	fadeType = t;
 	fadeDir = 1;
 }
 
@@ -624,6 +627,7 @@ bool App::resetTo(std::unique_ptr<Screen> s, bool openDevStart) {
 	if (fadeDir == 1) return false; // a transition is already fading out
 	pendingReset = std::move(s);
 	resetOpensDevStart = openDevStart;
+	fadeType = Transition::Fade;
 	fadeDir = 1;
 	return true;
 }
@@ -1781,6 +1785,9 @@ void App::run() {
 			perfphase::Scope ps(perfphase::Poll);
 			platform::poll(in, dt, gfx.width());
 		}
+#ifdef OPENSHOP_DEBUGTOOLS
+		if (opts.animDemo) animDemoTick(in);
+#endif
 		// The window's close button (PC) and the exit key chain: with a job in line this asks first; with none it leaves at once, as before.
 		if (in.quit) exitRequested(quitflow::Source::WindowClose);
 		{
@@ -1817,32 +1824,25 @@ void App::run() {
 		perfphase::Scope uiScope(perfphase::UiBegin);
 		if (netTest_ && netTest_->tick(dt)) quitRequested = true;
 
-		// Transitions: fade to white, swap screens, fade back in.
-		if (fadeDir != 0) {
-			fade += fadeDir * dt * 7.0f;
-			if (fadeDir == 1 && fade >= 1) {
-				fade = 1;
-				if (pendingReset) {
-					dropDialog();
-					stack.clear();
-					stack.push_back(std::move(pendingReset));
-					// Only the screen refreshCatalog() handed to resetTo becomes the recorded LoadingScreen.
-					loads.onStackReset(stack.front().get());
-					pendingPush.reset();
-					pendingPop = false;
-					if (resetOpensDevStart) openDevStartScreen();
-					resetOpensDevStart = false;
-					LOG("Screen stack reset: %d screen(s)%s", (int)stack.size(), loads.recordedScreen() ? " (the LoadingScreen)" : "");
-				}
-				if (pendingPop && stack.size() > 1) stack.pop_back();
-				if (pendingPush) stack.push_back(std::move(pendingPush));
+		// Transitions: fade to white, swap screens, fade back in (Transition::Cut swaps at once).
+		if (transition::step(fade, fadeDir, fadeType, dt)) {
+			if (pendingReset) {
+				dropDialog();
+				stack.clear();
+				stack.push_back(std::move(pendingReset));
+				// Only the screen refreshCatalog() handed to resetTo becomes the recorded LoadingScreen.
+				loads.onStackReset(stack.front().get());
+				pendingPush.reset();
 				pendingPop = false;
-				ui.resetFocusMemory();
-				fadeDir = -1;
-			} else if (fadeDir == -1 && fade <= 0) {
-				fade = 0;
-				fadeDir = 0;
+				if (resetOpensDevStart) openDevStartScreen();
+				resetOpensDevStart = false;
+				LOG("Screen stack reset: %d screen(s)%s", (int)stack.size(), loads.recordedScreen() ? " (the LoadingScreen)" : "");
 			}
+			if (pendingPop && stack.size() > 1) stack.pop_back();
+			if (pendingPush) stack.push_back(std::move(pendingPush));
+			pendingPop = false;
+			ui.resetFocusMemory();
+			transition::swapped(fadeDir, fadeType);
 		}
 		ui.inputEnabled = fadeDir == 0 && !quit_.pending(); // H2: while leaving, nothing under the "Finishing up..." dialog (or the frames before it) reacts
 		ui.setModalDepth(dialog ? 1 : 0);
@@ -1878,6 +1878,7 @@ void App::run() {
 		}
 		if (toasts_.showing()) drawToast(ui, toasts_.current(), toasts_.presence()); // no item, no layer: never takes focus or input
 		if (dialog) drawDialog();
+		drawFocusRing(ui); // over the screen and the dialog, under the white fade
 #ifdef OPENSHOP_DEBUGTOOLS
 		if (!gExitTestLabel.empty()) {
 			// Exit-test mode: which run this is. Top-left, 28 px from the left edge (inside the overscan margin), in the 14 px strip between the top bar's
@@ -1888,6 +1889,7 @@ void App::run() {
 #endif
 		if (fade > 0) gfx.fillRect({0, 0, (float)gfx.width(), (float)gfx.height()}, theme::white.withAlpha(fade));
 #ifdef OPENSHOP_DEBUGTOOLS
+		if (opts.animDemo) drawAnimDemo();
 		if (!opts.testText.empty()) drawTestText();
 #endif
 		if (settings_.debugOverlay) drawDebugOverlay(frameMs); // above dialogs, toasts and the fade
@@ -1930,6 +1932,9 @@ void App::run() {
 						return std::string(install::stateName(v.state)) + (v.stage && v.stage[0] ? std::string(" / ") + v.stage : std::string()) + (v.inCommit ? " (commit)" : "") + (v.internal ? " (internal job)" : "");
 				return {};
 			};
+#ifdef OPENSHOP_DEBUGTOOLS
+			if (opts.animDemo) animDemoFrame(rawMs);
+#endif
 			const bool slowFrame = rawMs > 60 || pf.phaseMs[perfphase::PerfBlock] > 60; // the second: the previous frame's perf lines took that long
 			if (phases) blockSums.add(pf, rawMs);
 			if (jw.open) {
@@ -2132,7 +2137,7 @@ void App::drawDialog() {
 		d.pointerMoved = true;
 	const bool armed = install::confirmArmed(SDL_GetTicks(), d.armAtMs);
 	float W = (float)gfx.width(), H = (float)gfx.height();
-	dialogAnim = approach(dialogAnim, 1.0f, 14.0f, ui.dt);
+	dialogAnim = approach(dialogAnim, 1.0f, theme::anim::kDialogRate, ui.dt);
 	float a = easeOutCubic(dialogAnim);
 
 	ui.pushLayer();
@@ -2260,6 +2265,7 @@ void App::drawDialog() {
 	ui.popLayer();
 
 	if (chosen >= 0) {
+		ui.clearPress(); // the next dialog's buttons have the same ids
 		auto cb = std::move(d.onChoose);
 		dialog.reset();
 		if (cb) cb(chosen);

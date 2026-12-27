@@ -33,6 +33,9 @@ public:
 	void setFallbackPath(std::string path);
 	void endFrame(); // evicts textures not used recently
 
+	// Gfx::mod for text: moves and fades what draw() draws.
+	DrawMod mod;
+
 	int width(Font f, int size, std::string_view s);
 	int lineHeight(Font f, int size);
 

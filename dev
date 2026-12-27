@@ -24,6 +24,7 @@
 #     --icons <base-url>                          fetch icons from <base-url>/<slug>/icon.png instead of the catalog's URLs (a local test server)
 #     --autorefresh[=| ]<ms>                      press Refresh by itself after Home has been up that long (no clicking needed; 0 = every time Home appears)
 #     --topbar all                                preview every top-bar action button (fake progress and badge)
+#     --animdemo                                  dev-only (M4 17 and 18, builds the DEBUGTOOLS variant by itself): the app plays its animations by itself in a loop, with a caption, on a throwaway card under build/animdemo (never ./sdcard), with the mock catalog; real input is ignored except HOME, which ends the demo. With --perf it logs "animperf:" lines. e.g. DOLPHIN_ARGS="-C Dolphin.Core.MMU=True" ./dev run --animdemo
 #     --testtext 1|entry|<text>                   dev-only (M4 14, builds the DEBUGTOOLS variant by itself): 1 = a panel over every screen with a built-in string of Latin, kana, kanji, Hangul and an emoji (drawn, cut and wrapped); <text> = the panel with that string; entry = no panel. With --mock any value also adds a Japanese app to the mock catalog (--screen detail:jp-test). Logs what the first use of the fallback font cost
 #     --perf                                      log draw / present / frame times and the texture count every 120 frames, and (M3 Increment 17) one line per stretch with a job in line: "perf: job window closed ... worst <ms>, over 50 ms, over 100 ms; heap in use start / peak / end; text textures max" (plus "perf: slow frame" lines for frames over 60 ms, and the install worker's stack high-water at exit). The queue-time free-space check logs "queue-time check for <slug> took <ms>" on every click. In a DEBUGTOOLS build (M3 Increment 18 Part 4) it also times every phase of the main loop (poll, jobs, log pump, draw, present, ...), the text textures made (and which strings), the main-thread file calls, lock waits and LOG() lines: a "perf: slow frame" line then ends with "where it went: ...", every 120 frames "perf: phases (avg/worst ms)" and "perf: N text textures created: ..." print, and a job window ends with its phase totals and the slow frames by cause. devstart key logmem=1 (DEBUGTOOLS) keeps the log in memory until a job window closes or the app exits, so the log file's card writes do not count
 #     --heapprobe                                 dev-only, once at startup: allocate 1 MB blocks until failure (cap 80 MB), log the MEM1/MEM2 split, the gap between them and sbrk before/peak/after, then free them. Not together with --stackprobe (then neither runs)
@@ -155,7 +156,7 @@ dkp() {
 # when DEBUGTOOLS changes, so the next plain ./dev run builds the normal variant again.
 probe_make_args() {
 	PROBE_ARGS=()
-	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_REPLACEANSWER" ]] || [[ "$OPT_INSTALL" == *,* ]] || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )) || [[ "$START_SCREEN" == widgets || "$START_SCREEN" == settingsend || "$START_SCREEN" == settingsreset ]] || [[ -n "$OPT_QUITAFTER$OPT_CLOSEAFTER$OPT_RESETAFTER$OPT_POWEROFFAFTER$OPT_TRIGGERAT$OPT_COMMITDELAYMS$OPT_COMMITWAITMS$OPT_EXITWATCH$OPT_EXITTEST$OPT_EXITPROBEHOLD$OPT_MUSICDEMO$OPT_TESTTEXT" ]]; then
+	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_REPLACEANSWER" ]] || [[ "$OPT_INSTALL" == *,* ]] || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )) || (( OPT_ANIMDEMO )) || [[ "$START_SCREEN" == widgets || "$START_SCREEN" == settingsend || "$START_SCREEN" == settingsreset ]] || [[ -n "$OPT_QUITAFTER$OPT_CLOSEAFTER$OPT_RESETAFTER$OPT_POWEROFFAFTER$OPT_TRIGGERAT$OPT_COMMITDELAYMS$OPT_COMMITWAITMS$OPT_EXITWATCH$OPT_EXITTEST$OPT_EXITPROBEHOLD$OPT_MUSICDEMO$OPT_TESTTEXT" ]]; then
 		case " $* " in *" DEBUGTOOLS="*) ;; *) PROBE_ARGS=(DEBUGTOOLS=1) ;; esac
 	fi
 }
@@ -363,6 +364,7 @@ devstart_text() {
 	(( OPT_AUTOREFRESHANY )) && echo "autorefreshany=1"
 	[[ -n "$OPT_TOPBAR" ]] && echo "topbar=$OPT_TOPBAR"
 	(( OPT_PERF )) && echo "perf=1"
+	(( OPT_ANIMDEMO )) && printf 'animdemo=1\nlogmem=1\n' # logmem: the demo is for watching, the log waits in memory
 	[[ -n "$OPT_TESTTEXT" ]] && echo "testtext=$OPT_TESTTEXT"
 	(( OPT_HEAPPROBE )) && echo "heapprobe=1"
 	(( OPT_STACKPROBE )) && echo "stackprobe=1"
@@ -464,8 +466,25 @@ apply_settings() {
 	done
 }
 
+# --animdemo (M4 17 and 18): everything runs on a card made here, under build/animdemo, never on ./sdcard or .dolphin/. It holds the mock
+# catalog's demo options and a few made-up installed apps, so Downloads and My apps have rows. Made anew at every launch.
+use_animdemo_card() {
+	(( OPT_ANIMDEMO )) || return 0
+	DOLPHIN_DIR="$ROOT/build/animdemo"
+	DOLPHIN_SYNC_DIR="$DOLPHIN_DIR/sdcard"
+	SD_DIR="$DOLPHIN_SYNC_DIR"
+	APP_DIR="$SD_DIR/apps/$TARGET"
+	OPT_MOCK=1
+	OPT_DEVJOBS="${OPT_DEVJOBS:-6}"
+	OPT_DEVJOBMS="${OPT_DEVJOBMS:-400}" # short: the card scan queues behind them, and My apps has no rows before it
+	rm -rf "$DOLPHIN_DIR"
+	mkdir -p "$APP_DIR"
+	python3 -I tools/make_fake_apps.py --root "$SD_DIR" --hand cavex:0.1 --hand flapwii:0.1 --hand DuckHunt:0.1 --hand ClassiCube:99 --hand SpaceCadetPinball:99 >/dev/null
+}
+
 prepare_sd() {
-	setup_sd_dirs
+	use_animdemo_card
+	(( OPT_ANIMDEMO )) || setup_sd_dirs
 	check_sd_size
 	mkdir -p "$APP_DIR"
 	install_meta "$APP_DIR/meta.xml" || return 1
@@ -517,7 +536,7 @@ launch_pc() {
 	info "Launching Linux build (Ctrl+C or close window to stop)"
 	OPENSHOP_DATA="$APP_DIR" OPENSHOP_START="$START_SCREEN" OPENSHOP_MOCK="$OPT_MOCK" \
 		OPENSHOP_OFFLINE="$OPT_OFFLINE" OPENSHOP_REFRESH="$OPT_REFRESH" OPENSHOP_FAIL="$OPT_FAIL" OPENSHOP_TOPBAR="$OPT_TOPBAR" \
-		OPENSHOP_MOCKDELAY="$OPT_MOCKDELAY" OPENSHOP_MOCKDROP="$OPT_MOCKDROP" OPENSHOP_MOCKBUMP="$OPT_MOCKBUMP" OPENSHOP_RATELIMIT="$OPT_RATELIMIT" OPENSHOP_CACHETTL="$OPT_CACHETTL" OPENSHOP_API="$OPT_API" OPENSHOP_ICONS="$OPT_ICONS" OPENSHOP_AUTOREFRESH="$OPT_AUTOREFRESH" OPENSHOP_AUTOREFRESHANY="$OPT_AUTOREFRESHANY" OPENSHOP_PERF="$OPT_PERF" OPENSHOP_TEST_TEXT="$OPT_TESTTEXT" OPENSHOP_HEAPPROBE="$OPT_HEAPPROBE" OPENSHOP_STACKPROBE="$OPT_STACKPROBE" \
+		OPENSHOP_MOCKDELAY="$OPT_MOCKDELAY" OPENSHOP_MOCKDROP="$OPT_MOCKDROP" OPENSHOP_MOCKBUMP="$OPT_MOCKBUMP" OPENSHOP_RATELIMIT="$OPT_RATELIMIT" OPENSHOP_CACHETTL="$OPT_CACHETTL" OPENSHOP_API="$OPT_API" OPENSHOP_ICONS="$OPT_ICONS" OPENSHOP_AUTOREFRESH="$OPT_AUTOREFRESH" OPENSHOP_AUTOREFRESHANY="$OPT_AUTOREFRESHANY" OPENSHOP_PERF="$OPT_PERF" OPENSHOP_ANIM_DEMO="$OPT_ANIMDEMO" OPENSHOP_TEST_TEXT="$OPT_TESTTEXT" OPENSHOP_HEAPPROBE="$OPT_HEAPPROBE" OPENSHOP_STACKPROBE="$OPT_STACKPROBE" \
 		OPENSHOP_COMMITPROBE="$OPT_COMMITPROBE" OPENSHOP_COMMITPROBE_FILES="$OPT_COMMITPROBE_FILES" OPENSHOP_COMMITPROBE_STACK="$OPT_COMMITPROBE_STACK" OPENSHOP_CLAIMPROBE="$OPT_CLAIMPROBE" \
 		OPENSHOP_NETTEST="$OPT_NETTEST" OPENSHOP_NETTESTBG="$OPT_NETTESTBG" OPENSHOP_NETTESTQUIT="$OPT_NETTESTQUIT" \
 		OPENSHOP_APPS_DEVICE="$OPT_APPSDEVICE" OPENSHOP_APPS_DEVICE_SWAP="$OPT_APPSDEVICESWAP" OPENSHOP_CONSOLE="$OPT_CONSOLE" OPENSHOP_DEVJOBS="$OPT_DEVJOBS" OPENSHOP_DEVJOBMS="$OPT_DEVJOBMS" OPENSHOP_DEVJOBFAIL="$OPT_DEVJOBFAIL" OPENSHOP_DEVJOBFAILFIRST="$OPT_DEVJOBFAILFIRST" OPENSHOP_DEVJOBASK="$OPT_DEVJOBASK" OPENSHOP_REPLACE_ANSWER="$OPT_REPLACEANSWER" OPENSHOP_DEVJOBCOMMIT="$OPT_DEVJOBCOMMIT" OPENSHOP_DEVJOBSLUG="$OPT_DEVJOBSLUG" OPENSHOP_DEVJOBFAILKIND="$OPT_DEVJOBFAILKIND" OPENSHOP_DEVTOAST="$OPT_DEVTOAST" OPENSHOP_DEV_INSTALL="$OPT_INSTALL" OPENSHOP_TEST_BAD_MD5="$OPT_BADMD5" OPENSHOP_UNDECLARED="$OPT_UNDECLARED" OPENSHOP_STALEMD5="$OPT_STALEMD5" OPENSHOP_DEV_DELETE="$OPT_DELETE" OPENSHOP_DEV_UPDATEALL="$OPT_UPDATEALL" OPENSHOP_DELETE_STEP_MS="$OPT_DELETESTEPMS" OPENSHOP_DELETE_ABORT="$OPT_DELETEABORT" OPENSHOP_QUIT_AFTER="$OPT_QUITAFTER" OPENSHOP_CLOSE_AFTER="$OPT_CLOSEAFTER" OPENSHOP_RESET_AFTER="$OPT_RESETAFTER" OPENSHOP_POWEROFF_AFTER="$OPT_POWEROFFAFTER" OPENSHOP_TRIGGER_AT="$OPT_TRIGGERAT" OPENSHOP_COMMIT_DELAY_MS="$OPT_COMMITDELAYMS" OPENSHOP_COMMIT_WAIT_MS="$OPT_COMMITWAITMS" OPENSHOP_STEP_MS="$OPT_STEPMS" OPENSHOP_EXIT_WATCH="$OPT_EXITWATCH" OPENSHOP_EXIT_TEST="$OPT_EXITTEST" OPENSHOP_EXIT_PROBE_HOLD="$OPT_EXITPROBEHOLD" OPENSHOP_AUDIO_BUF="$OPT_AUDIOBUF" OPENSHOP_MUSIC_RAM="$OPT_MUSICRAM" OPENSHOP_MUSIC_DEMO="$OPT_MUSICDEMO" "$PC_BIN" &
@@ -689,7 +708,7 @@ headers() {
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 
 cmd="${1:-}"; shift || true
-START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_TESTTEXT=""; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_CONSOLE=""; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_REPLACEANSWER=""; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0; OPT_QUITAFTER=""; OPT_CLOSEAFTER=""; OPT_RESETAFTER=""; OPT_POWEROFFAFTER=""; OPT_TRIGGERAT=""; OPT_COMMITDELAYMS=""; OPT_COMMITWAITMS=""; OPT_STEPMS=""; OPT_AUDIOBUF=""; OPT_MUSICRAM=""; OPT_MUSICDEMO=""; OPT_EXITWATCH=""; OPT_EXITPROBEHOLD=""; OPT_EXITTEST=""; OPT_SETTINGS=()
+START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_ANIMDEMO=0; OPT_TESTTEXT=""; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_CONSOLE=""; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_REPLACEANSWER=""; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0; OPT_QUITAFTER=""; OPT_CLOSEAFTER=""; OPT_RESETAFTER=""; OPT_POWEROFFAFTER=""; OPT_TRIGGERAT=""; OPT_COMMITDELAYMS=""; OPT_COMMITWAITMS=""; OPT_STEPMS=""; OPT_AUDIOBUF=""; OPT_MUSICRAM=""; OPT_MUSICDEMO=""; OPT_EXITWATCH=""; OPT_EXITPROBEHOLD=""; OPT_EXITTEST=""; OPT_SETTINGS=()
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--screen)
@@ -707,6 +726,7 @@ while [[ $# -gt 0 ]]; do
 		--offline) OPT_OFFLINE=1; shift ;;
 		--refresh) OPT_REFRESH=1; shift ;;
 		--perf)    OPT_PERF=1; shift ;;
+		--animdemo) OPT_ANIMDEMO=1; shift ;;
 		--testtext) [[ -n "${2:-}" ]] || { err "--testtext: needs 1, entry or a string"; exit 1; }; OPT_TESTTEXT="$2"; shift 2 ;;
 		--heapprobe)  OPT_HEAPPROBE=1; shift ;;
 		--stackprobe) OPT_STACKPROBE=1; shift ;;

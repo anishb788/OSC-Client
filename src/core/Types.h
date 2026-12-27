@@ -33,6 +33,12 @@ struct Rect {
 	float bottom() const { return y + h; }
 };
 
+// How everything drawn is moved and faded while an entrance or a page slide runs (Gfx::mod and Text::mod). Layout pixels; hit areas
+// are not moved.
+struct DrawMod {
+	float dx = 0, dy = 0, alpha = 1;
+};
+
 // Frame-rate independent exponential approach toward a target.
 inline float approach(float cur, float target, float speed, float dt) {
 	float k = 1.0f - std::exp(-speed * dt);

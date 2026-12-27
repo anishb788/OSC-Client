@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Host test for Ui's D-pad focus hand-over (M3 Increment 13 review round 2, M2): a dialog button focused with focusForDpad() keeps the focus while a
 // Wii Remote pointer rests and jitters inside the 8 px dead zone, and a real move still takes the focus over. Ui.cpp only; Gfx and Text are never used.
+// M4 Increments 17 and 18: the animation curves (ui/Anim.h), the screen fade's step (ui/Transition.h), Ui's press squash and moving focus ring,
+// and that with Ui::animate off (theme::anim::kAnimations = false) neither happens.
 #include <cmath>
 
 #include "Check.h"
 #include "audio/Audio.h"
+#include "ui/Anim.h"
+#include "ui/Transition.h"
 #include "ui/Ui.h"
 
 namespace audio {
@@ -87,9 +91,288 @@ void testNoPointerStillAnchorsFar() {
 	f.dialogFrame(f.base(250, 150, true)); // the pointer appears: its first movement takes the focus (as before)
 	CHECK(!f.ui.focused(f.button) && f.ui.pointerMode());
 }
+// ---- M4 Increments 17 and 18 ------------------------------------------------------------------------------------------
+
+bool rest(const DrawMod& m) { return m.dx == 0 && m.dy == 0 && m.alpha == 1; }
+
+void testEntranceCurve() {
+	namespace t = theme::anim;
+	for (int i = 0; i < 6; i++) {
+		const float start = t::kEntranceStaggerSec * i;
+		const DrawMod first = anim::entrance(start, i);
+		CHECK(first.alpha == 0 && first.dy == t::kEntranceRise && first.dx == 0);
+		CHECK(rest(anim::entrance(start + t::kEntranceSec + 0.001f, i))); // exactly at rest, not nearly
+		float alpha = 0, dy = t::kEntranceRise;
+		bool monotone = true;
+		for (int k = 0; k <= 20; k++) { // no overshoot: only towards the resting place
+			const DrawMod m = anim::entrance(start + t::kEntranceSec * k / 20.0f, i);
+			monotone = monotone && m.alpha >= alpha && m.dy <= dy && m.dy >= 0 && m.alpha <= 1;
+			alpha = m.alpha;
+			dy = m.dy;
+		}
+		CHECK(monotone);
+	}
+	CHECK(rest(anim::entrance(1e9f, 0))); // "long ago" (a page turned during the entrance)
+	// Every row of the longest page is in place within 300 ms.
+	CHECK(t::kEntranceStaggerSec * 5 + t::kEntranceSec <= 0.3f);
+}
+
+void testPageSlideCurve() {
+	namespace t = theme::anim;
+	for (int dir : {1, -1}) {
+		const anim::PageSlide a = anim::pageSlide(0.0f, dir);
+		CHECK(!a.done && a.out.dx == 0 && a.out.alpha == 1 && a.in.alpha == 0 && a.in.dx == dir * t::kSlideTravel);
+		bool sane = true;
+		for (int k = 1; k < 20; k++) {
+			const anim::PageSlide s = anim::pageSlide(t::kSlideSec * k / 20.0f, dir);
+			sane = sane && !s.done && s.out.dx * dir <= 0 && s.in.dx * dir >= 0 && s.out.dy == 0 && s.in.dy == 0;
+			sane = sane && !(s.out.alpha > 0.5f && s.in.alpha > 0.5f); // two rows of text are never both strong
+		}
+		CHECK(sane);
+		const anim::PageSlide z = anim::pageSlide(t::kSlideSec, dir);
+		CHECK(z.done && rest(z.in));
+	}
+	CHECK(anim::pageSlide(0.0f, 0).done);
+}
+
+void testSquashCurve() {
+	CHECK(anim::squash(0) == 1);
+	CHECK(anim::squash(theme::anim::kPressSec / 2) > 0 && anim::squash(theme::anim::kPressSec / 2) < 0.5f);
+	CHECK(anim::squash(theme::anim::kPressSec) == 0 && anim::squash(10) == 0 && anim::squash(-1) == 0);
+}
+
+// The fade's step does what App::run did before it: +-7 a second, swap at white.
+void testScreenFade() {
+	float level = 0, old = 0;
+	int dir = 1, oldDir = 1, swaps = 0, frames = 0;
+	bool same = true;
+	while (dir != 0 && frames < 100) {
+		if (transition::step(level, dir, Transition::Fade, 1.0f / 60)) {
+			swaps++;
+			CHECK(level == 1 && dir == 1); // push / pop are still refused while the caller swaps
+			transition::swapped(dir, Transition::Fade);
+		}
+		old += oldDir * (1.0f / 60) * 7.0f;
+		if (oldDir == 1 && old >= 1) { old = 1; oldDir = -1; }
+		else if (oldDir == -1 && old <= 0) { old = 0; oldDir = 0; }
+		same = same && level == old && dir == oldDir;
+		frames++;
+	}
+	CHECK(same && swaps == 1 && level == 0 && dir == 0);
+	level = 0;
+	dir = 1;
+	CHECK(transition::step(level, dir, Transition::Cut, 1.0f / 60));
+	transition::swapped(dir, Transition::Cut);
+	CHECK(dir == 0 && level == 0); // the new screen is there, no white
+	CHECK(!transition::step(level, dir, Transition::Fade, 1.0f / 60));
+}
+
+// Three items in a column, driven by the D-pad and the pointer.
+struct Column {
+	Ui ui{*reinterpret_cast<Gfx*>(g_gfxMem), *reinterpret_cast<Text*>(g_textMem)};
+	const Id id[3] = {makeId("c0"), makeId("c1"), makeId("c2")};
+	const Rect r[3] = {{40, 40, 300, 40}, {40, 140, 300, 40}, {60, 240, 100, 40}};
+	Rect card[3] = {r[0], r[1], r[2]};       // what is drawn for each (noteRing)
+	std::optional<Rect> band[3];            // the scrolled list's clip, when in one
+	bool dialog = false;                    // a dialog is drawn during this frame (App opens it while the screen draws)
+	int activated = -1;
+
+	explicit Column(bool animate) { ui.animate = animate; }
+	void frame(Input in = {}) {
+		ui.beginFrame(in, 1.0f / 60);
+		activated = -1;
+		for (int i = 0; i < 3; i++) {
+			if (ui.item(id[i], r[i])) activated = i;
+			ui.noteRing(id[i], card[i], i == 2 ? 20.0f : 12.0f, band[i]);
+		}
+		ui.setDefaultFocus(id[0]);
+		if (dialog) {
+			ui.pushLayer();
+			ui.popLayer();
+		}
+	}
+	void press(uint32_t b) {
+		Input in;
+		in.pressed = in.repeat = b;
+		frame(in);
+	}
+};
+
+void testRingMoves() {
+	Column c(true);
+	Ui::Ring ring;
+	c.frame();
+	c.press(BTN_DOWN); // the D-pad appears: the default is focused, nothing travels
+	CHECK(c.ui.focused(c.id[0]) && !c.ui.movingRing(ring));
+	for (int i = 0; i < 60; i++) c.frame();
+	CHECK(c.ui.hover(c.id[0]) > 0.99f);
+	c.press(BTN_DOWN);
+	CHECK(c.ui.focused(c.id[1]) && c.ui.movingRing(ring));
+	CHECK(ring.r.y > c.r[0].y && ring.r.y < c.r[1].y && ring.alpha > 0.9f); // on its way
+	const float early = c.ui.hover(c.id[1]);
+	float y = ring.r.y;
+	bool forward = true;
+	int frames = 1;
+	for (; frames < 60; frames++) {
+		c.frame();
+		if (!c.ui.movingRing(ring)) break;
+		forward = forward && ring.r.y >= y && ring.r.y <= c.r[1].y;
+		y = ring.r.y;
+	}
+	CHECK(forward);
+	CHECK(frames >= 6 && frames <= 10); // about 140 ms
+	CHECK(early < 0.25f);               // the destination's own ring grows with the travelling one (about 0.55 by itself after a frame)
+	// Arrived: hover() is exactly what it is without the ring.
+	Column off(false);
+	off.frame();
+	off.press(BTN_DOWN);
+	for (int i = 0; i < 60; i++) off.frame();
+	off.press(BTN_DOWN);
+	CHECK(!off.ui.movingRing(ring));
+	for (int i = 0; i < frames; i++) off.frame();
+	CHECK(c.ui.hover(c.id[1]) == off.ui.hover(c.id[1]));
+	// The shape goes to the destination's too.
+	c.press(BTN_DOWN);
+	for (int i = 0; i < 6; i++) c.frame();
+	CHECK(c.ui.movingRing(ring) && ring.radius > 12 && ring.radius <= 20 && ring.r.w < c.r[1].w);
+}
+
+void testRingStops() {
+	Column c(true);
+	Ui::Ring ring;
+	c.frame();
+	c.press(BTN_DOWN);
+	c.press(BTN_DOWN);
+	CHECK(c.ui.movingRing(ring));
+	Input p; // the pointer takes over mid-way
+	p.pointerValid = p.pointerMoved = true;
+	p.px = 500;
+	p.py = 400;
+	c.frame(p);
+	CHECK(!c.ui.movingRing(ring));
+	p.px = 100;
+	p.py = 260; // hovering with the pointer never starts one
+	c.frame(p);
+	CHECK(c.ui.focused(c.id[2]) && !c.ui.movingRing(ring));
+	c.press(BTN_UP);
+	CHECK(c.ui.movingRing(ring));
+	c.ui.resetFocusMemory(); // a screen change
+	CHECK(!c.ui.movingRing(ring));
+}
+
+// A press while the ring is still travelling goes to the item that has the focus, not to where the ring is.
+void testConfirmDuringRingMove() {
+	Column c(true);
+	c.frame();
+	c.press(BTN_DOWN);
+	c.press(BTN_DOWN);
+	c.press(BTN_CONFIRM);
+	CHECK(c.activated == 1);
+}
+
+// The ring goes around what is drawn, not around the D-pad's rect: a card whose item reaches the screen's bottom (Help, Licenses), a
+// row whose item stops short of its pill (My apps).
+void testRingShape() {
+	Column c(true);
+	c.card[1] = {30, 130, 360, 60};
+	Ui::Ring ring;
+	c.frame();
+	c.press(BTN_DOWN);
+	c.press(BTN_DOWN);
+	float w = 0, h = 0;
+	for (int i = 0; i < 20 && c.ui.movingRing(ring); i++) {
+		CHECK(ring.r.y <= c.card[1].y && ring.r.w <= c.card[1].w);
+		w = ring.r.w;
+		h = ring.r.h;
+		c.frame();
+	}
+	CHECK(w > c.r[1].w + 40 && h > c.r[1].h + 10); // it ended on the card
+	// And leaves from the card.
+	c.press(BTN_DOWN);
+	CHECK(c.ui.movingRing(ring) && ring.r.w > 260); // one frame from the 360 wide card; from the 300 wide item it would be under 240
+}
+
+// Between rows of a scrolled list the ring is cut at the band; from a button outside it, it is not.
+void testRingClip() {
+	Column c(true);
+	const Rect view{0, 30, 640, 130}; // the second row hangs below it
+	c.band[0] = c.band[1] = view;
+	Ui::Ring ring;
+	c.frame();
+	c.press(BTN_DOWN);
+	c.press(BTN_DOWN);
+	CHECK(c.ui.movingRing(ring) && ring.clip && ring.clip->y == view.y && ring.clip->h == view.h);
+	c.press(BTN_DOWN); // to the third item, which is in no band
+	CHECK(c.ui.movingRing(ring) && !ring.clip);
+	c.press(BTN_UP); // and back into the band from outside it
+	CHECK(c.ui.movingRing(ring) && !ring.clip);
+}
+
+// A dialog that opens while the ring travels: not over it, neither in the frame it opens nor later.
+void testRingUnderDialog() {
+	Column c(true);
+	Ui::Ring ring;
+	c.frame();
+	c.press(BTN_DOWN);
+	c.press(BTN_DOWN);
+	CHECK(c.ui.movingRing(ring));
+	c.dialog = true;
+	c.frame();
+	CHECK(!c.ui.movingRing(ring));
+	c.ui.setModalDepth(1);
+	c.frame();
+	CHECK(!c.ui.movingRing(ring));
+}
+
+// A direction held on a list: the first page turn slides, the repeats that arrive while a slide would still run cut.
+void testHeldPageTurns() {
+	double last = -1e9, now = 10;
+	const auto turn = [&](double wait) {
+		now += wait;
+		const int dir = anim::turnDir((float)(now - last), 1);
+		last = now;
+		return dir;
+	};
+	CHECK(turn(0) == 1);
+	CHECK(turn(0.4) == 1); // the first repeat: the slide before it is over
+	bool cut = true;
+	for (int i = 0; i < 6; i++) cut = cut && turn(0.085) == 0; // every one, not every other one
+	CHECK(cut);
+	CHECK(turn(theme::anim::kSlideSec + 0.01) == 1);
+	CHECK(anim::turnDir(0.05f, -1) == 0 && anim::pageSlide(0.0f, 0).done);
+}
+
+void testSquash() {
+	Column c(true), off(false);
+	for (Column* k : {&c, &off}) {
+		k->frame();
+		k->press(BTN_DOWN);
+		CHECK(k->ui.squash(k->id[0]) == 0);
+		k->press(BTN_CONFIRM);
+		CHECK(k->activated == 0); // the same with and without animations
+	}
+	CHECK(c.ui.squash(c.id[0]) == 1 && c.ui.squash(c.id[1]) == 0 && off.ui.squash(off.id[0]) == 0);
+	for (int i = 0; i < 9; i++) c.frame(); // 150 ms
+	CHECK(c.ui.squash(c.id[0]) == 0);
+	c.press(BTN_CONFIRM);
+	c.ui.clearPress();
+	CHECK(c.ui.squash(c.id[0]) == 0);
+}
 } // namespace
 
 int main() {
+	testEntranceCurve();
+	testPageSlideCurve();
+	testSquashCurve();
+	testScreenFade();
+	testRingMoves();
+	testRingStops();
+	testRingShape();
+	testRingClip();
+	testRingUnderDialog();
+	testHeldPageTurns();
+	testConfirmDuringRingMove();
+	testSquash();
 	testJitterKeepsDpadFocus();
 	testMoveJustPastDeadZone();
 	testNoPointerStillAnchorsFar();

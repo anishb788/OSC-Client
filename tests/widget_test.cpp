@@ -824,6 +824,33 @@ void testRowIconsDraw() {
 	}
 }
 
+// The moving ring between two Settings rows is cut at the rows' band, so it never crosses a bar while the list scrolls to the row.
+void testSettingRowRingClip() {
+	using namespace settingsrows;
+	Env env;
+	env.ui.animate = true;
+	bool on = false;
+	const SettingRow row = musicRow(&on, true);
+	const Rect r1{51, 320, 538, 76}, r2{51, 404, 538, 76}; // the second is under the bottom bar
+	const Rect band{0, 56, 640, 416 - 56};
+	const Id a = makeId("test:ring1"), b = makeId("test:ring2");
+	auto step = [&](uint32_t button) {
+		Input in;
+		in.pressed = in.repeat = button;
+		env.ui.beginFrame(in, 1.0f / 60);
+		settingRow(env.ui, a, r1, row, band);
+		settingRow(env.ui, b, r2, row, band);
+		env.ui.setDefaultFocus(a);
+		env.t.endFrame();
+	};
+	step(0);
+	step(BTN_DOWN);
+	step(BTN_DOWN);
+	Ui::Ring ring;
+	CHECK(env.ui.focused(b) && env.ui.movingRing(ring));
+	CHECK(ring.clip && ring.clip->y == band.y && ring.clip->h == band.h);
+}
+
 void testSettingRowViewBand() {
 	using namespace settingsrows;
 	Env env;
@@ -1411,6 +1438,29 @@ void testListFocusKept() {
 }
 } // namespace
 
+// M4 Increment 18: a row or pill drawn moved (an entrance, a page slide) is still hit at its resting place, and only there; a press during
+// the movement activates it.
+void testPosedHitArea() {
+	Env env;
+	const Rect r{100, 100, 160, 40};
+	const Id id = makeId("posed:pill");
+	const auto frame = [&](float px, float py, bool press) {
+		Input in;
+		in.pointerValid = in.pointerMoved = true;
+		in.px = px;
+		in.py = py;
+		if (press) in.pressed = BTN_CONFIRM;
+		env.ui.beginFrame(in, 1.0f / 60);
+		const PosedDraw posed(env.ui, {72, 10, 0.3f});
+		return pillButton(env.ui, id, r, "Label");
+	};
+	frame(110, 120, false);
+	CHECK(frame(110, 120, true)); // the resting place, though the pill is drawn 72 px to the right
+	frame(300, 130, false);
+	CHECK(!frame(300, 130, true)); // where it is drawn right now
+	CHECK(env.g.mod.dx == 0 && env.g.mod.alpha == 1 && env.t.mod.dy == 0); // the scope put it back
+}
+
 int main() {
 	testTextSizeRoles();
 	testFitPt();
@@ -1450,11 +1500,13 @@ int main() {
 	testCreditsAndLicenses();
 	testSettingRowInput();
 	testSettingRowViewBand();
+	testSettingRowRingClip();
 	testRowIconsDraw();
 	testSwitchKnobGlides();
 	testStepAndCycle();
 	testPlayerTextFits();
 	testVolumeRow();
 	testPlayerGrid();
+	testPosedHitArea();
 	return checkReport("widget_test");
 }

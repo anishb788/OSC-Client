@@ -170,7 +170,14 @@ int Text::draw(Font f, int size, std::string_view s, float x, float y, Color c, 
 	return e->w;
 }
 
+int Text::fitPt(Font f, int size, std::string_view s, float room) {
+	if (!textsize::large() || width(f, size, s) <= (int)room) return size;
+	const int normal = textsize::normalPt(size);
+	return width(f, normal, s) <= (int)room ? normal : size;
+}
+
 void Text::drawIn(Font f, int size, std::string_view s, Rect rc, Color c, Align a) {
+	size = fitPt(f, size, s, rc.w);
 	std::string fit = ellipsize(f, size, s, (int)rc.w);
 	float y = rc.cy() - lineHeight(f, size) / 2.0f;
 	float x = a == Align::Left ? rc.x : a == Align::Center ? rc.cx() : rc.right();
@@ -195,8 +202,8 @@ std::string Text::ellipsize(Font f, int size, std::string_view s, int maxW) {
 	return out + std::string(dots);
 }
 
-std::vector<std::string> Text::wrap(Font f, int size, std::string_view s, int maxW, int maxLines) {
-	textwrap::Wrapper w([&](std::string_view t) { return width(f, size, t); }, s, maxW, maxLines > 0 ? (size_t)maxLines : 0);
+std::vector<std::string> Text::wrap(Font f, int size, std::string_view s, int maxW, int maxLines, bool measureWhole) {
+	textwrap::Wrapper w([&](std::string_view t) { return width(f, size, t); }, s, maxW, maxLines > 0 ? (size_t)maxLines : 0, measureWhole);
 	w.step();
 	std::vector<std::string> lines = w.lines();
 	if (w.truncated() && !lines.empty()) lines.back() = ellipsize(f, size, lines.back() + " …", maxW);

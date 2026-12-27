@@ -2,6 +2,7 @@
 #include "audio/Audio.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
+#include "ui/Paging.h"
 #include "ui/Widgets.h"
 
 using textsize::Role;
@@ -38,7 +39,7 @@ public:
 			base = source(app.catalog);
 			resort();
 		}
-		int pages = std::max(1, ((int)apps.size() + kPerPage - 1) / kPerPage);
+		int pages = paging::pageCount((int)apps.size(), perPage());
 		page = std::clamp(page, 0, pages - 1);
 
 		std::string sub = formatCount((uint32_t)apps.size()) + (apps.size() == 1 ? " app" : " apps");
@@ -65,12 +66,12 @@ public:
 
 		// Rows.
 		float listTop = y + 32 + 14, listBottom = H - theme::bottomBarH - 10;
-		float rowGap = 8, rowH = std::floor((listBottom - listTop - rowGap * (kPerPage - 1)) / kPerPage);
+		float rowGap = 8, rowH = std::floor((listBottom - listTop - rowGap * (perPage() - 1)) / perPage());
 		slide = approach(slide, 0.0f, 18.0f, ui.dt);
 		float dx = slide * 60;
 
-		int first = page * kPerPage;
-		int shown = std::min(kPerPage, (int)apps.size() - first);
+		int first = page * perPage();
+		int shown = std::min(perPage(), (int)apps.size() - first);
 		if (apps.empty()) {
 			ui.t.drawIn(Font::Medium, textsize::pt(Role::Emphasis), emptyMessage, {side, listTop, W - 2 * side, rowH * 2}, theme::textMuted,
 			            Align::Center);
@@ -114,7 +115,7 @@ public:
 	}
 
 private:
-	static constexpr int kPerPage = 5;
+	static int perPage() { return paging::listPerPage(); }
 
 	// Always sort a copy of the original (relevance) order, so SortMode::Relevance can return to it.
 	void resort() {
@@ -150,18 +151,18 @@ private:
 			const float cw = chipWidth(ui, label, !upd);
 			if (textW - cw - 8 >= 60) {
 				nameW = std::min(textW, textW - cw - 8);
-				const float cx = tx + std::min((float)ui.t.width(Font::Bold, textsize::pt(Role::Emphasis), a.name), nameW) + 8;
-				drawChip(ui, cx, g.y + 6, label, upd ? theme::orange : theme::ok, upd ? std::nullopt : std::optional<Icon>(Icon::Check));
+				const float cx = tx + std::min((float)ui.t.width(Font::Bold, ui.t.fitPt(Font::Bold, textsize::pt(Role::Emphasis), a.name, nameW), a.name), nameW) + 8;
+				drawChip(ui, cx, g.y + textsize::box(6, 7), label, upd ? theme::orange : theme::ok, upd ? std::nullopt : std::optional<Icon>(Icon::Check));
 			}
 		}
-		// Increment 9: the row is a fixed height; the line boxes and their y offsets are not line heights at Normal.
-		ui.t.drawIn(Font::Bold, textsize::pt(Role::Emphasis), a.name, {tx, g.y + 5, nameW, 24}, theme::text);
-		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), a.author + "  ·  " + a.shortDesc, {tx, g.y + 28, textW, (float)ui.t.lineHeight(Font::Medium, textsize::pt(Role::Hint))}, theme::textMuted);
+		// The line boxes are offsets in the row, each with a Large text value (at Normal they are not line heights).
+		ui.t.drawIn(Font::Bold, textsize::pt(Role::Emphasis), a.name, {tx, g.y + textsize::box(5, 3), nameW, textsize::box(24, 30)}, theme::text);
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), a.author + "  ·  " + a.shortDesc, {tx, g.y + textsize::box(28, 36), textW, (float)ui.t.lineHeight(Font::Medium, textsize::pt(Role::Hint))}, theme::textMuted);
 
 		float rx = g.right() - 14;
-		ui.t.drawIn(Font::Bold, textsize::pt(Role::Body), formatSize(a.archiveSize), {rx - rightW, g.y + 6, rightW, 22}, theme::text, Align::Right);
+		ui.t.drawIn(Font::Bold, textsize::pt(Role::Body), formatSize(a.archiveSize), {rx - rightW, g.y + textsize::box(6, 5), rightW, textsize::box(22, 27)}, theme::text, Align::Right);
 		std::string sub = a.version.empty() ? std::string() : (a.version[0] == 'v' ? a.version : "v" + a.version);
-		ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), sub, {rx - rightW, g.y + 28, rightW, 20}, theme::textMuted, Align::Right);
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), sub, {rx - rightW, g.y + textsize::box(28, 36), rightW, textsize::box(20, 24)}, theme::textMuted, Align::Right);
 		if (a.hasFlag("WRITES_TO_NAND")) {
 			ui.g.icon(Icon::Warning, {rx - rightW - 4, g.y + 8, 16, 16}, theme::warn);
 		}

@@ -38,4 +38,15 @@ if [[ -n "$hits" ]]; then
 	echo "textsize_check: FAILED - write font sizes as textsize::pt(textsize::Role::...) (src/gfx/TextSize.h)"
 	exit 1
 fi
-echo "textsize_check: no literal font size outside gfx/TextSize.h"
+# M4 Increment 9, the start-up order: "Text size" is applied once, after the settings are loaded and before the Text object (which measures) starts and before
+# the first screen exists. Line numbers in App.cpp, and no other caller of setScale() anywhere.
+if [[ -f "$SRC/App.cpp" ]]; then
+	line() { grep -nE "$1" "$SRC/App.cpp" | grep -vE '^[0-9]+:[[:space:]]*//' | head -n1 | cut -d: -f1; }
+	load="$(line 'settings_ = Settings::load\(')"; set_="$(line 'textsize::setScale\(')"; text="$(line 'text\.init\(')"; first="$(line 'makeLoadingScreen\(startup\)')"
+	others="$(grep -rnE '(^|[^A-Za-z0-9_])setScale\(' --include='*.cpp' --include='*.h' --exclude=TextSize.h --exclude-dir=third_party "$SRC" | grep -c .)"
+	if [[ -z "$load" || -z "$set_" || -z "$text" || -z "$first" || "$others" != 1 ]] || ! (( load < set_ && set_ < text && text < first )); then
+		echo "textsize_check: FAILED - App.cpp must call textsize::setScale() once, after Settings::load and before text.init and the first screen (load=$load setScale=$set_ text.init=$text screen=$first calls=$others)"
+		exit 1
+	fi
+fi
+echo "textsize_check: no literal font size outside gfx/TextSize.h; the text size is applied at start-up"

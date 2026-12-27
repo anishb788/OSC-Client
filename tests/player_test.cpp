@@ -4,6 +4,7 @@
 
 #include "Check.h"
 #include "core/Input.h"
+#include "gfx/TextSize.h"
 #include "ui/PlayerModel.h"
 
 using player::Ctl;
@@ -91,6 +92,11 @@ static void testGrid() {
 }
 
 int main() {
+	// M4 Increment 9: the layout rules hold with Large text too (a wider column at 4:3, a taller name box, wider volume labels).
+	textsize::setScale(textsize::kLargeScale);
+	testLayout();
+	testSlider();
+	textsize::setScale(1.0f);
 	testLayout();
 	testSlider();
 	testControls();

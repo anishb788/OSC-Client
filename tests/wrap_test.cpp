@@ -3,6 +3,8 @@
 #include <string>
 #include <vector>
 
+#include <algorithm>
+
 #include "gfx/Wrap.h"
 
 static int failures = 0;
@@ -132,7 +134,32 @@ static void testIncremental() {
 	while (!w3.step([] { return true; })) { CHECK(w3.lines().size() >= prev); prev = w3.lines().size(); }
 }
 
+// M4 Increment 9: a real line can be wider than its words' sum. With Large text the line near the edge is measured whole, so it
+// stays inside; at Normal, and with measureWhole off, the sum alone decides (Normal's line breaks do not move).
+static void testMeasureWhole() {
+	// Every space in a whole string costs 3 px more than the space measured on its own.
+	const auto width = [](std::string_view s) { return (int)s.size() * 10 + (s.size() > 1 ? 3 * (int)std::count(s.begin(), s.end(), ' ') : 0); };
+	const std::string text = "aa bb cc dd";   // the sum is 110, the whole line 119
+	const auto lines = [&](size_t n, bool whole) {
+		Wrapper w(width, text, 112, n, whole);
+		w.step();
+		return w.lines().size();
+	};
+	CHECK(lines(0, false) == 1);
+	CHECK(lines(0, true) == 2);
+	Wrapper normal(width, text, 112);
+	normal.step();
+	CHECK(normal.lines().size() == 1);
+	textsize::setScale(textsize::kLargeScale);
+	Wrapper large(width, text, 112);
+	large.step();
+	textsize::setScale(1.0f);
+	CHECK(large.lines().size() == 2);
+	for (const std::string& l : large.lines()) CHECK(width(l) <= 112);
+}
+
 int main() {
+	testMeasureWhole();
 	testBasic();
 	testHardBreak();
 	testGlyphWiderThanLine();

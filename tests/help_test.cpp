@@ -93,7 +93,7 @@ void testWording() {
 	CHECK(tr.find("If you need the app now, turning off Check downloads installs the file anyway.") != std::string::npos);
 	CHECK(inst.find("Check downloads") == std::string::npos); // only Troubleshooting mentions the setting (C4)
 	for (const char* need : {"Install anyway", "Update anyway", "Up next", "Finished", "the download arrow", "the circular arrows",
-	                         "My settings are forgotten", "also keeps files in a folder this app needs", "can't be removed completely",
+	                         "My settings are forgotten", "Text is hard to read", "set Text size to Large", "also keeps files in a folder this app needs", "can't be removed completely",
 	                         "has no saved copy of the catalog", "queues the updates"})
 		CHECK((inst + tr).find(need) != std::string::npos);
 	for (const char* need : {"bgm.mp3", "apps/OpenShop/music", "200 tracks", "16 MB", "from 0 to 10", "Open Settings, then Music", "previous track",
@@ -201,5 +201,10 @@ int main() {
 	testLayout(362 - 28 - scrollpane::kScrollGap);
 	testLayout(576 - 28 - scrollpane::kScrollGap);
 	testScrollAndTable();
+	// M4 Increment 9: the same layout rules with Large text.
+	textsize::setScale(textsize::kLargeScale);
+	testLayout(362 - 28 - scrollpane::kScrollGap);
+	testLayout(576 - 28 - scrollpane::kScrollGap);
+	textsize::setScale(1.0f);
 	return checkReport("help_test");
 }

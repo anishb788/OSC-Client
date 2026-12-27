@@ -38,6 +38,17 @@ std::optional<musiclib::PlayMode> readPlayMode(const Ini& d) {
 	return m;
 }
 
+// textSize: "normal" or "large" in any case; true = large.
+std::optional<bool> readTextSize(const Ini& d) {
+	auto v = d.get("textSize");
+	if (!v) return std::nullopt;
+	const std::string t = ini::lower(ini::trim(*v));
+	if (t == "large") return true;
+	if (t == "normal") return false;
+	LOG("Settings: textSize=%s is not normal or large, using the default (normal)", v->c_str());
+	return std::nullopt;
+}
+
 // "sd" or "usb" in any case, as the lower-case text to store; empty if it is neither.
 std::string deviceOf(const Ini& d) {
 	auto v = d.get("appsDevice");
@@ -99,10 +110,11 @@ Settings Settings::load(const std::string& dataDir, const FileOps& ops) {
 		if (auto b = readBool(s.doc_, "showDeprecated", true)) s.showDeprecated = *b;
 		if (auto b = readBool(s.doc_, "showUnsupported", true)) s.showUnsupported = *b;
 		if (auto b = readBool(s.doc_, "debugOverlay", false)) s.debugOverlay = *b;
+		if (auto b = readTextSize(s.doc_)) s.largeText = *b;
 		LOG("Settings: loaded %s (version %d, musicOn=%s, checkDownloads=%s, showDeprecated=%s, showUnsupported=%s, debugOverlay=%s)", s.path_.c_str(), s.version, s.musicOn ? "on" : "off",
 		    s.checkDownloads ? "on" : "off", s.showDeprecated ? "on" : "off", s.showUnsupported ? "on" : "off", s.debugOverlay ? "on" : "off");
-		LOG("Settings: musicVolume=%d, sfxVolume=%d, playMode=%s, musicTrack=%s", s.musicVolume, s.sfxVolume, musiclib::playModeName(s.playMode),
-		    s.musicTrack.empty() ? "(none)" : s.musicTrack.c_str());
+		LOG("Settings: musicVolume=%d, sfxVolume=%d, playMode=%s, musicTrack=%s, textSize=%s", s.musicVolume, s.sfxVolume, musiclib::playModeName(s.playMode),
+		    s.musicTrack.empty() ? "(none)" : s.musicTrack.c_str(), s.largeText ? "large" : "normal");
 	}
 	s.saved_ = s.doc_.serialize();
 
@@ -142,6 +154,7 @@ void Settings::resetToDefaults() {
 	showDeprecated = d.showDeprecated;
 	showUnsupported = d.showUnsupported;
 	debugOverlay = d.debugOverlay;
+	largeText = d.largeText;
 }
 
 void Settings::applyFields(Ini& d) const {
@@ -155,6 +168,7 @@ void Settings::applyFields(Ini& d) const {
 	write("showDeprecated", showDeprecated);
 	write("showUnsupported", showUnsupported);
 	write("debugOverlay", debugOverlay, false);
+	if (readTextSize(d).value_or(false) != largeText) d.set("textSize", largeText ? "large" : "normal");
 	// The music keys follow the same rule.
 	auto writeStep = [&d](const char* key, int value) {
 		if (readStep(d, key).value_or(musiclib::kVolumeSteps) != value) d.set(key, std::to_string(value));

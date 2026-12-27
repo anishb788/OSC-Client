@@ -110,7 +110,8 @@ private:
 	// A note and the text on the name button: one line cut with "...", or the hint wrapped to two.
 	void drawName(Ui& ui, const Rect& r, const std::string& text, bool has) {
 		const float x = r.x + 50, w = r.w - 50 - 14;
-		const int pt = textsize::pt(has ? Role::Prominent : Role::Hint);
+		int pt = textsize::pt(has ? Role::Prominent : Role::Hint);
+		if (has) pt = ui.t.fitPt(Font::Bold, pt, text, w);
 		if (text != nameText_ || w != nameW_) {
 			nameText_ = text;
 			nameW_ = w;

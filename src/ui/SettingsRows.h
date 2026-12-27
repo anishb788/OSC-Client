@@ -48,6 +48,8 @@ struct SettingRow {
 	int minValue = 0, maxValue = 10;         // Stepper
 	std::vector<const char*> options;        // Cycler: static text
 	std::function<bool()> oneLine;           // true: the subtitle is cut with "..." at one line (a file name) instead of wrapping to two
+	std::vector<std::string> otherSubtitles; // the texts `subtitle` may switch to while the screen is up: the row is sized for the longest
+	int subtitleLines = 2;                   // the most lines the subtitle may take: 2, or 3 where Large text needs it (the screen sets it; rowHeight follows)
 	// Navigate:
 	std::function<void()> action;
 
@@ -69,10 +71,12 @@ struct SettingRow {
 };
 
 // Geometry (layout units; the Wii squeezes 854 wide to 640 on its own). 854x480: column x = 120 to W - 120, first row top 84, rows 76 tall, 14 apart,
-// between the 56 px top bar and the 64 px bottom bar.
-// Increment 9: the row height (76: a title and two subtitle lines at Normal) has to follow the text scale.
+// between the 56 px top bar and the 64 px bottom bar. With Large text (M4 9) rows are 90 tall, or 112 where the subtitle takes three lines.
 inline constexpr float kRowH = 76, kRowGap = 14, kFirstTop = 84, kBottomPad = 28;
+inline constexpr float kRowLargeH = 90, kRowLargeTallH = 112;
+inline float rowHeight(const SettingRow& r) { return !textsize::large() ? kRowH : r.subtitleLines > 2 ? kRowLargeTallH : kRowLargeH; }
 inline constexpr float kHeadingH = 26;                 // the heading's line, above the first row of a section that has one
+inline float headingHeight() { return textsize::box(kHeadingH, 30); }
 inline constexpr float kPadL = 20, kIconSlot = 44, kIconGap = 16, kPadR = 20;
 inline constexpr float kSwitchW = 64, kSwitchH = 34, kKnob = 28, kSwitchLabelGap = 8, kSwitchLabelW = 30;
 inline constexpr float kSwitchLabelWideW = 84;           // the "SD card" / "USB drive" label of the Show apps on row
@@ -92,7 +96,7 @@ StepRects stepRects(const Rect& card, Kind kind, float labelW = 0);
 // What a pointer click at (px, py) on the card means: -1 or +1, or 0 for nothing. A Stepper reacts only on - and +; a Cycler goes back on < and
 // forward anywhere else on the row.
 int clickDelta(const SettingRow& row, const Rect& card, float px, float py);
-// The column's side inset: 120 at 854, a narrower inset at 4:3 (which lays out at 640 wide) so the two-line subtitle still fits.
+// The column's side inset: 120 at 854, a narrower inset at 4:3 (which lays out at 640 wide) so the two-line subtitle still fits (40 with Large text).
 float columnInset(float W);
 // The width of the title / subtitle column inside a row of width `rowW` (what is left of the icon slot and the trailing control).
 // `labelW` is the switch label's width (0 = the standard "On" / "Off" width).
@@ -125,6 +129,7 @@ float scrollToReveal(const std::vector<SettingRow>& rows, float W, float H, floa
 // The on-screen scroll arrows (M4 Increment 6), so a pointer alone reaches every row: capsules in the right margin, at the top and the bottom of
 // the band, each shown only while the list can scroll that way. One press scrolls three rows.
 inline constexpr float kArrowW = 36, kArrowH = 56, kArrowStep = 3 * (kRowH + kRowGap);
+inline float arrowStepPx() { return 3 * (textsize::box(kRowH, kRowLargeH) + kRowGap); }
 struct ScrollArrows {
 	Rect up, down;
 	bool showUp = false, showDown = false;
@@ -252,13 +257,27 @@ SettingRow makeMusicVolumeRow(AudioRowHooks h);
 SettingRow makeSfxVolumeRow(AudioRowHooks h);
 SettingRow makePlayModeRow(AudioRowHooks h);
 
+// The "Text size" row (M4 Increment 9): Display section, so directly under "Check downloads" with no heading of its own (it is the only Display row).
+// A Cycler, Normal / Large. It shows the SAVED choice; the running size is set at start-up only, and the subtitle says so while the two differ.
+// Strings approved by the user (2026-12-26).
+inline constexpr const char* kTextSizeTitle = "Text size";
+inline constexpr const char* kTextSizeSubtitle = "Makes the text easier to read. A change applies the next time you start OpenShop.";
+inline constexpr const char* kTextSizeRestart = "Restart OpenShop to use the new text size.";
+inline constexpr const char* kTextSizeNormal = "Normal";
+inline constexpr const char* kTextSizeLarge = "Large";
+struct TextSizeHooks {
+	std::function<bool()> savedLarge;        // the saved choice
+	std::function<void(bool)> setLarge;      // saves the choice; nothing on screen changes size
+};
+SettingRow makeTextSizeRow(TextSizeHooks h);
+
 // "Reset to defaults" (M4 Increment 6): Advanced section, after Debug overlay. `ask` opens the question with the texts below; nothing changes until
 // the user confirms.
 inline constexpr const char* kResetTitle = "Reset to defaults";
 inline constexpr const char* kResetSubtitle = "Puts these settings back to how they started.";
 inline constexpr const char* kResetAskTitle = "Reset to defaults?";
 inline constexpr const char* kResetBody =
-	"Music, volume, download checks, app lists and the debug overlay go back to how they started. Show apps on stays as it is.";
+	"Music, volume, download checks, app lists, text size and the debug overlay go back to how they started. Show apps on stays as it is.";
 inline constexpr const char* kResetCancel = "Cancel";
 inline constexpr const char* kResetConfirm = "Reset";
 SettingRow makeResetRow(std::function<void()> ask);

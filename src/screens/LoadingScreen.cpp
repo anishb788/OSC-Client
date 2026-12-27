@@ -82,16 +82,15 @@ public:
 		}
 
 		const float cx = W / 2;
-		// Increment 9: the lines of this screen are at fixed offsets (+ 52).
 		ui.t.draw(Font::Bold, textsize::pt(Role::Logo), "OpenShop", cx, H * 0.17f, theme::text, Align::Center);
-		ui.t.draw(Font::Medium, textsize::pt(Role::Emphasis), "Open Shop Channel client", cx, H * 0.17f + 52, theme::textMuted, Align::Center);
+		ui.t.draw(Font::Medium, textsize::pt(Role::Emphasis), "Open Shop Channel client", cx, H * 0.17f + textsize::box(52, 64), theme::textMuted, Align::Center);
 
 		if (failed_) {
 			drawError(app, ui, W, H);
 		} else {
 			const float sy = H * 0.52f;
 			ui.g.spinner(cx, sy, 30, ui.time, theme::accent);
-			ui.t.drawIn(Font::Medium, textsize::pt(Role::Emphasis), status_, {cx - 240, sy + 52, 480, 28}, theme::textMuted, Align::Center);
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Emphasis), status_, {cx - 240, sy + 52, 480, textsize::box(28, 32)}, theme::textMuted, Align::Center);
 			// The info-chip slot (sy + 90, 32 px high): "<App> keeps downloading in the background" while a Refresh runs over a download (M3 Increment 13b).
 			if (refresh_) {
 				const std::string chip = install::refreshChipText(app.jobs().snapshot());
@@ -164,7 +163,7 @@ private:
 	// "Press [B] to cancel", with B on a little key cap.
 	void drawCancelHint(Ui& ui, float cx, float y) {
 		const int size = textsize::pt(Role::Hint);
-		const float cap = 22, gap = 7;
+		const float cap = textsize::box(22, 26), gap = 7;
 		float w1 = (float)ui.t.width(Font::Medium, size, "Press"), w2 = (float)ui.t.width(Font::Medium, size, "to cancel");
 		float x = cx - (w1 + gap + cap + gap + w2) / 2;
 		ui.t.drawIn(Font::Medium, size, "Press", {x, y, w1 + 2, cap}, theme::textMuted);

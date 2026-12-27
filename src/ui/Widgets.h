@@ -39,6 +39,11 @@ struct PillSpec {
 	bool reportInert = false;    // a Disabled / Installed pill still reports the activation (the caller explains why nothing happens: Downloads' Cancel in commit)
 };
 
+// Large text (M4 9): the lines (1 to 3) `row`'s subtitle wraps to in a card `rowW` wide, for SettingRow::subtitleLines before the layout.
+int settingRowSubtitleLines(Ui& ui, const settingsrows::SettingRow& row, float rowW);
+
+// Large text: the size pillButton draws `label` at in a pill `width` px wide: `size`, or the Normal size where only that fits.
+int pillLabelPt(Text& t, int size, std::string_view label, float width, bool icon, bool leftAlign);
 bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& spec = {});
 // The inline progress capsule (M3 Increment 9): a 54 px-style pill whose glossy accent fill grows with `fraction` (0..1) over a pale track
 // (#E3EDF3, border #B9C7D2), the `label` on the left and a white `chip` ("42%") on the right. fraction < 0 is indeterminate: a
@@ -90,9 +95,9 @@ bool arrowButton(Ui& ui, Id id, Rect r, Icon dir, int iconFontSize = textsize::k
 void drawAppIcon(Ui& ui, const AppEntry& app, Rect r);
 
 // The width drawChip will draw `label` at (with or without an icon), so a caller can fit it before drawing.
-float chipWidth(Ui& ui, std::string_view label, bool hasIcon = false);
+float chipWidth(Ui& ui, std::string_view label, bool hasIcon = false, bool normalSize = false);
 // Small rounded label; returns its width.
-float drawChip(Ui& ui, float x, float y, std::string_view label, Color c, std::optional<Icon> icon = std::nullopt);
+float drawChip(Ui& ui, float x, float y, std::string_view label, Color c, std::optional<Icon> icon = std::nullopt, bool normalSize = false);
 
 // Right-aligned action capsules in the top bar, in on-screen order (see ui/TopBarLayout.h).
 enum class TopBarAction { Downloads = 0, Refresh = 1, Settings = 2 };

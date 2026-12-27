@@ -120,7 +120,7 @@ private:
 	// A keyboard key: a glossy rounded-rectangle button (pillButton, radius 10); `on` draws it latched (Shift).
 	bool key(Ui& ui, Id id, Rect r, const std::string& label, bool on = false) {
 		return pillButton(ui, id, r, label,
-		                  {.style = on ? Pill::Selected : Pill::Normal, .fontSize = textsize::pt(label.size() == 1 ? Role::Action : Role::Body), // Increment 9: the keys are a fixed grid
+		                  {.style = on ? Pill::Selected : Pill::Normal, .fontSize = textsize::pt(label.size() == 1 ? Role::Action : Role::Body), // a fixed grid: pillButton falls back to the Normal size where a label would be cut
 		                   .radius = 10});
 	}
 

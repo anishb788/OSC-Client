@@ -571,6 +571,57 @@ void testFullOrderAndArrows() {
 	CHECK(!none.showUp && !none.showDown);
 }
 
+// M4 Increment 9: the Text size row shows the saved choice, says so while it differs from the running size, and sits under Check downloads.
+void testTextSizeRow() {
+	bool saved = false;
+	int sets = 0;
+	const SettingRow r = makeTextSizeRow({[&] { return saved; }, [&](bool v) { saved = v; sets++; }});
+	CHECK(r.id == "textsize" && r.title == "Text size" && r.kind == Kind::Cycler && r.section == Section::Display && r.icon == Icon::TextSize && r.isEnabled());
+	CHECK(r.options.size() == 2 && std::string(r.options[0]) == "Normal" && std::string(r.options[1]) == "Large");
+	CHECK(r.value() == 0 && r.subtitleText() == "Makes the text easier to read. A change applies the next time you start OpenShop.");
+	r.activate();
+	CHECK(saved && sets == 1 && r.value() == 1 && r.subtitleText() == "Restart OpenShop to use the new text size.");
+	CHECK(textsize::scale() == 1.0f); // nothing on screen changes size
+	CHECK(r.otherSubtitles == (std::vector<std::string>{kTextSizeSubtitle, kTextSizeRestart})); // the row is sized for both
+	CHECK(r.adjust(1) && !saved && r.value() == 0 && r.subtitleText() == kTextSizeSubtitle);
+	CHECK(r.adjust(-1) && saved);
+	// running Large: the saved Large is the running one, Normal is the pending one
+	textsize::setScale(textsize::kLargeScale);
+	CHECK(r.subtitleText() == kTextSizeSubtitle);
+	saved = false;
+	CHECK(r.subtitleText() == kTextSizeRestart);
+	textsize::setScale(1.0f);
+	CHECK(std::string(kResetBody) ==
+	      "Music, volume, download checks, app lists, text size and the debug overlay go back to how they started. Show apps on stays as it is.");
+}
+
+// The whole list at both sizes: the order, the headings, and Large's geometry.
+void testLargeGeometry() {
+	std::vector<SettingRow> rows = allRows();
+	rows.insert(rows.begin() + 3, makeTextSizeRow({}));
+	for (float scale : {1.0f, textsize::kLargeScale}) {
+		textsize::setScale(scale);
+		const bool large = scale > 1;
+		if (large) rows[3].subtitleLines = 3;
+		for (float W : {640.0f, 854.0f}) {
+			const Layout l = layout(rows, W, 480);
+			for (int i = 0; i < (int)rows.size(); i++) CHECK(l.order[i] == i);
+			CHECK(l.headings.size() == 3 && l.headings[0].section == Section::Catalog); // Text size adds no heading
+			CHECK(near(l.rect[3].y - l.rect[2].bottom(), kRowGap));
+			CHECK(near(l.rect[0].x, W < 800 ? (large ? 40 : 51) : 120));
+			CHECK(near(l.rect[0].h, large ? 90 : 76) && near(l.rect[3].h, large ? 112 : 76));
+			const ScrollArrows a = scrollArrows(W, 480, 100, l.maxScroll);
+			CHECK(a.up.x >= l.colX + l.colW && a.up.right() <= W);
+			// every row can be brought wholly into view
+			for (int i = 0; i < (int)rows.size(); i++) {
+				const Layout s = layout(rows, W, 480, scrollToReveal(rows, W, 480, 0, i));
+				CHECK(s.rect[i].y >= s.viewTop && s.rect[i].bottom() <= s.viewBottom);
+			}
+		}
+	}
+	textsize::setScale(1.0f);
+}
+
 void testPicker() {
 	CHECK(pickerPerPage(480) == 6);
 	CHECK(pickerPages(0, 6) == 1 && pickerPages(6, 6) == 1 && pickerPages(7, 6) == 2 && pickerPages(200, 6) == 34);
@@ -598,6 +649,8 @@ int main() {
 	testCycler();
 	testResetRow();
 	testFullOrderAndArrows();
+	testTextSizeRow();
+	testLargeGeometry();
 	testPicker();
 	return checkReport("settings_rows_test");
 }

@@ -5291,6 +5291,12 @@ static void testMyApps() {
 			return v;
 		};
 		const float avail = 310; // 480 - 64 - 4 - (56 + 6 + 32 + 8)
+		// M4 Increment 9: Large text makes the rows 66 tall, so a page holds four.
+		textsize::setScale(textsize::kLargeScale);
+		CHECK(rowH() == 66 && headH() == 27);
+		CHECK((pageStarts(mk(9, MyRowKind::Update), avail, false) == std::vector<size_t>{0, 4, 8}));
+		CHECK(pageStarts(mk(4, MyRowKind::Update), avail, true) == std::vector<size_t>{0});
+		textsize::setScale(1.0f);
 		CHECK(pageStarts({}, avail, true) == std::vector<size_t>{0});
 		std::vector<MyAppsRow> five = mk(5, MyRowKind::Update);
 		CHECK(pageStarts(five, avail, false) == std::vector<size_t>{0});                   // five rows fill the page exactly

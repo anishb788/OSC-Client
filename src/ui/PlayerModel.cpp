@@ -6,6 +6,7 @@
 
 #include "core/Input.h"
 #include "core/MusicLibrary.h"
+#include "gfx/TextSize.h"
 #include "ui/SettingsRows.h"
 
 namespace player {
@@ -20,7 +21,7 @@ VolumeRects volumeRects(float x, float y, float w) {
 	v.card = {x, y, w, kVolH};
 	const float cy = v.card.cy();
 	v.icon = {x + 16, cy - 13, 26, 26};
-	v.label = {x + 52, cy - 16, 118, 32};
+	v.label = {x + 52, cy - 16, textsize::box(118, 134), 32};
 	v.plus = {x + w - 12 - 36, cy - 18, 36, 36};
 	v.value = {v.plus.x - 34, cy - 18, 34, 36};
 	v.minus = {v.value.x - 36, cy - 18, 36, 36};
@@ -34,8 +35,9 @@ Layout layout(float W, float H) {
 	(void)H; // fits the 480 lines both shapes have
 	Layout l;
 	const float x = settingsrows::columnInset(W), w = W - 2 * x, mid = std::round(W / 2);
-	l.list = {x + w - kListW, kNameTop, kListW, kNameH};
-	l.name = {x, kNameTop, w - kListW - 8, kNameH};
+	const float nameH = textsize::box(kNameH, 60); // Large text: two lines of the no-music hint
+	l.list = {x + w - kListW, kNameTop, kListW, nameH};
+	l.name = {x, kNameTop, w - kListW - 8, nameH};
 	l.play = {mid - kPlayW / 2, kMid - kPlayH / 2, kPlayW, kPlayH};
 	l.prev = {l.play.x - kGap - kSkipW, kMid - kSkipH / 2, kSkipW, kSkipH};
 	l.next = {l.play.right() + kGap, kMid - kSkipH / 2, kSkipW, kSkipH};

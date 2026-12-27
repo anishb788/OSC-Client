@@ -13,6 +13,7 @@
 // The Update all button acts on the Updates rows that have no job in the line yet (updateAllTargets), in row order.
 //
 // WORDING RULES (as Messages.h): nothing here calls anything secure, verified or safe, and plain http is never mentioned.
+#include "gfx/TextSize.h"
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -75,6 +76,9 @@ const char* sectionTitle(MyRowKind k);
 // another section. `avail` is the height between the toggles and the bottom bar. Returns the index of the first row of each page; a section label is
 // drawn again at the top of every page its rows continue on.
 constexpr float kRowH = 58, kRowGap = 5, kHeadH = 22, kSecGap = 4;
+// Large text (M4 9) makes rows and labels taller; a page then holds fewer.
+inline float rowH() { return textsize::box(kRowH, 66); }
+inline float headH() { return textsize::box(kHeadH, 27); }
 std::vector<size_t> pageStarts(const std::vector<MyAppsRow>& rows, float avail, bool sectionHeads);
 
 // ---- Update all (Increment 14a) ----

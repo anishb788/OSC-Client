@@ -4,13 +4,17 @@
 // description from the live catalog never stalls a frame on the Wii.
 //
 // Each word is measured once and widths are summed (line + one space + word), instead of re-measuring "line word"
-// for every candidate, which made long descriptions quadratic. Kerning across the joint is ignored.
+// for every candidate, which made long descriptions quadratic. Kerning across the joint is ignored, so a sum can run
+// short of the real line by about a pixel a word. With Large text that is enough to leave the box, so a line near the
+// edge is then measured whole (M4 9; Normal keeps its line breaks).
 #include <cstddef>
 #include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include "gfx/TextSize.h"
 
 namespace textwrap {
 
@@ -26,9 +30,10 @@ inline size_t charEnd(std::string_view s, size_t pos) {
 
 class Wrapper {
 public:
-	// maxLines 0 = unlimited. '\r' is dropped (it has no glyph).
-	Wrapper(WidthFn width, std::string_view text, int maxW, size_t maxLines = 0)
-	    : width_(std::move(width)), maxW_(maxW), maxLines_(maxLines) {
+	// maxLines 0 = unlimited. '\r' is dropped (it has no glyph). measureWhole off: sums only, for a width that is already an
+	// upper bound (the Replace fit check, which must answer the same at both text sizes).
+	Wrapper(WidthFn width, std::string_view text, int maxW, size_t maxLines = 0, bool measureWhole = textsize::large())
+	    : width_(std::move(width)), maxW_(maxW), maxLines_(maxLines), measureWhole_(measureWhole) {
 		text_.reserve(text.size());
 		for (char c : text) if (c != '\r') text_ += c;
 		spaceW_ = width_(" ");
@@ -87,7 +92,8 @@ private:
 			return true;
 		}
 		const int ww = width_(w);
-		const int need = line_.empty() ? ww : lineW_ + spaceW_ + ww;
+		int need = line_.empty() ? ww : lineW_ + spaceW_ + ww;
+		if (measureWhole_ && !line_.empty() && need <= maxW_ && need > maxW_ * 3 / 4) need = width_(line_ + ' ' + std::string(w));
 		if (need <= maxW_) {
 			if (!line_.empty()) line_ += ' ';
 			line_ += w;
@@ -110,8 +116,11 @@ private:
 			while (end < w.size()) {
 				size_t next = charEnd(w, end);
 				int cw = width_(w.substr(end, next - end));
-				if (end > off && sum + cw > maxW_) break;
-				sum += cw;
+				// As for words: the whole piece is measured only near the edge.
+				const bool near = measureWhole_ && end > off && sum + cw > maxW_ * 3 / 4;
+				const int grown = near ? width_(w.substr(off, next - off)) : sum + cw;
+				if (end > off && grown > maxW_) break;
+				sum = grown;
 				end = next;
 			}
 			if (end < w.size()) {
@@ -139,6 +148,7 @@ private:
 	WidthFn width_;
 	int maxW_;
 	size_t maxLines_;
+	bool measureWhole_;
 	int spaceW_ = 0;
 	std::string text_;
 	std::vector<std::string> lines_;

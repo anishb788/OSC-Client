@@ -105,7 +105,7 @@ std::vector<size_t> pageStarts(const std::vector<MyAppsRow>& rows, float avail, 
 	MyRowKind cur = MyRowKind::Update;
 	for (size_t i = 0; i < rows.size(); i++) {
 		const bool head = sectionHeads && (!haveSection || rows[i].kind != cur);
-		const float need = (head ? (haveSection ? kSecGap : 0.0f) + kHeadH : 0.0f) + kRowH;
+		const float need = (head ? (haveSection ? kSecGap : 0.0f) + headH() : 0.0f) + rowH();
 		if (y + need > avail + 0.01f && y > 0) {
 			starts.push_back(i);
 			y = 0;

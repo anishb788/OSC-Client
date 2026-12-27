@@ -132,6 +132,30 @@ static void testDebugOverlayKey() {
 	CHECK(Settings::load(d.path).debugOverlay);
 }
 
+// M4 Increment 9: textSize, Normal unless the file says large. The choice survives a restart, which is when App::init applies it.
+static void testTextSizeKey() {
+	Dir d;
+	Settings s = Settings::load(d.path);
+	CHECK(!s.largeText && s.save() && !there(d.ini()));
+	s.largeText = true;
+	CHECK(s.save() && slurp(d.ini()) == "version=1\ntextSize=large\n");
+	Settings t = Settings::load(d.path);
+	CHECK(t.largeText);
+	t.largeText = false;
+	CHECK(t.save() && slurp(d.ini()) == "version=1\ntextSize=normal\n");
+	CHECK(!Settings::load(d.path).largeText);
+	for (const char* v : {"normal", "Normal", "huge", "1", ""}) {
+		writeFileAtomic(d.ini(), std::string("textSize=") + v + "\n");
+		Settings u = Settings::load(d.path);
+		CHECK(!u.largeText && u.save() && slurp(d.ini()) == std::string("textSize=") + v + "\n"); // untouched
+	}
+	writeFileAtomic(d.ini(), "textSize=LARGE\n");
+	Settings u = Settings::load(d.path);
+	CHECK(u.largeText && u.save() && slurp(d.ini()) == "textSize=LARGE\n");
+	u.resetToDefaults();
+	CHECK(!u.largeText && u.save() && !Settings::load(d.path).largeText);
+}
+
 // The audio keys (M4 5): defaults write nothing, good values round-trip, bad ones give the default and stay as written.
 static void testAudioKeys() {
 	Dir d;
@@ -464,6 +488,7 @@ static void testReset() {
 int main() {
 	testReset();
 	testDebugOverlayKey();
+	testTextSizeKey();
 	testAudioKeys();
 	testIni();
 	testBool();

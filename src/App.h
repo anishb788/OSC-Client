@@ -71,6 +71,7 @@ struct Dialog {
 	int maxBodyLines = 6;
 	int bodyPt = textsize::pt(textsize::Role::Control); // the message's font size (the replace question uses replaceBodyPt())
 	bool noTrim = false;                 // the message is never shortened to fit maxBodyLines (the replace question must show everything that is removed; the caller checked it fits)
+	bool normalSize = false;             // Large text (M4 9): draw at Normal size (a replace question that only fits there)
 	// Dialogs raised for a job's question (App::raiseConfirmDialog) only: `ownerJob` is the job they belong to (pollConfirmation closes
 	// only a dialog it owns, never a user-opened one) and `armDelayMs` makes the dialog ignore Confirm and pointer clicks for that long
 	// after its first drawn frame (install::confirmArmed), so a press meant for the screen underneath cannot answer it. B / Back still
@@ -152,6 +153,8 @@ public:
 	void resetToDefaults();
 	// "Debug overlay" (M4 2): applies from the next frame; saveSettings() writes it.
 	void setDebugOverlay(bool on) { settings_.debugOverlay = on; }
+	// "Text size" (M4 9): only the saved choice changes; the running size is the one set at start-up.
+	void setLargeText(bool on) { settings_.largeText = on; }
 	// Sets the catalog's browsing filter from the settings and the console. Called when Settings is left and for every installed catalog. No refetch.
 	void applyBrowseFilter();
 	// After shutdown() returned (it does not when a worker was given up on): destroys the App with the debug log still open, as a logged step. See App.cpp.

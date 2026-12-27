@@ -12,6 +12,7 @@
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "install/ProgressText.h"
+#include "ui/Paging.h"
 #include "ui/Widgets.h"
 
 using textsize::Role;
@@ -24,12 +25,7 @@ using install::DlSection;
 // Layout (640x480 is the primary one; the width stretches on 16:9). Section label 20 px, then the cards. Everything must fit between the top
 // bar and the bottom bar for one running, two queued and two finished jobs.
 constexpr float kSide = 52;      // side insets, as the lists (the paging arrows live in the gutters)
-constexpr float kHeadH = 20;     // section label
-constexpr float kSecGap = 4;     // above a section label that follows another section
-constexpr float kNowH = 58, kRowH = 50, kRowGap = 4;
 constexpr float kPillW = 96, kPillH = 34; // Cancel, Remove and Retry: labelled pills of one size (user decision 2026-12-03)
-
-float rowHeight(const DlRow& r) { return r.section == DlSection::Now ? kNowH : kRowH; }
 
 const char* sectionTitle(DlSection s) {
 	switch (s) {
@@ -65,7 +61,7 @@ public:
 
 		// Pages: rows are laid out top to bottom; a section label is drawn before the first row of a section, on every page it appears on.
 		const float top = theme::topBarH + 8, bottom = H - theme::bottomBarH - 2;
-		const std::vector<size_t> starts = pageStarts(rows, bottom - top);
+		const std::vector<size_t> starts = paging::downloadPageStarts(rows, bottom - top);
 		const int pages = (int)starts.size();
 		page_ = std::clamp(page_, 0, std::max(0, pages - 1));
 		slide_ = approach(slide_, 0.0f, 18.0f, ui.dt);
@@ -87,15 +83,15 @@ public:
 			for (size_t i = first; i < last; i++) {
 				const DlRow& r = rows[i];
 				if (!haveSection || r.section != cur) {
-					if (haveSection) y += kSecGap;
+					if (haveSection) y += paging::kDlSecGap;
 					sectionLabel(ui, kSide + dx, y + 2, sectionTitle(r.section));
-					y += kHeadH;
+					y += paging::dlHeadH();
 					cur = r.section;
 					haveSection = true;
 				}
-				const Rect card{kSide + dx, y, W - 2 * kSide, rowHeight(r)};
+				const Rect card{kSide + dx, y, W - 2 * kSide, paging::dlRowHeight(r.section)};
 				drawRow(app, ui, card, r, acts, rowItems);
-				y += card.h + kRowGap;
+				y += card.h + paging::kDlRowGap;
 			}
 			ui.g.popClip();
 		}
@@ -194,29 +190,6 @@ private:
 		ctx.etaSeconds = rate_.etaSeconds(run->done, run->total);
 	}
 
-	// Index of the first row of every page. A row starts a new page when it (and its section label, when the page has none for it yet) no longer fits.
-	static std::vector<size_t> pageStarts(const std::vector<DlRow>& rows, float avail) {
-		std::vector<size_t> starts{0};
-		float y = 0;
-		bool haveSection = false;
-		DlSection cur = DlSection::Now;
-		for (size_t i = 0; i < rows.size(); i++) {
-			const bool head = !haveSection || rows[i].section != cur;
-			const float need = (head ? (haveSection ? kSecGap : 0.0f) + kHeadH : 0.0f) + rowHeight(rows[i]);
-			if (y + need > avail && y > 0) {
-				starts.push_back(i);
-				y = 0;
-				haveSection = false;
-				i--; // lay this row out again at the top of the new page
-				continue;
-			}
-			y += need + kRowGap;
-			cur = rows[i].section;
-			haveSection = true;
-		}
-		return starts;
-	}
-
 	void drawRow(App& app, Ui& ui, Rect r, const DlRow& row, std::vector<Id>& acts, std::vector<Id>& rowItems) {
 		const bool now = row.section == DlSection::Now;
 		const bool failed = row.result == install::DlResult::Failed;
@@ -262,20 +235,21 @@ private:
 
 		const float tx = icon.right() + 14;
 		const float tw = std::max(0.0f, textRight - tx);
-		// Increment 9: the rows are a fixed height with fixed name and status boxes.
-		const Rect nameR = now ? Rect{tx, r.y + 4, tw, 22} : Rect{tx, r.y + 5, tw, 22};
-		const Rect statusR = now ? Rect{tx, r.y + 24, tw, 16} : Rect{tx, r.y + 26, tw, 18};
+		// The name and status boxes are offsets in the row, each with a Large text value.
+		const Rect nameR{tx, r.y + (now ? textsize::box(4, 3) : textsize::box(5, 3)), tw, textsize::box(22, 27)};
+		const Rect statusR = now ? Rect{tx, r.y + textsize::box(24, 30), tw, textsize::box(16, 22)} : Rect{tx, r.y + textsize::box(26, 31), tw, textsize::box(18, 23)};
 		if (failed && !row.note.empty()) {
 			// "No longer in the catalog" / "Already in line" sits at the right end of the name line: the Retry pill is greyed for that reason.
-			const std::string note = fit(ui, row.id, 1, Font::Medium, textsize::pt(Role::Micro), row.note, (int)tw / 2);
-			const float nw = (float)ui.t.width(Font::Medium, textsize::pt(Role::Micro), note);
-			ui.t.drawIn(Font::Medium, textsize::pt(Role::Micro), note, {textRight - nw, nameR.y, nw, nameR.h}, theme::orange, Align::Right);
+			const int notePt = ui.t.fitPt(Font::Medium, textsize::pt(Role::Micro), row.note, tw / 2);
+			const std::string note = fit(ui, row.id, 1, Font::Medium, notePt, row.note, (int)tw / 2);
+			const float nw = (float)ui.t.width(Font::Medium, notePt, note);
+			ui.t.drawIn(Font::Medium, notePt, note, {textRight - nw, nameR.y, nw, nameR.h}, theme::orange, Align::Right);
 			ui.t.drawIn(Font::Bold, textsize::pt(Role::Item), row.name, {nameR.x, nameR.y, std::max(0.0f, tw - nw - 10), nameR.h}, theme::text);
 		} else {
 			ui.t.drawIn(Font::Bold, textsize::pt(Role::Item), row.name, nameR, theme::text);
 		}
 		drawStatus(ui, row, statusR);
-		if (now) progressBar(ui, {tx, r.y + 43, tw, 10}, row.fraction);
+		if (now) progressBar(ui, {tx, r.y + textsize::box(43, 55), tw, 10}, row.fraction);
 
 		if (clickedPill) {
 			if (row.action == DlAction::Retry) retryJob(app, row.id);
@@ -301,15 +275,22 @@ private:
 	void drawStatus(Ui& ui, const DlRow& row, Rect r) {
 		const Color c = toneColour(row.tone);
 		const Font f = row.tone == DlRow::Tone::Muted ? Font::Medium : Font::Bold;
+		int size = textsize::pt(Role::Caption);
 		if (row.tail.empty()) {
-			ui.t.drawIn(f, textsize::pt(Role::Caption), fit(ui, row.id, 2, f, textsize::pt(Role::Caption), row.status, (int)r.w), r, c);
+			size = ui.t.fitPt(f, size, row.status, r.w);
+			ui.t.drawIn(f, size, fit(ui, row.id, 2, f, size, row.status, (int)r.w), r, c);
 			return;
 		}
-		const std::string head = fit(ui, row.id, 2, Font::Bold, textsize::pt(Role::Caption), row.status, (int)r.w);
-		const float hw = (float)ui.t.width(Font::Bold, textsize::pt(Role::Caption), head);
-		ui.t.drawIn(Font::Bold, textsize::pt(Role::Caption), head, {r.x, r.y, hw + 2, r.h}, c);
+		// Large text: status and tail are one line, so they take one size.
+		if (textsize::large() && ui.t.width(Font::Bold, size, row.status) + 6 + ui.t.width(Font::Medium, size, "· " + row.tail) > (int)r.w) {
+			const int normal = textsize::normalPt(size);
+			if (ui.t.width(Font::Bold, normal, row.status) + 6 + ui.t.width(Font::Medium, normal, "· " + row.tail) <= (int)r.w) size = normal;
+		}
+		const std::string head = fit(ui, row.id, 2, Font::Bold, size, row.status, (int)r.w);
+		const float hw = (float)ui.t.width(Font::Bold, size, head);
+		ui.t.drawIn(Font::Bold, size, head, {r.x, r.y, hw + 2, r.h}, c);
 		const float rest = r.w - hw - 12;
-		if (rest > 30) ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), "· " + row.tail, {r.x + hw + 6, r.y, rest, r.h}, theme::textMuted);
+		if (rest > 30) ui.t.drawIn(Font::Medium, size, "· " + row.tail, {r.x + hw + 6, r.y, rest, r.h}, theme::textMuted);
 	}
 
 	// A job whose app is not in the catalog (any more), or has no slug: a plain tile instead of an icon.

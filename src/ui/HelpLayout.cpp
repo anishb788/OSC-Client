@@ -69,26 +69,26 @@ void table(Doc& d, float& y, const std::vector<helpcontent::ControlRow>& rows, f
 	auto caps = [&](const std::vector<std::string>& list, float x0, float w, float top) {
 		if (list.empty()) {
 			const float lh = lineHeight(Style::Muted);
-			d.runs.push_back({x0, top + (kCapH - lh) / 2, Style::Muted, "None"});
-			return kCapH;
+			d.runs.push_back({x0, top + (capH() - lh) / 2, Style::Muted, "None"});
+			return capH();
 		}
 		float x = 0, yy = top;
 		for (size_t i = 0; i < list.size(); i++) {
 			const float cwid = (float)m(Style::Cap, list[i]) + 2 * kCapPadX;
 			float orW = 0;
 			if (i) orW = (float)m(Style::Muted, "or") + 2 * kCapGap;
-			if (i && x + orW + cwid > w) { x = 0; yy += kCapH + 4; orW = 0; }
+			if (i && x + orW + cwid > w) { x = 0; yy += capH() + 4; orW = 0; }
 			else if (i) {
 				const float lh = lineHeight(Style::Muted);
-				d.runs.push_back({x0 + x + kCapGap, yy + (kCapH - lh) / 2, Style::Muted, "or"});
+				d.runs.push_back({x0 + x + kCapGap, yy + (capH() - lh) / 2, Style::Muted, "or"});
 				x += orW;
 			}
-			d.caps.push_back({x0 + x, yy, cwid, kCapH});
+			d.caps.push_back({x0 + x, yy, cwid, capH()});
 			const float lh = lineHeight(Style::Cap);
-			d.runs.push_back({x0 + x + kCapPadX, yy + (kCapH - lh) / 2, Style::Cap, list[i]});
+			d.runs.push_back({x0 + x + kCapPadX, yy + (capH() - lh) / 2, Style::Cap, list[i]});
 			x += cwid;
 		}
-		return yy + kCapH - top;
+		return yy + capH() - top;
 	};
 
 	for (const helpcontent::ControlRow& r : rows) {
@@ -97,7 +97,7 @@ void table(Doc& d, float& y, const std::vector<helpcontent::ControlRow>& rows, f
 		const std::vector<std::string> act = wrapped(m, Style::Cell, r.action, cw[2]);
 		const float lh = lineHeight(Style::Cell);
 		const float ah = lh * (float)act.size();
-		const float off = ah < kCapH ? (kCapH - ah) / 2 : 0;
+		const float off = ah < capH() ? (capH() - ah) / 2 : 0;
 		for (size_t i = 0; i < act.size(); i++) d.runs.push_back({cx[2], top + off + lh * (float)i, Style::Cell, act[i]});
 		h = std::max(h, off + ah);
 		y += h + 6;

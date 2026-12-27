@@ -146,6 +146,8 @@ std::vector<Block> troubleshooting() {
 		{K::Heading, "Music isn't playing"},
 		{K::Para, "Check that your files are .mp3 or .ogg in the music folder, or bgm.mp3 or bgm.ogg in the OpenShop folder, then start "
 		          "OpenShop again. Press 1 to play the music, and check that the Music volume isn't at 0."},
+		{K::Heading, "Text is hard to read"},
+		{K::Para, "Open Settings and set Text size to Large. The new size is used the next time you start OpenShop."},
 		{K::Heading, "My settings are forgotten"},
 		{K::Para, "Settings are saved when you leave Settings or exit OpenShop. They go in a file in the OpenShop folder. "
 		          "If the card is locked or full they can't be saved, and your choices last only until you exit."},

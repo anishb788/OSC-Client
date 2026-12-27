@@ -35,6 +35,7 @@
 #include "platform/ClaimProbe.h"
 #include "platform/CommitProbe.h"
 #endif
+#include "ui/DialogLayout.h"
 #include "ui/Widgets.h"
 
 #include <zip.h>
@@ -168,15 +169,17 @@ bool App::init(int argc, char** argv) {
 	LOG("[debug] DEBUG BUILD (DEBUGTOOLS=1): every log line goes to the screen and to %s", logPath.c_str());
 	if (opts.logMem) LOG("[debug] logmem=1: the log file is written only when a job window closes and at exit (lines are kept in memory until then)");
 #endif
+#ifndef OPENSHOP_DEBUGTOOLS
+	opts = DevOptions::load(platform::dataDir());
+#endif
+	settings_ = Settings::load(platform::dataDir()); // also moves M3's appsdevice.ini into settings.ini
+	// "Text size" (M4 9): set once, here, before anything lays out or measures text. A change in Settings applies on the next start.
+	textsize::setScale(settings_.largeText ? textsize::kLargeScale : 1.0f);
 	if (!gfx.init(platform::widescreen(), 2)) return false;
 	// Corner masks for every radius the UI reaches, hover growth, focus glow and shadow spread included (the largest
 	// is the 54 px Download capsule's shadow, 27 + 2 + 6). Built here once so hovering never creates textures mid-frame.
 	gfx.prewarmCircles(40);
 	if (!text.init(gfx.renderer(), gfx.scaleX())) return false;
-#ifndef OPENSHOP_DEBUGTOOLS
-	opts = DevOptions::load(platform::dataDir());
-#endif
-	settings_ = Settings::load(platform::dataDir()); // also moves M3's appsdevice.ini into settings.ini
 	audio::init(opts.bgmPath.empty() ? platform::dataDir() : opts.bgmPath, opts.audioBuf, opts.musicRam,
 	            {settings_.musicOn, settings_.musicVolume, settings_.sfxVolume, settings_.musicTrack, settings_.playMode}); // after the dev options: audiobuf= (Increment 17)
 #ifndef OPENSHOP_DEBUGTOOLS
@@ -900,7 +903,8 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 			d.focusIndex = 0;    // Cancel is focused: a stray A press removes nothing
 			d.primaryIndex = 1;
 			d.maxBodyLines = install::kReplaceBodyLines;
-			d.bodyPt = install::replaceBodyPt();
+			d.bodyPt = textsize::pt(Role::Body);
+			d.normalSize = !install::replaceShownLarge(t);
 			d.noTrim = true;     // checked above: it fits, and it is never cut
 			d.pausesMusic = false;
 			d.armDelayMs = kConfirmArmMs; // the press that opened the dialog must not answer it
@@ -1337,7 +1341,8 @@ void App::raiseConfirmDialog(const install::JobView& v) {
 	d.primaryIndex = 1;
 	d.maxBodyLines = v.confirm.replaceApps.empty() ? 10 : install::kReplaceBodyLines; // (the replace question is longer)
 	if (!v.confirm.replaceApps.empty()) {
-		d.bodyPt = install::replaceBodyPt(); // a smaller body keeps all of it on the screen; the job checked it fits (it refuses before asking when it does not) and it is never trimmed
+		d.bodyPt = textsize::pt(Role::Body); // a smaller body keeps all of it on the screen; the job checked it fits (it refuses before asking when it does not) and it is never trimmed
+		d.normalSize = !install::replaceShownLarge(t);
 		d.noTrim = true;
 	}
 	const install::JobId id = v.id;
@@ -2074,72 +2079,47 @@ void App::drawDialog() {
 	ui.pushLayer();
 	gfx.fillRect({0, 0, W, H}, Color{30, 50, 70, (Uint8)(110 * a)});
 
-	float pw = std::min(W - 80, 480.0f);
-	const int bodyW = (int)pw - 64;
-	// The message is wrapped paragraph by paragraph ("\n\n" separates them, with a small gap instead of a blank line). When all of them do
-	// not fit maxBodyLines, the longest paragraph gives up a line at a time (down to two), so every paragraph stays visible.
-	std::vector<std::vector<std::string>> paras;
-	const int bodyPt = d.bodyPt;
-	{
-		std::vector<std::string> parts;
-		size_t at = 0;
-		for (;;) {
-			const size_t br = d.message.find("\n\n", at);
-			parts.push_back(d.message.substr(at, br == std::string::npos ? br : br - at));
-			if (br == std::string::npos) break;
-			at = br + 2;
-		}
-		for (const std::string& part : parts)
-			if (!part.empty()) paras.push_back(text.wrap(Font::Medium, bodyPt, part, bodyW, 0));
-		auto total = [&] { size_t n = 0; for (auto& v : paras) n += v.size(); return n; };
-		while (!d.noTrim && total() > (size_t)std::max(1, d.maxBodyLines)) {
-			size_t big = 0;
-			for (size_t i = 1; i < paras.size(); i++) if (paras[i].size() > paras[big].size()) big = i;
-			if (paras.empty()) break;
-			const size_t keep = paras[big].size() > 2 || paras.size() == 1 ? paras[big].size() - 1 : 0;
-			if (keep == 0) break; // every paragraph is at its minimum: draw them all
-			std::string joined;
-			for (const std::string& l : paras[big]) joined += (joined.empty() ? "" : " ") + l;
-			paras[big] = text.wrap(Font::Medium, bodyPt, joined, bodyW, (int)keep);
-		}
-	}
-	std::vector<std::string> warnLines, footLines, leadLines;
-	if (d.kind == Dialog::Kind::Message && !d.lead.empty()) leadLines = text.wrap(Font::Bold, textsize::pt(Role::Control), d.lead, bodyW - 30, 3);
-	if (d.kind == Dialog::Kind::Message) {
-		if (!d.warning.empty()) warnLines = text.wrap(Font::Medium, textsize::pt(Role::Control), d.warning, bodyW, 6);
-		if (!d.footnote.empty()) footLines = text.wrap(Font::Medium, textsize::pt(Role::Body), d.footnote, bodyW, 2);
-	}
-	float lh = (float)text.lineHeight(Font::Medium, bodyPt);
-	const float lhFoot = (float)text.lineHeight(Font::Medium, textsize::pt(Role::Body));
-	// Paragraph gaps only between paragraphs that exist.
-	size_t msgLines = 0;
-	for (auto& v : paras) msgLines += v.size();
-	const float gapParas = paras.size() > 1 ? 10.0f * (float)(paras.size() - 1) : 0.0f;
-	const float gapWarn = (!paras.empty() && !warnLines.empty()) ? 10.0f : 0.0f;
-	const float gapFoot = (!paras.empty() || !warnLines.empty()) && !footLines.empty() ? 12.0f : 0.0f;
-	const float gapLead = !leadLines.empty() && !paras.empty() ? 10.0f : 0.0f;
-	float bodyH = leadLines.size() * lh + gapLead + msgLines * lh + gapParas + warnLines.size() * lh + footLines.size() * lhFoot + gapWarn + gapFoot + (d.kind == Dialog::Kind::Progress ? 56 : 0);
-	const int nButtons = (int)d.buttons.size();
-	const float buttonsH = d.stacked && d.kind == Dialog::Kind::Message ? nButtons * 46.0f + (nButtons - 1) * 10.0f : 46.0f;
-	// Increment 9: the title box is 34 px (not the line height, 31) and the buttons are 46 px; the body already follows lineHeight.
-	float ph = 34 + 34 + 12 + bodyH + 26 + buttonsH + 24;
-	if (d.kind == Dialog::Kind::Progress && !d.cancellable) ph -= 46;
+	dialoglayout::Content content;
+	content.progress = d.kind == Dialog::Kind::Progress;
+	content.cancellable = d.cancellable;
+	content.message = d.message;
+	content.lead = d.lead;
+	content.warning = d.warning;
+	content.footnote = d.footnote;
+	content.bodyPt = d.bodyPt;
+	content.maxBodyLines = d.maxBodyLines;
+	content.noTrim = d.noTrim;
+	content.normalSize = d.normalSize;
+	content.stacked = d.stacked;
+	content.buttons = (int)d.buttons.size();
+	const dialoglayout::Laid L = dialoglayout::layout(text, content, W);
+	const float pw = L.pw, ph = L.ph, lh = L.lh, lhFoot = L.lhFoot, gapWarn = L.gapWarn, gapFoot = L.gapFoot, gapLead = L.gapLead, buttonsH = L.buttonsH;
+	const int bodyPt = L.bodyPt;
+	const auto& paras = L.paras;
+	const auto& warnLines = L.warnLines;
+	const auto& footLines = L.footLines;
+	const auto& leadLines = L.leadLines;
+	const auto at = [&](int pt) { return L.normal ? textsize::normalPt(pt) : pt; };
 	float scale = 0.92f + 0.08f * a;
 	Rect p{W / 2 - pw * scale / 2, H / 2 - ph * scale / 2 + (1 - a) * 12, pw * scale, ph * scale};
 
 	gfx.softShadow(p, 22, 2.0f);
 	gfx.roundRectBorder(p, 22, 2, theme::border, theme::card);
-	float y = p.y + 30;
-	text.drawIn(Font::Bold, textsize::pt(Role::DialogTitle), d.title, {p.x + 32, y, p.w - 64, 34}, theme::text, Align::Center);
-	y += 34 + 12;
+	float y = p.y + (L.tight ? 22 : 30);
+	{
+		// Cut first, then drawn: a title already at Normal size must not be made smaller still by drawIn's own fitting.
+		const int titlePt = L.normal ? at(textsize::pt(Role::DialogTitle)) : text.fitPt(Font::Bold, textsize::pt(Role::DialogTitle), d.title, p.w - 64);
+		text.drawIn(Font::Bold, titlePt, text.ellipsize(Font::Bold, titlePt, d.title, (int)p.w - 64), {p.x + 32, y, p.w - 64, L.titleH}, theme::text, Align::Center);
+	}
+	y += L.titleH + (L.tight ? 8 : 12);
 	if (!leadLines.empty()) {
 		// The icon sits left of the first line, the block is centred as a whole: widest line + icon.
 		float widest = 0;
-		for (auto& l : leadLines) widest = std::max(widest, (float)text.width(Font::Bold, textsize::pt(Role::Control), l));
+		for (auto& l : leadLines) widest = std::max(widest, (float)text.width(Font::Bold, at(textsize::pt(Role::Control)), l));
 		const float blockW = widest + 30, x0 = p.cx() - blockW / 2;
 		gfx.icon(Icon::Warning, {x0, y + (lh - 20) / 2, 20, 20}, theme::warn);
 		for (auto& l : leadLines) {
-			text.draw(Font::Bold, textsize::pt(Role::Control), l, x0 + 30, y, theme::text, Align::Left);
+			text.draw(Font::Bold, at(textsize::pt(Role::Control)), l, x0 + 30, y, theme::text, Align::Left);
 			y += lh;
 		}
 		y += gapLead;
@@ -2155,7 +2135,7 @@ void App::drawDialog() {
 	};
 	auto drawWarn = [&] {
 		for (auto& l : warnLines) {
-			text.draw(Font::Medium, textsize::pt(Role::Control), l, p.cx(), y, theme::warn, Align::Center);
+			text.draw(Font::Medium, at(textsize::pt(Role::Control)), l, p.cx(), y, theme::warn, Align::Center);
 			y += lh;
 		}
 	};
@@ -2164,7 +2144,7 @@ void App::drawDialog() {
 	else { drawParas(); y += gapWarn; drawWarn(); }
 	y += gapFoot;
 	for (auto& l : footLines) {
-		text.draw(Font::Medium, textsize::pt(Role::Body), l, p.cx(), y, theme::textMuted, Align::Center);
+		text.draw(Font::Medium, at(textsize::pt(Role::Body)), l, p.cx(), y, theme::textMuted, Align::Center);
 		y += lhFoot;
 	}
 
@@ -2194,7 +2174,7 @@ void App::drawDialog() {
 
 	int n = (int)d.buttons.size();
 	const bool stack = d.stacked;
-	float bw = stack ? p.w - 64 : std::min(170.0f, (p.w - 64 - (n - 1) * 16) / n);
+	float bw = stack ? p.w - 64 : std::min(L.large ? 200.0f : 170.0f, (p.w - 64 - (n - 1) * 16) / n);
 	float bx = stack ? p.x + 32 : p.cx() - (n * bw + (n - 1) * 16) / 2;
 	float by = stack ? p.bottom() - 24 - buttonsH : p.bottom() - 24 - 46;
 	int chosen = -1;
@@ -2208,7 +2188,7 @@ void App::drawDialog() {
 		Id id = makeId("dialog:button", (uint32_t)i + d.idBase);
 		Pill style = i == d.destructiveIndex ? Pill::Destructive : i == d.primaryIndex ? Pill::Primary : Pill::Normal;
 		const Rect br = stack ? Rect{bx, by + i * 56, bw, 46} : Rect{bx + i * (bw + 16), by, bw, 46};
-		if (pillButton(ui, id, br, d.buttons[i], {.style = style})) chosen = i;
+		if (pillButton(ui, id, br, d.buttons[i], {.style = style, .fontSize = at(textsize::pt(Role::Emphasis))})) chosen = i;
 		if (i != start) continue;
 		ui.setDefaultFocus(id);
 		// A non-destructive primary (or the dialog's own focusIndex: Cancel in the confirm dialogs) is focused straight away for D-pad /

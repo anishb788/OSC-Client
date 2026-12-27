@@ -2,8 +2,8 @@
 // Every font size in the app (M4 Increment 8): pick a role, pt() gives its point size times the global scale. No size is written anywhere else
 // (tools/textsize_check.sh). Header only and SDL-free, so the pure layouts and their host tests use it too.
 //
-// Increment 9 (Large text): setScale() is the one switch. Anything that keeps wrapped or cut text must key on the size or the scale, and fixed
-// boxes are marked "Increment 9" where they are.
+// Large text (M4 Increment 9): App::init sets the scale once from the saved "textSize", after Settings::load and before anything measures text,
+// and it never changes while the app runs (a new choice applies on the next start). A fixed box that has to grow with the text takes box().
 #pragma once
 #include <atomic>
 #include <cmath>
@@ -52,6 +52,13 @@ constexpr int basePt(Role r) { // the Normal size
 inline std::atomic<float> gScale{1.0f};
 inline float scale() { return gScale.load(std::memory_order_relaxed); }
 inline void setScale(float s) { gScale.store(s, std::memory_order_relaxed); }
+
+inline constexpr float kLargeScale = 1.2f; // "Text size: Large"
+inline bool large() { return scale() > 1.0f; }
+// A layout measure: `normal` at Normal, `largeValue` with Large text.
+inline float box(float normal, float largeValue) { return large() ? largeValue : normal; }
+// The Normal size of a size that pt() gave: what a label that only fits at Normal is drawn with (Text::fitPt).
+inline int normalPt(int scaled) { return (int)std::lround((float)scaled / scale()); }
 
 inline int pt(Role r) { return (int)std::lround((float)basePt(r) * scale()); }
 

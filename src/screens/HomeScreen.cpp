@@ -112,9 +112,9 @@ public:
 		if (ui.t.width(Font::Medium, textsize::pt(Role::Hint), one) <= room) {
 			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), one, {left, by, room, 40}, theme::textMuted, Align::Center);
 		} else {
-			ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), "Catalog by the Open Shop Channel", {left, by + 2, room, 18}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), "Catalog by the Open Shop Channel", {left, by + textsize::box(2, 0), room, textsize::box(18, 20)}, theme::textMuted,
 			            Align::Center);
-			ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), "OSC Team · Repository Manager", {left, by + 20, room, 18}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), "OSC Team · Repository Manager", {left, by + 20, room, textsize::box(18, 20)}, theme::textMuted,
 			            Align::Center);
 		}
 		if (hint[0]) ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), hint, {W - m - hintW - 2, by, hintW + 2, 40}, theme::textMuted, Align::Right);
@@ -138,11 +138,10 @@ private:
 	// Featured card: chip, then icon + name / author side by side, then the short description on one line. The
 	// narrow column (4:3, primary) uses a 96x36 icon and a 17 px name; the wide one (16:9) 128x48 and 19 px.
 	void drawFeatured(Ui& ui, Rect card, bool wide, const AppEntry& f) {
-		// Increment 9: the card and the tiles are fixed, so the name / author boxes (24, 20) and the tile rows (22, 18) stay as offsets. A box shared by both
-		// layouts has a different size in each, so at Normal only some equal their line height (the narrow name, the wide author).
+		// The card and the tiles are fixed, so the name / author boxes and the tile rows are offsets, each with a Large text value.
 		const float padX = wide ? 16 : 14, padY = 14;
 		const float iw = wide ? 128 : 96, ih = wide ? 48 : 36, gapX = wide ? 14 : 12;
-		const float chipH = 22, descH = (float)ui.t.lineHeight(Font::Medium, textsize::pt(Role::Hint));
+		const float chipH = textsize::box(22, 26), descH = (float)ui.t.lineHeight(Font::Medium, textsize::pt(Role::Hint));
 		float free = card.h - 2 * padY - chipH - ih - descH;
 		float gap = std::max(4.0f, free / 2);
 		float x = card.x + padX, innerW = card.w - 2 * padX;
@@ -151,8 +150,8 @@ private:
 		drawAppIcon(ui, f, {x, ry, iw, ih});
 		float tx = x + iw + gapX, tw = innerW - iw - gapX;
 		int nameSize = textsize::pt(wide ? Role::Prominent : Role::Control);
-		ui.t.drawIn(Font::Bold, nameSize, f.name, {tx, ry + ih / 2 - 24, tw, 24}, theme::text);
-		ui.t.drawIn(Font::Medium, textsize::pt(wide ? Role::Hint : Role::Caption), "by " + f.author, {tx, ry + ih / 2, tw, 20}, theme::textMuted);
+		ui.t.drawIn(Font::Bold, nameSize, f.name, {tx, ry + ih / 2 - textsize::box(24, 29), tw, textsize::box(24, 29)}, theme::text);
+		ui.t.drawIn(Font::Medium, textsize::pt(wide ? Role::Hint : Role::Caption), "by " + f.author, {tx, ry + ih / 2, tw, textsize::box(20, 24)}, theme::textMuted);
 		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), f.shortDesc, {x, ry + ih + gap, innerW, descH}, theme::text);
 	}
 
@@ -177,11 +176,11 @@ private:
 			drawIcon(box);
 			float tx = box.right() + 12;
 			const float textW = r.right() - (r.x + 16 + 44 + 12) - 10;
-			ui.t.drawIn(Font::Bold, textsize::pt(Role::Emphasis), label, {tx, g.cy() - 22, textW, 24}, theme::text);
+			ui.t.drawIn(Font::Bold, textsize::pt(Role::Emphasis), label, {tx, g.cy() - textsize::box(22, 26), textW, textsize::box(24, 28)}, theme::text);
 			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), count, {tx, g.cy() + 1, textW, (float)ui.t.lineHeight(Font::Medium, textsize::pt(Role::Hint))}, theme::textMuted);
 		} else {
 			// Stacked: icon, name, count, centred vertically as a group, left-aligned at 14 px.
-			const float icoH = 38, nameH = 22, countH = 18, gap = 2;
+			const float icoH = textsize::box(38, 34), nameH = textsize::box(22, 27), countH = textsize::box(18, 23), gap = 2;
 			float top = g.cy() - (icoH + gap + nameH + countH) / 2;
 			drawIcon({g.x + 14, top, 38, icoH});
 			float tx = g.x + 14, ty = top + icoH + gap;

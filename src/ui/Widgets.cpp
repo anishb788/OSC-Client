@@ -39,6 +39,14 @@ const theme::Gloss& glossFor(Pill style) {
 
 // Every button in the UI is drawn here (pills, top-bar capsules, arrows, keyboard keys, dialog buttons), so the
 // glossy look lives in one place: Gfx::glossyRoundRect with a preset from Theme.h.
+int pillLabelPt(Text& t, int size, std::string_view label, float width, bool icon, bool leftAlign) {
+	if (!textsize::large()) return size;
+	// The icon is sized from the label, so each size is tried with its own icon.
+	const auto fits = [&](int pt) { return t.width(Font::Bold, pt, label) <= (int)(width - 24 - (icon ? pt * 1.15f + (leftAlign ? 10 : 8) : 0)); };
+	const int normal = textsize::normalPt(size);
+	return !fits(size) && fits(normal) ? normal : size;
+}
+
 bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& spec) {
 	const bool inert = spec.style == Pill::Disabled || spec.style == Pill::Installed;
 	if (inert && !spec.reportInert) ui.silenceNextActivation(); // no click sound for something that does nothing
@@ -48,7 +56,7 @@ bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& s
 	float rad = spec.radius >= 0 ? std::min(spec.radius, std::min(g.w, g.h) / 2) : std::min(g.w, g.h) / 2;
 	const theme::Gloss& gloss = glossFor(spec.style);
 	Color fg = spec.labelColor.value_or(gloss.text);
-	const int fontSize = spec.fontSize;
+	int fontSize = spec.fontSize;
 	const std::optional<Icon>& icon = spec.icon;
 
 	ui.g.softShadow(g, rad, 0.8f + hov * 0.6f);
@@ -67,6 +75,7 @@ bool pillButton(Ui& ui, Id id, Rect r, std::string_view label, const PillSpec& s
 	}
 
 	float dy = spec.contentDy;
+	if (!label.empty()) fontSize = pillLabelPt(ui.t, fontSize, label, r.w - badgeW, icon.has_value(), spec.leftAlign);
 	int tw = ui.t.width(Font::Bold, fontSize, label);
 	float iconSize = icon ? fontSize * 1.15f : 0;
 	float gap = icon && !label.empty() ? (spec.leftAlign ? 10 : 8) : 0;
@@ -138,11 +147,13 @@ void drawToast(Ui& ui, const toasts::Toast& t, float presence) {
 	const float a = std::clamp(presence, 0.0f, 1.0f);
 	if (a <= 0.0f) return;
 	const float W = (float)ui.g.width(), H = (float)ui.g.height();
-	constexpr float kH = 48, kBadge = 32, kPadL = 8, kGap = 12, kPadR = 18;
+	const float kH = textsize::box(48, 58);
+	constexpr float kBadge = 32, kPadL = 8, kGap = 12, kPadR = 18;
 	const float textX0 = kPadL + kBadge + kGap;
 	const float maxW = std::min(W - 2.0f * theme::margin, 600.0f);
 	const int textMax = std::max(40, (int)(maxW - textX0 - kPadR));
-	const int titleSize = textsize::pt(Role::Item), detailSize = textsize::pt(Role::Caption); // Increment 9: kH and the two line boxes below are fixed
+	const int titleSize = ui.t.fitPt(Font::Bold, textsize::pt(Role::Item), t.title, (float)textMax);
+	const int detailSize = ui.t.fitPt(Font::Medium, textsize::pt(Role::Caption), t.detail, (float)textMax);
 	const std::string title = ui.t.ellipsize(Font::Bold, titleSize, t.title, textMax);
 	const std::string detail = ui.t.ellipsize(Font::Medium, detailSize, t.detail, textMax);
 	const float tw = (float)std::max(ui.t.width(Font::Bold, titleSize, title), detail.empty() ? 0 : ui.t.width(Font::Medium, detailSize, detail));
@@ -165,9 +176,8 @@ void drawToast(Ui& ui, const toasts::Toast& t, float presence) {
 	if (detail.empty()) {
 		ui.t.drawIn(Font::Bold, titleSize, title, {tx, r.y, tw + 2, kH}, theme::text.withAlpha(a));
 	} else {
-		// Increment 9: fixed line boxes (22, 18) in a 48 px toast.
-		ui.t.drawIn(Font::Bold, titleSize, title, {tx, r.y + 4, tw + 2, 22}, theme::text.withAlpha(a));
-		ui.t.drawIn(Font::Medium, detailSize, detail, {tx, r.y + 25, tw + 2, 18}, theme::textMuted.withAlpha(a));
+		ui.t.drawIn(Font::Bold, titleSize, title, {tx, r.y + 4, tw + 2, textsize::box(22, 27)}, theme::text.withAlpha(a));
+		ui.t.drawIn(Font::Medium, detailSize, detail, {tx, r.y + textsize::box(25, 31), tw + 2, textsize::box(18, 23)}, theme::textMuted.withAlpha(a));
 	}
 }
 
@@ -248,7 +258,8 @@ static void drawIconPlaceholder(Ui& ui, const AppEntry& app, Rect r) {
 	ui.g.gradientRoundRect(r.inset(1), std::max(0.0f, rad - 1), stops, 2);
 	ui.g.fillRoundRect({r.x + 3, r.y + 2, r.w - 6, r.h * 0.4f}, rad * 0.8f, Color{255, 255, 255, 40});
 	int size = std::max(10, (int)(r.h * 0.36f)); // from the icon box, not a role: it follows the box
-	ui.t.drawIn(Font::Bold, size, app.name, r.inset(r.h * 0.18f, 0), theme::white, Align::Center);
+	const Rect tr = r.inset(r.h * 0.18f, 0); // not drawIn: its Large text fitting is for role sizes
+	ui.t.draw(Font::Bold, size, ui.t.ellipsize(Font::Bold, size, app.name, (int)tr.w), tr.cx(), tr.cy() - ui.t.lineHeight(Font::Bold, size) / 2.0f, theme::white, Align::Center);
 }
 
 void drawAppIcon(Ui& ui, const AppEntry& app, Rect r) {
@@ -268,18 +279,17 @@ int chipFont() { return textsize::pt(textsize::Role::Caption); }
 constexpr float kChipPad = 9, kChipIconW = 14, kChipIconGap = 5;
 } // namespace
 
-float chipWidth(Ui& ui, std::string_view label, bool hasIcon) {
-	return kChipPad * 2 + (hasIcon ? kChipIconW + kChipIconGap : 0) + ui.t.width(Font::Bold, chipFont(), label);
+float chipWidth(Ui& ui, std::string_view label, bool hasIcon, bool normalSize) {
+	return kChipPad * 2 + (hasIcon ? kChipIconW + kChipIconGap : 0) + ui.t.width(Font::Bold, normalSize ? textsize::normalPt(chipFont()) : chipFont(), label);
 }
 
-float drawChip(Ui& ui, float x, float y, std::string_view label, Color c, std::optional<Icon> icon) {
-	const int fs = chipFont();
-	float h = 22, iconW = icon ? kChipIconW : 0, pad = kChipPad;
-	// Increment 9: chips (22 px), badges and capsules are fixed heights around their text.
-	float w = chipWidth(ui, label, icon.has_value());
+float drawChip(Ui& ui, float x, float y, std::string_view label, Color c, std::optional<Icon> icon, bool normalSize) {
+	const int fs = normalSize ? textsize::normalPt(chipFont()) : chipFont();
+	float h = normalSize ? 22.0f : textsize::box(22, 26), iconW = icon ? kChipIconW : 0, pad = kChipPad;
+	float w = chipWidth(ui, label, icon.has_value(), normalSize);
 	ui.g.fillRoundRect({x, y, w, h}, h / 2, c.withAlpha(0.16f));
 	float tx = x + pad;
-	if (icon) { ui.g.icon(*icon, {tx, y + 4, iconW, iconW}, c); tx += iconW + 5; }
+	if (icon) { ui.g.icon(*icon, {tx, y + (h - iconW) / 2, iconW, iconW}, c); tx += iconW + 5; }
 	ui.t.draw(Font::Bold, fs, label, tx, y + h / 2 - ui.t.lineHeight(Font::Bold, fs) / 2.0f, lerp(c, Color{0, 0, 0}, 0.25f));
 	return w;
 }
@@ -320,7 +330,7 @@ void topBarBadge(Ui& ui, const topbar::Box& box, const Badge& badge) {
 	// A glossy rounded square (one character) or capsule (more), never a circle: at least 24 px wide for 20 px tall, with a white rim that
 	// keeps it apart from the capsule under it.
 	const float w = std::max(24.0f, (float)ui.t.width(Font::Bold, textsize::pt(Role::Micro), badge.text) + 14);
-	Rect b{box.x + box.w + 6 - w, box.y - 5, w, 20};
+	Rect b{box.x + box.w + 6 - w, box.y - 5, w, textsize::box(20, 23)};
 	ui.g.fillRoundRect(b.inset(-2), 9, theme::white);
 	const theme::Gloss& gloss = badge.warn ? theme::glossWarning : theme::glossPrimary;
 	ui.g.glossyRoundRect(b, 7, gloss, 0.0f);
@@ -348,11 +358,24 @@ std::optional<TopBarAction> drawTopBar(Ui& ui, std::string_view title, std::stri
 	topbar::Layout lay = topbar::layout(W, theme::margin, vis);
 
 	float x = theme::margin;
-	int titleW = ui.t.width(Font::Bold, textsize::pt(Role::ScreenTitle), title);
+	int titlePt = textsize::pt(Role::ScreenTitle);
+	int titleW = ui.t.width(Font::Bold, titlePt, title);
 	int subW = subtitle.empty() ? 0 : ui.t.width(Font::Medium, textsize::pt(Role::Body), subtitle);
 	topbar::Fit fit = topbar::fit(W, theme::margin, lay.titleRight, (float)titleW, (float)subW);
-	std::string t = ui.t.ellipsize(Font::Bold, textsize::pt(Role::ScreenTitle), title, (int)fit.titleMaxW);
-	x += ui.t.draw(Font::Bold, textsize::pt(Role::ScreenTitle), t, x, h / 2 - ui.t.lineHeight(Font::Bold, textsize::pt(Role::ScreenTitle)) / 2.0f - 1, theme::text);
+	if (textsize::large() && !subtitle.empty()) {
+		// Large text: when the subtitle would be cut even at its Normal size but the title at Normal size makes room for it, the title gives way.
+		const int normal = textsize::normalPt(titlePt), sn = ui.t.width(Font::Medium, textsize::normalPt(textsize::pt(Role::Body)), subtitle);
+		const float room = lay.titleRight - theme::margin - topbar::kTitleGap;
+		const int nw = ui.t.width(Font::Bold, normal, title);
+		if (sn > room - titleW && sn <= room - nw) {
+			titlePt = normal;
+			titleW = nw;
+			fit = topbar::fit(W, theme::margin, lay.titleRight, (float)titleW, (float)subW);
+		}
+	}
+	titlePt = ui.t.fitPt(Font::Bold, titlePt, title, fit.titleMaxW);
+	std::string t = ui.t.ellipsize(Font::Bold, titlePt, title, (int)fit.titleMaxW);
+	x += ui.t.draw(Font::Bold, titlePt, t, x, h / 2 - ui.t.lineHeight(Font::Bold, titlePt) / 2.0f - 1, theme::text);
 	if (fit.showSubtitle) {
 		x += topbar::kTitleGap;
 		ui.t.drawIn(Font::Medium, textsize::pt(Role::Body), subtitle, {x, 0, lay.titleRight - x, h - 2}, theme::textMuted);
@@ -483,6 +506,21 @@ void volumeRow(Ui& ui, Id id, const player::VolumeRects& r, const settingsrows::
 	ui.t.drawIn(Font::Bold, textsize::pt(Role::Item), std::to_string(v), r.value, enabled ? theme::text : theme::muted, Align::Center);
 }
 
+int settingRowSubtitleLines(Ui& ui, const settingsrows::SettingRow& row, float rowW) {
+	using namespace settingsrows;
+	const std::string sub = row.subtitleText();
+	if (sub.empty() || row.subtitleIsOneLine()) return 1;
+	const int sw = (int)textWidth(rowW, row.kind, row.labelW) - (int)(row.isWarning() ? kWarnIcon + kWarnIconGap : 0.0f);
+	static std::unordered_map<std::string, int> cache;
+	const auto lines = [&](const std::string& s) {
+		return cachedText(cache, subtitlePt(), sw, s, [&] { return std::min(3, (int)ui.t.wrap(Font::Medium, subtitlePt(), s, sw, 0).size()); });
+	};
+	int most = lines(sub);
+	// The row keeps the height of its longest subtitle, so it does not jump when the subtitle changes under the pointer.
+	for (const std::string& other : row.otherSubtitles) most = std::max(most, lines(other));
+	return most;
+}
+
 bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std::optional<Rect> view) {
 	using namespace settingsrows;
 	const bool enabled = row.isEnabled();
@@ -519,24 +557,26 @@ bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std:
 	const int tw = (int)textWidth(r.w, row.kind, row.labelW);
 	static std::unordered_map<std::string, std::string> titleCache;
 	static std::unordered_map<std::string, std::vector<std::string>> lineCache, oneLineCache;
-	const std::string& title = cachedText(titleCache, titlePt(), tw, row.title, [&] { return ui.t.ellipsize(Font::Bold, titlePt(), row.title, tw); });
+	const int tPt = ui.t.fitPt(Font::Bold, titlePt(), row.title, (float)tw);
+	const std::string& title = cachedText(titleCache, tPt, tw, row.title, [&] { return ui.t.ellipsize(Font::Bold, tPt, row.title, tw); });
 	const std::string sub = row.subtitleText();
 	const bool warning = row.isWarning();
 	const float indent = warning ? kWarnIcon + kWarnIconGap : 0.0f;
 	const int sw = tw - (int)indent;
 	static const std::vector<std::string> noLines;
+	const int sPt = row.subtitleIsOneLine() ? ui.t.fitPt(Font::Medium, subtitlePt(), sub, (float)sw) : subtitlePt();
 	const std::vector<std::string>& lines = sub.empty() ? noLines
 		: row.subtitleIsOneLine()
-			? cachedText(oneLineCache, subtitlePt(), sw, sub, [&] { return std::vector<std::string>{ui.t.ellipsize(Font::Medium, subtitlePt(), sub, sw)}; })
-			: cachedText(lineCache, subtitlePt(), sw, sub, [&] { return ui.t.wrap(Font::Medium, subtitlePt(), sub, sw, 2); });
-	const float titleH = (float)ui.t.lineHeight(Font::Bold, titlePt()), subH = (float)ui.t.lineHeight(Font::Medium, subtitlePt());
+			? cachedText(oneLineCache, sPt, sw, sub, [&] { return std::vector<std::string>{ui.t.ellipsize(Font::Medium, sPt, sub, sw)}; })
+			: cachedText(lineCache, sPt * 8 + row.subtitleLines, sw, sub, [&] { return ui.t.wrap(Font::Medium, sPt, sub, sw, row.subtitleLines); });
+	const float titleH = (float)ui.t.lineHeight(Font::Bold, tPt), subH = (float)ui.t.lineHeight(Font::Medium, sPt);
 	const float block = titleH + (lines.empty() ? 0.0f : 2.0f + subH * (float)lines.size());
 	float y = std::round(g.cy() - block / 2);
-	ui.t.draw(Font::Bold, titlePt(), title, tx, y, enabled ? theme::text : theme::muted);
+	ui.t.draw(Font::Bold, tPt, title, tx, y, enabled ? theme::text : theme::muted);
 	y += titleH + 2;
 	if (warning && !lines.empty()) ui.g.icon(Icon::Warning, {tx, y + (subH - kWarnIcon) / 2, kWarnIcon, kWarnIcon}, theme::warn);
 	for (const std::string& ln : lines) {
-		ui.t.draw(Font::Medium, subtitlePt(), ln, tx + indent, y, warning ? theme::warn : theme::textMuted);
+		ui.t.draw(Font::Medium, sPt, ln, tx + indent, y, warning ? theme::warn : theme::textMuted);
 		y += subH;
 	}
 

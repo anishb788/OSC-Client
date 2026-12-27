@@ -685,6 +685,15 @@ SDL_Texture* Gfx::iconTexture(Icon kind, int size) {
 		};
 		break;
 	}
+	case Icon::TextSize: {
+		// A large "T" and a small one on the same baseline, made of bars (no font).
+		f = [=](float x, float y) {
+			const float big = std::min(boxDist(x, y, 0.35f * s, 0.20f * s, 0.28f * s, 0.08f * s, 0.03f * s), boxDist(x, y, 0.35f * s, 0.54f * s, 0.085f * s, 0.34f * s, 0.03f * s));
+			const float small = std::min(boxDist(x, y, 0.78f * s, 0.52f * s, 0.18f * s, 0.065f * s, 0.03f * s), boxDist(x, y, 0.78f * s, 0.70f * s, 0.065f * s, 0.18f * s, 0.03f * s));
+			return std::min(big, small);
+		};
+		break;
+	}
 	case Icon::Deprecated: {
 		// An archive box: a lid above a narrower body with a handle slot cut out of it.
 		const V2 h0 = P(0.40f, 0.52f), h1 = P(0.60f, 0.52f);

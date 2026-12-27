@@ -25,7 +25,9 @@ enum class Icon { ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Search, Dow
 	Chart,
 	// Increment 6, the music player: previous / next track (a bar and two triangles), stop, the track list, a speaker, and the three play modes
 	// (an arrow, two crossing arrows, a loop around a "1"). Play (above) is the play button.
-	Prev, Next, Stop, List, Speaker, ModeOrder, ModeShuffle, ModeOne };
+	Prev, Next, Stop, List, Speaker, ModeOrder, ModeShuffle, ModeOne,
+	// Increment 9: the "Text size" row, a large and a small "T".
+	TextSize };
 
 class Gfx {
 public:

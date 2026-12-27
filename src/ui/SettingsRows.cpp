@@ -67,8 +67,27 @@ SettingRow makeCreditsRow(std::function<void()> open) {
 	return r;
 }
 
+SettingRow makeTextSizeRow(TextSizeHooks h) {
+	SettingRow r;
+	r.id = "textsize";
+	r.icon = Icon::TextSize;
+	r.title = kTextSizeTitle;
+	r.section = Section::Display;
+	r.kind = Kind::Cycler;
+	r.options = {kTextSizeNormal, kTextSizeLarge};
+	// Narrower than a Cycler's usual 96 px, so the subtitle fits in two lines at 640 with Normal text.
+	r.labelW = textsize::box(64, 76);
+	auto saved = [h] { return h.savedLarge && h.savedLarge(); };
+	r.subtitle = [saved] { return std::string(saved() == textsize::large() ? kTextSizeSubtitle : kTextSizeRestart); };
+	r.otherSubtitles = {kTextSizeSubtitle, kTextSizeRestart};
+	r.value = [saved] { return saved() ? 1 : 0; };
+	r.set = [h](int i) { if (h.setLarge) h.setLarge(i == 1); };
+	return r;
+}
+
 float columnInset(float W) {
 	if (W >= 800) return 120;
+	if (textsize::large()) return 40;
 	return std::max(24.0f, std::round(W * 0.08f)); // 51 at 640
 }
 
@@ -95,11 +114,11 @@ SettingRow makeAppsDeviceRow(AppsDeviceHooks h) {
 	r.title = "Show apps on";
 	r.section = Section::Downloads;
 	r.kind = Kind::Switch;
-	r.labelW = kSwitchLabelWideW;
 	auto view = [h] { return h.view ? h.view() : AppsDeviceView{}; };
 	r.subtitle = [view] { return appsDeviceSubtitle(view()); };
 	r.get = [view] { return view().resolved == AppsDev::Usb; };
 	r.switchLabel = [view] { return view().resolved == AppsDev::Usb ? "USB drive" : "SD card"; };
+	r.labelW = textsize::box(kSwitchLabelWideW, 100);
 	r.enabled = [view] { return appsDeviceCanSwitch(view()); };
 	r.toggle = [h, view] {
 		const AppsDeviceView v = view();
@@ -219,7 +238,8 @@ ScrollArrows scrollArrows(float W, float H, float scroll, float maxScroll) {
 }
 
 float arrowScroll(float scroll, int dir, float maxScroll) {
-	return std::clamp(scroll + (dir < 0 ? -kArrowStep : kArrowStep), 0.0f, std::max(0.0f, maxScroll));
+	const float step = arrowStepPx();
+	return std::clamp(scroll + (dir < 0 ? -step : step), 0.0f, std::max(0.0f, maxScroll));
 }
 
 int firstRowInView(const Layout& lay) {
@@ -329,13 +349,14 @@ Raw place(const std::vector<SettingRow>& rows, float W, float H) {
 			if (first && count > 1 && rows[i].section != Section::Downloads) {
 				raw.headTop[i] = y;
 				l.headings.push_back({rows[i].section, l.colX, y});
-				y += kHeadingH;
+				y += headingHeight();
 			}
 			first = false;
 			raw.top[i] = y;
-			l.rect[i] = {l.colX, y, l.colW, kRowH};
+			const float h = rowHeight(rows[i]);
+			l.rect[i] = {l.colX, y, l.colW, h};
 			l.order.push_back(i);
-			y += kRowH + kRowGap;
+			y += h + kRowGap;
 		}
 	}
 	const float bottom = n ? y - kRowGap + kBottomPad : kFirstTop;
@@ -360,7 +381,7 @@ float scrollToReveal(const std::vector<SettingRow>& rows, float W, float H, floa
 	// The same 28 px as the first row's inset and the bottom padding, so the first row gives scroll 0 and the last gives maxScroll.
 	const float pad = kBottomPad;
 	const float top = (raw.headTop[index] >= 0 ? raw.headTop[index] : raw.top[index]);
-	const float bottom = raw.top[index] + kRowH;
+	const float bottom = raw.top[index] + rowHeight(rows[index]);
 	if (top - s < raw.lay.viewTop + pad) s = top - raw.lay.viewTop - pad;
 	if (bottom - s > raw.lay.viewBottom - pad) s = bottom - raw.lay.viewBottom + pad;
 	return std::clamp(s, 0.0f, raw.lay.maxScroll);

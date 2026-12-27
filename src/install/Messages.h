@@ -125,11 +125,15 @@ std::string replaceFileOnlyText(const std::vector<ReplaceOwner>& claimants, cons
 // text says that instead of promising it. folderConfirmText gives that text for a request that has replaceApps (one owner, replacePos / replaceCount).
 ConfirmText replaceConfirmText(const std::string& newName, const ReplaceOwner& owner, Device device, const std::string& deviceIdText, bool downloaded = false, size_t index = 0, size_t count = 1);
 // The replace dialog's body: 15 pt in a 416 px column, at most kReplaceBodyLines lines (12 lines + the title and buttons fill the 480 px screen). The question is NEVER trimmed:
-// replaceTextFits is true when the message wraps into that many lines (measured with a width that is never below the real one) and the footnote into one.
-// When it is false the caller refuses with replaceTooLongText() instead of asking. The dialog is drawn with Dialog::noTrim.
-inline int replaceBodyPt() { return textsize::pt(textsize::Role::Body); }
-inline constexpr int kReplaceBodyW = 416, kReplaceBodyLines = 12; // Increment 9: 12 lines fill the screen at Normal
+// a text fits when the message wraps into that many lines (measured with a width that is never below the real one) and the footnote into one.
+// Large text (M4 9): the dialog is wider (512 px) and takes 10 lines of 18 pt. A question that fits only at Normal size is shown at Normal size
+// (user decision 2026-12-26), so Large never refuses what Normal allows. replaceTextFits is true when the text fits at either; when it is false
+// the caller refuses with replaceTooLongText() instead of asking. The dialog is drawn with Dialog::noTrim.
+inline constexpr int kReplaceBodyW = 416, kReplaceBodyLines = 12;            // Normal
+inline constexpr int kReplaceLargeBodyW = 512, kReplaceLargeBodyLines = 10;  // Large
 bool replaceTextFits(const ConfirmText& t);
+// The question is drawn with Large text: the running size is Large and it fits there. Otherwise it is drawn at Normal size.
+bool replaceShownLarge(const ConfirmText& t);
 // The width (px) replaceTextFits assumes for `s` at `pt` points: never below the real width in the dialog's font (tests compare it with Text::width).
 int replaceWidthUpperBound(std::string_view s, int pt);
 // What App does next with the queue-time questions (one per old app, in `owners` order = sorted by name). `confirmed`: the slugs the user already said Replace to.

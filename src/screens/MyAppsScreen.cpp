@@ -87,14 +87,14 @@ public:
 				if (heads && (!haveSection || r.kind != cur)) {
 					if (haveSection) y += install::kSecGap;
 					sectionLabel(ui, kSide + dx, y + 2, install::sectionTitle(r.kind));
-					y += install::kHeadH;
+					y += install::headH();
 				}
 				haveSection = true;
 				cur = r.kind;
-				const Rect card{kSide + dx, y, W - 2 * kSide, install::kRowH};
+				const Rect card{kSide + dx, y, W - 2 * kSide, install::rowH()};
 				const Id rid = drawRow(app, ui, snap, card, r, items);
 				if (!firstRow) firstRow = rid;
-				y += install::kRowH + install::kRowGap;
+				y += install::rowH() + install::kRowGap;
 			}
 			ui.g.popClip();
 		}
@@ -240,31 +240,39 @@ private:
 		float nameW = tw;
 		const Color nameColour = notIn ? theme::textMuted : theme::text;
 		if (update) {
-			constexpr float bw = 62, bh = 18;
+			const float bw = textsize::box(62, 74), bh = textsize::box(18, 22);
 			if (tw - bw - 8 >= 60) {
 				nameW = tw - bw - 8;
-				const float nx = tx + std::min((float)ui.t.width(Font::Bold, textsize::pt(Role::Item), row.name), nameW) + 8;
-				const Rect b{nx, r.y + 8, bw, bh};
+				const float nx = tx + std::min((float)ui.t.width(Font::Bold, ui.t.fitPt(Font::Bold, textsize::pt(Role::Item), row.name, nameW), row.name), nameW) + 8;
+				const Rect b{nx, r.y + textsize::box(8, 7), bw, bh};
 				ui.g.fillRoundRect(b, 6, theme::orange);
 				ui.t.drawIn(Font::Bold, textsize::pt(Role::Tiny), "UPDATE", b, theme::white, Align::Center);
 			}
 		}
-		// Increment 9: the name box (22) and the second line are at fixed offsets in a fixed row.
-		ui.t.drawIn(Font::Bold, textsize::pt(Role::Item), row.name, {tx, r.y + 5, nameW, 22}, nameColour);
+		// The name and the second line are offsets in the row, each with a Large text value.
+		ui.t.drawIn(Font::Bold, textsize::pt(Role::Item), row.name, {tx, r.y + textsize::box(5, 4), nameW, textsize::box(22, 27)}, nameColour);
 
-		const Rect line2{tx, r.y + 30, tw, 18};
+		const Rect line2{tx, r.y + textsize::box(30, 36), tw, textsize::box(18, 23)};
 		if (deleting) {
 			ui.t.drawIn(Font::Bold, textsize::pt(Role::Caption), "Deleting…", line2, theme::orange);
 		} else if (update) {
 			// "v1.0 → v1.1 · 19.4 MB": the new version in bold.
 			const std::string had = (row.installed.empty() ? std::string("unknown") : row.installed) + " → ";
-			const float hw = (float)ui.t.width(Font::Medium, textsize::pt(Role::Caption), had);
-			ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), had, {line2.x, line2.y, std::min(hw + 2, line2.w), line2.h}, theme::textMuted);
+			int size = textsize::pt(Role::Caption);
+			// Large text: the whole line takes one size, the Normal one when only that shows it in full.
+			if (textsize::large()) {
+				const auto full = [&](int s) {
+					return ui.t.width(Font::Medium, s, had) + ui.t.width(Font::Bold, s, row.available) + (row.sizeText.empty() ? 0 : 6 + ui.t.width(Font::Medium, s, "· " + row.sizeText));
+				};
+				if (full(size) > (int)line2.w && full(textsize::normalPt(size)) <= (int)line2.w) size = textsize::normalPt(size);
+			}
+			const float hw = (float)ui.t.width(Font::Medium, size, had);
+			ui.t.drawIn(Font::Medium, size, had, {line2.x, line2.y, std::min(hw + 2, line2.w), line2.h}, theme::textMuted);
 			if (line2.w - hw > 30) {
-				const float vw = (float)ui.t.width(Font::Bold, textsize::pt(Role::Caption), row.available);
-				ui.t.drawIn(Font::Bold, textsize::pt(Role::Caption), row.available, {line2.x + hw, line2.y, std::min(vw + 2, line2.w - hw), line2.h}, theme::text);
+				const float vw = (float)ui.t.width(Font::Bold, size, row.available);
+				ui.t.drawIn(Font::Bold, size, row.available, {line2.x + hw, line2.y, std::min(vw + 2, line2.w - hw), line2.h}, theme::text);
 				if (!row.sizeText.empty() && line2.w - hw - vw > 40)
-					ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), "· " + row.sizeText, {line2.x + hw + vw + 6, line2.y, line2.w - hw - vw - 6, line2.h}, theme::textMuted);
+					ui.t.drawIn(Font::Medium, size, "· " + row.sizeText, {line2.x + hw + vw + 6, line2.y, line2.w - hw - vw - 6, line2.h}, theme::textMuted);
 			}
 		} else if (notIn) {
 			std::string where = std::string(install::deviceId(app.appsDevice())) + ":/apps/" + row.dir;

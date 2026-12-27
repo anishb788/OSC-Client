@@ -279,7 +279,7 @@ size_t linesNeeded(const std::string& message, int pt, int maxW) {
 		const size_t br = message.find("\n\n", at);
 		const std::string part = message.substr(at, br == std::string::npos ? br : br - at);
 		if (!part.empty()) {
-			textwrap::Wrapper w([pt](std::string_view t) { return replaceWidthUpperBound(t, pt); }, part, maxW, 0);
+			textwrap::Wrapper w([pt](std::string_view t) { return replaceWidthUpperBound(t, pt); }, part, maxW, 0, false);
 			w.step();
 			total += w.lines().size();
 		}
@@ -309,8 +309,18 @@ ConfirmText replaceConfirmText(const std::string& newName, const ReplaceOwner& o
 	return t;
 }
 
+namespace {
+bool fitsAt(const ConfirmText& t, int pt, int width, int lines) {
+	return linesNeeded(t.message, pt, width) <= (size_t)lines && linesNeeded(t.footnote, pt, width) <= 1;
+}
+} // namespace
+
+bool replaceShownLarge(const ConfirmText& t) {
+	return textsize::large() && fitsAt(t, textsize::pt(textsize::Role::Body), kReplaceLargeBodyW, kReplaceLargeBodyLines);
+}
+
 bool replaceTextFits(const ConfirmText& t) {
-	return linesNeeded(t.message, replaceBodyPt(), kReplaceBodyW) <= (size_t)kReplaceBodyLines && linesNeeded(t.footnote, textsize::pt(textsize::Role::Body), kReplaceBodyW) <= 1;
+	return replaceShownLarge(t) || fitsAt(t, textsize::basePt(textsize::Role::Body), kReplaceBodyW, kReplaceBodyLines);
 }
 
 ReplaceStep nextReplaceStep(const std::string& newName, const std::vector<ReplaceOwner>& owners, const std::vector<std::string>& confirmed, Device device, const std::string& deviceIdText) {
@@ -345,7 +355,8 @@ std::string replaceFileOnlyText(const std::vector<ReplaceOwner>& claimants, cons
 		names += (i == 0 ? "" : i + 1 == claimants.size() ? " and " : ", ") + n;
 	}
 	s += std::string(" Delete ") + (claimants.size() == 1 ? names : "them") + " first, then try again. Nothing was changed.";
-	if (linesNeeded(s, textsize::pt(textsize::Role::Control), kReplaceBodyW) <= 6) return s; // as the notice dialog (17 pt, 6 lines) shows it
+	// As the notice dialog shows it at Normal size (17 pt, 6 lines). Large text's wider dialog holds as much, so the text is the same at both.
+	if (linesNeeded(s, textsize::basePt(textsize::Role::Control), kReplaceBodyW) <= 6) return s;
 	// One message, said without the names when they would not fit.
 	return (claimants.size() == 1 ? std::string("Another app also keeps files in a folder this app needs. Delete it")
 	                              : std::to_string(claimants.size()) + " apps also keep files in folders this app needs. Delete them") +

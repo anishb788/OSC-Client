@@ -7,16 +7,25 @@
 #include <SDL.h>
 
 #include <string>
+#include <algorithm>
+#include <vector>
+#include <cmath>
 
 #include "Check.h"
 #include "audio/Audio.h"
 #include "gfx/Gfx.h"
 #include "gfx/Text.h"
 #include "gfx/TextSize.h"
+#include "gfx/Theme.h"
 #include "install/Messages.h"
 #include "screens/CreditsContent.h"
+#include "screens/HelpContent.h"
 #include "screens/LicenseContent.h"
+#include "install/ProgressText.h"
 #include "ui/CreditsLayout.h"
+#include "ui/DetailLayout.h"
+#include "ui/DialogLayout.h"
+#include "ui/Paging.h"
 #include "ui/LicenseLayout.h"
 #include "ui/ScrollPane.h"
 #include "ui/SettingsRows.h"
@@ -119,14 +128,22 @@ void testAgeSweep() {
 // Increment 19 (user decision 2026-12-18): the Replace question is NEVER trimmed. install::replaceTextFits uses a width that must never be below the real one; here it
 // is checked against the REAL Text::wrap (maxLines = 0 never cuts): whatever it calls "fits" wraps into at most kReplaceBodyLines lines (the footnote into one) at the
 // dialog's body width, so the dialog's " ..." marker can never appear. Names are made of the widest and narrowest letters, digits, spaces and non-ASCII characters.
+// The layout the dialog shows `c` with: Large text where it fits that way, else Normal size (M4 9).
+struct ReplaceShape { int pt, width, lines; };
+ReplaceShape replaceShape(const install::ConfirmText& c) {
+	if (install::replaceShownLarge(c)) return {textsize::pt(textsize::Role::Body), install::kReplaceLargeBodyW, install::kReplaceLargeBodyLines};
+	return {textsize::basePt(textsize::Role::Body), install::kReplaceBodyW, install::kReplaceBodyLines};
+}
+
 std::string wrappedTrim(Text& t, const install::ConfirmText& c, size_t* bodyLines, size_t* footLines) {
+	const ReplaceShape shape = replaceShape(c);
 	size_t total = 0, at = 0;
 	std::string all;
 	for (;;) {
 		const size_t br = c.message.find("\n\n", at);
 		const std::string part = c.message.substr(at, br == std::string::npos ? br : br - at);
 		if (!part.empty()) {
-			const std::vector<std::string> v = t.wrap(Font::Medium, install::replaceBodyPt(), part, install::kReplaceBodyW, 0);
+			const std::vector<std::string> v = t.wrap(Font::Medium, shape.pt, part, shape.width, 0);
 			total += v.size();
 			for (const std::string& l : v) all += l;
 		}
@@ -134,8 +151,34 @@ std::string wrappedTrim(Text& t, const install::ConfirmText& c, size_t* bodyLine
 		at = br + 2;
 	}
 	*bodyLines = total;
-	*footLines = t.wrap(Font::Medium, 15, c.footnote, install::kReplaceBodyW, 0).size();
+	*footLines = t.wrap(Font::Medium, shape.pt, c.footnote, shape.width, 0).size();
 	return all;
+}
+
+// M4 9 (user decision 2026-12-26): Large never refuses a question Normal allows; one that only fits at Normal size is shown at Normal size.
+void testReplaceLargeNeverRefusesMore() {
+	size_t large = 0, normalOnly = 0, refusedBoth = 0;
+	for (size_t n = 1; n < 400; n++)
+		for (const char* ch : {"x", "W", "i", "m", "a ", "word "}) {
+			install::ReplaceOwner o;
+			o.slug = "x";
+			while (o.name.size() < n) o.name += ch;
+			o.shared = {"wiimc", "wiimc-extras"};
+			for (bool dl : {false, true}) {
+				const install::ConfirmText c = install::replaceConfirmText("WiiMC-SS", o, install::Device::Sd, "sd", dl);
+				const bool atNormal = install::replaceTextFits(c);
+				CHECK(!install::replaceShownLarge(c));
+				textsize::setScale(textsize::kLargeScale);
+				const bool atLarge = install::replaceTextFits(c), shownLarge = install::replaceShownLarge(c);
+				textsize::setScale(1.0f);
+				CHECK(atLarge || !atNormal);
+				if (shownLarge) large++;
+				else if (atLarge) normalOnly++;
+				else refusedBoth++;
+			}
+		}
+	std::printf("replace at Large: %zu shown large, %zu shown at Normal size, %zu refused\n", large, normalOnly, refusedBoth);
+	CHECK(large > 100 && normalOnly > 100 && refusedBoth > 100);
 }
 
 void testReplaceNeverTrimmed() {
@@ -157,7 +200,7 @@ void testReplaceNeverTrimmed() {
 		return out;
 	};
 	// the measure itself: never below the real width, for words of any shape, at the body size and at the notice's 17 pt
-	for (int pt : {15, 17})
+	for (int pt : {15, 17, 18, 20}) // Normal and Large
 		for (int i = 0; i < 3000; i++) {
 			const std::string w = word(1 + rnd(60));
 			const int real = env.t.width(Font::Medium, pt, w), est = install::replaceWidthUpperBound(w, pt);
@@ -178,8 +221,8 @@ void testReplaceNeverTrimmed() {
 		fitted++;
 		size_t body = 0, foot = 0;
 		wrappedTrim(env.t, c, &body, &foot);
-		CHECK(body <= (size_t)install::kReplaceBodyLines && foot == 1);
-		if (!(body <= (size_t)install::kReplaceBodyLines && foot == 1)) std::printf("DBG body=%zu foot=%zu\n%s\n%s\n", body, foot, c.message.c_str(), c.footnote.c_str());
+		CHECK(body <= (size_t)replaceShape(c).lines && foot == 1);
+		if (!(body <= (size_t)replaceShape(c).lines && foot == 1)) std::printf("DBG body=%zu foot=%zu\n%s\n%s\n", body, foot, c.message.c_str(), c.footnote.c_str());
 	}
 	CHECK(fitted > 200 && refused > 200); // both outcomes happen: the check is neither always-yes nor always-no
 	// the longest name that is still allowed through, for several letter shapes, wraps within the limit; one more is refused or also fits
@@ -195,7 +238,7 @@ void testReplaceNeverTrimmed() {
 			last = n;
 			size_t body = 0, foot = 0;
 			wrappedTrim(env.t, c, &body, &foot);
-			CHECK(body <= (size_t)install::kReplaceBodyLines && foot == 1);
+			CHECK(body <= (size_t)replaceShape(c).lines && foot == 1);
 		}
 		CHECK(last >= 40);
 	}
@@ -217,7 +260,58 @@ void testTextSizeRoles() {
 	textsize::setScale(1.0f);
 }
 
+// M4 Increment 9: a size's Normal size comes back exactly, and a label that only fits at Normal is drawn there.
+void testFitPt() {
+	Env env;
+	using textsize::Role;
+	const std::string label = "Sound effects";
+	const int nw = env.t.width(Font::Bold, 15, label);
+	CHECK(env.t.fitPt(Font::Bold, 15, label, (float)nw - 20) == 15); // Normal: never changed
+	textsize::setScale(textsize::kLargeScale);
+	for (int i = 0; i <= (int)Role::Logo; i++) CHECK(textsize::normalPt(textsize::pt((Role)i)) == textsize::basePt((Role)i));
+	const int lw = env.t.width(Font::Bold, 18, label);
+	CHECK(lw > nw);
+	CHECK(env.t.fitPt(Font::Bold, 18, label, (float)lw) == 18);
+	CHECK(env.t.fitPt(Font::Bold, 18, label, (float)nw) == 15);
+	CHECK(env.t.fitPt(Font::Bold, 18, label, (float)nw - 1) == 18); // cut at Normal too: it stays Large
+	// The keyboard's Search key (104 px at 640): the icon grows with the label, so the Normal size is tried with the Normal icon.
+	CHECK(pillLabelPt(env.t, textsize::pt(Role::Item), "Search", 104, true, false) == textsize::basePt(Role::Item));
+	textsize::setScale(1.0f);
+	CHECK(pillLabelPt(env.t, textsize::pt(Role::Item), "Search", 40, true, false) == textsize::basePt(Role::Item));
+}
+
 } // namespace
+
+// M4 Increment 9: with Large text no wrapped line is wider than its box. Summed word widths run short of the real line, so Wrap.h measures near the edge.
+void testLargeWrapStaysInside() {
+	Env env;
+	textsize::setScale(textsize::kLargeScale);
+	size_t lines = 0;
+	for (int topic = 0; topic < helpcontent::kTopicCount; topic++)
+		for (const helpcontent::Block& b : helpcontent::topicBlocks((helpcontent::Topic)topic)) {
+			if (b.kind == helpcontent::BlockKind::Table) continue;
+			const int pt = textsize::pt(b.kind == helpcontent::BlockKind::Heading ? textsize::Role::Control : textsize::Role::Body);
+			const Font f = b.kind == helpcontent::BlockKind::Heading ? Font::Bold : Font::Medium;
+			for (int w = 200; w <= 560; w += 7)
+				for (const std::string& l : env.t.wrap(f, pt, b.text, w, 0)) {
+					CHECK(env.t.width(f, pt, l) <= w);
+					lines++;
+				}
+		}
+	CHECK(lines > 1000);
+	// A long word with no space is broken inside its column.
+	std::string solid;
+	for (int i = 0; i < 6; i++) solid += "sd:/apps/WWWWiiiiAVAVfolder_name.without.any.space/0123456789";
+	for (int w = 120; w <= 560; w += 7) {
+		std::string joined;
+		for (const std::string& l : env.t.wrap(Font::Medium, textsize::pt(textsize::Role::Body), solid, w, 0)) {
+			CHECK(env.t.width(Font::Medium, textsize::pt(textsize::Role::Body), l) <= w);
+			joined += l;
+		}
+		CHECK(joined == solid);
+	}
+	textsize::setScale(1.0f);
+}
 
 // M4 Increment 4a: the Settings row through the real Text. The music subtitle wraps to two lines at 854 and still fits two lines at 640 (never cut with
 // "..."), the row activates on A and on a click but never on 1, and a disabled row plays the error sound instead.
@@ -274,6 +368,50 @@ void testCatalogRowsFit() {
 			CHECK(lines <= 2);
 		}
 	}
+}
+
+// M4 Increment 9: every Settings row, in every state its subtitle has, at Normal and Large, 4:3 and 16:9, with the real font: the title is never cut,
+// the subtitle is whole (two lines; three at most with Large text) and the text block fits the row's height.
+void testSettingsRowsAtBothSizes() {
+	using namespace settingsrows;
+	Env env;
+	for (float scale : {1.0f, textsize::kLargeScale}) {
+		textsize::setScale(scale);
+		std::vector<std::pair<SettingRow, std::vector<std::string>>> rows;
+		auto add = [&](SettingRow r, std::vector<std::string> subs = {}) {
+			if (subs.empty()) subs = {r.subtitleText()};
+			rows.push_back({std::move(r), std::move(subs)});
+		};
+		add(makeMusicRow({}), {kMusicHintNoFile, kMusicIsOff, kMusicLoading});
+		add(makeAppsDeviceRow({}), {kAppsDeviceSubtitle, kAppsDeviceNoUsb, kAppsDeviceNoSd, kAppsDeviceNone, kAppsDeviceBusy, kAppsDeviceNotSaved});
+		add(makeCheckDownloadsRow({}), {kCheckDownloadsOn, kCheckDownloadsOff});
+		add(makeTextSizeRow({}), {kTextSizeSubtitle, kTextSizeRestart});
+		add(makeShowDeprecatedRow({}));
+		add(makeShowUnsupportedRow({}));
+		add(makeDebugOverlayRow({}));
+		add(makeResetRow({}));
+		add(makeHelpRow({}));
+		add(makeCreditsRow({}));
+		for (float W : {640.0f, 854.0f}) {
+			for (auto& [row, subs] : rows) {
+				const float rowW = W - 2 * columnInset(W);
+				const int tw = (int)textWidth(rowW, row.kind, row.labelW);
+				CHECK(env.t.width(Font::Bold, titlePt(), row.title) <= tw);
+				for (const std::string& sub : subs) {
+					row.subtitle = [sub] { return sub; };
+					const size_t lines = env.t.wrap(Font::Medium, subtitlePt(), sub, tw - (row.isWarning() ? (int)(kWarnIcon + kWarnIconGap) : 0), 0).size();
+					CHECK(lines <= (scale > 1 ? 3u : 2u));
+					row.subtitleLines = scale > 1 ? settingRowSubtitleLines(env.ui, row, rowW) : 2;
+					CHECK((size_t)row.subtitleLines >= lines);
+					const float block = (float)env.t.lineHeight(Font::Bold, titlePt()) + 2 + (float)env.t.lineHeight(Font::Medium, subtitlePt()) * (float)lines;
+					CHECK(block <= rowHeight(row));
+				}
+			}
+			for (const char* label : {kTextSizeNormal, kTextSizeLarge}) CHECK(env.t.width(Font::Bold, labelPt(), label) <= textsize::box(64, 76));
+			for (const char* label : {"SD card", "USB drive"}) CHECK(env.t.width(Font::Bold, labelPt(), label) <= textsize::box(kSwitchLabelWideW, 100));
+		}
+	}
+	textsize::setScale(1.0f);
 }
 
 // M4 Increment 4d: the Credits row's subtitle fits two lines at 4:3; the Credits layout with the REAL font fits its columns at 640 and 854; a licence
@@ -650,13 +788,341 @@ void testPlayerGrid() {
 	}
 }
 
+namespace {
+// ---- M4 Increment 9 review: Detail's column and chips, the Update label, the dialog fallback, paging ----
+
+// Detail's geometry (DetailScreen::draw): the capsule column, where the caption starts and where the bar begins.
+detaillayout::Measure detailMeasure(Text& t) {
+	Text* text = &t;
+	return {[text](int pt, std::string_view s) { return text->width(Font::Medium, pt, s); },
+	        [text](int pt) { return (float)text->lineHeight(Font::Medium, pt) - 2; },
+	        [text](int pt, std::string_view s, int w, int n, bool whole) { return text->wrap(Font::Medium, pt, s, w, n, whole); }};
+}
+
+detaillayout::BlockInput detailInput(const install::PrimaryView& pv, bool hasDelete, const std::string& deleteFailure, float screenW) {
+	detaillayout::BlockInput in;
+	in.caption = pv.caption;
+	in.hasDelete = hasDelete;
+	in.deleteFailure = deleteFailure;
+	in.colW = (int)std::round(screenW * 0.34f);
+	const float top = theme::topBarH + 16;
+	in.capTop = top + textsize::box(112, 96) + 16 + 54 + 6;
+	in.barTop = 480 - theme::bottomBarH;
+	in.bottom = in.barTop - 14;
+	in.pt = textsize::pt(textsize::Role::Caption);
+	in.normalPt = textsize::normalPt(in.pt);
+	return in;
+}
+
+// Every install failure, on an installed app and not, with a long name, at both sizes and widths: nothing Normal shows is lost at Large,
+// and nothing reaches the bottom bar.
+void testDetailFailures() {
+	Env env;
+	const detaillayout::Measure m = detailMeasure(env.t);
+	const std::string name = "wiimc-extras-with-a-very-long-application-name-indeed";
+	std::vector<std::string> texts{install::kJournalRestartText, install::kJournalUnreadableText, "Something went wrong."};
+	for (int e = 0; e <= (int)install::InstallError::Interrupted; e++)
+		for (const std::string& n : {std::string(), std::string("wiimc-extras"), name, std::string("/a, /b, /a-much-longer-folder-name")})
+			texts.push_back(install::installErrorText((install::InstallError)e, install::Device::Usb, 123456789, 1000, n));
+	for (int e = 1; e <= (int)HttpError::Cancelled; e++) texts.push_back(install::downloadErrorText((HttpError)e, 503));
+	size_t fellBack = 0, stayedLarge = 0;
+	for (const std::string& text : texts)
+		for (float W : {640.0f, 854.0f})
+			for (int flags = 0; flags < 4; flags++) { // a failed install never shows with a failed delete: the newest job is the one shown
+				const bool installed = flags & 1, maybeChanged = flags & 2;
+				install::PrimaryInput in;
+				in.device = install::Device::Sd;
+				in.last = install::PrimaryInput::Last::Failed;
+				in.lastError = text;
+				in.lastCardMaybeChanged = maybeChanged;
+				if (installed) in.index = install::PrimaryInput::Index::Current;
+				const install::PrimaryView pv = install::primaryView(in);
+				textsize::setScale(1.0f);
+				const detaillayout::Block ref = detaillayout::layoutBlock(detailInput(pv, installed, {}, W), m);
+				textsize::setScale(textsize::kLargeScale);
+				const detaillayout::BlockInput bin = detailInput(pv, installed, {}, W);
+				const detaillayout::Block big = detaillayout::layoutBlock(bin, m);
+				textsize::setScale(1.0f);
+				for (const detaillayout::Block* b : {&ref, &big}) {
+					CHECK(b->end <= 480 - theme::bottomBarH);
+					if (installed) CHECK(b->deleteY + b->deleteH <= b->end);
+				}
+				CHECK(!big.cut || ref.cut);
+				CHECK(big.optionalLost <= ref.optionalLost);
+				// Normal cuts only the very long made-up names; no shipped-length message.
+				CHECK(!ref.cut || text.size() > 150);
+				if (big.pt == bin.pt) {
+					stayedLarge++;
+					CHECK(big.end <= bin.bottom);
+					for (const auto& l : big.lines) CHECK(env.t.width(Font::Medium, big.pt, l.first) <= bin.colW);
+				} else {
+					fellBack++;
+					CHECK(big.pt == bin.normalPt && big.lines.size() >= ref.lines.size() - (size_t)ref.optionalLost);
+				}
+			}
+	CHECK(fellBack > 20 && stayedLarge > 100);
+	// The review's cases: the two long replace failures on an installed app at 640 are drawn at Normal size, whole.
+	textsize::setScale(textsize::kLargeScale);
+	for (install::InstallError e : {install::InstallError::FolderOwned, install::InstallError::ReplaceBlocked, install::InstallError::ReplaceShared}) {
+		install::PrimaryInput in;
+		in.device = install::Device::Sd;
+		in.index = install::PrimaryInput::Index::Current;
+		in.last = install::PrimaryInput::Last::Failed;
+		in.lastError = install::installErrorText(e, install::Device::Sd, 0, 0, "wiimc-extras");
+		const detaillayout::Block b = detaillayout::layoutBlock(detailInput(install::primaryView(in), true, {}, 640), m);
+		CHECK(!b.cut && b.pt == textsize::basePt(textsize::Role::Caption) && b.end <= 480 - theme::bottomBarH);
+	}
+	textsize::setScale(1.0f);
+}
+
+// A failed Delete leaves the app installed (or with an update): its reason goes under the folder line. Every delete message, with every kind
+// of damage, at both sizes and widths: nothing reaches the bottom bar, the folder line has its place, and Large cuts nothing Normal shows.
+void testDetailDeleteFailures() {
+	Env env;
+	const detaillayout::Measure m = detailMeasure(env.t);
+	std::vector<std::string> texts;
+	for (int e = 0; e <= (int)install::DeleteError::AlreadyDeleting; e++)
+		for (install::Device dev : {install::Device::Sd, install::Device::Usb})
+			for (int damage = 0; damage < 6; damage++) {
+				install::DeleteDamage d;
+				if (damage == 1 || damage == 5) d.records = {"apps/OpenShop/installed/a-rather-long-record-name.json"};
+				if (damage == 2 || damage == 5) d.listing = true;
+				if (damage == 3 || damage == 5) d.tooMany = true;
+				if (damage == 4 || damage == 5) d.journal = true;
+				texts.push_back(install::deleteErrorText((install::DeleteError)e, dev, d));
+			}
+	size_t states = 0;
+	for (const std::string& text : texts)
+		for (float W : {640.0f, 854.0f})
+			for (int state = 0; state < 3; state++) { // installed, an update, an update whose label the pill cuts
+				const bool update = state > 0;
+				install::PrimaryInput in;
+				in.device = install::Device::Sd;
+				in.index = update ? install::PrimaryInput::Index::UpdateAvailable : install::PrimaryInput::Index::Current;
+				in.installedVersion = "0.0.1";
+				in.catalogVersion = state == 2 ? "1.2.3-a-very-long-version-name" : "1.2.1";
+				in.archiveSize = 123456789;
+				install::PrimaryView pv = install::primaryView(in);
+				if (state == 2) detaillayout::addLabelLine(pv.caption, pv.label, true);
+				textsize::setScale(1.0f);
+				const detaillayout::Block ref = detaillayout::layoutBlock(detailInput(pv, true, text, W), m);
+				textsize::setScale(textsize::kLargeScale);
+				const detaillayout::Block big = detaillayout::layoutBlock(detailInput(pv, true, text, W), m);
+				textsize::setScale(1.0f);
+				for (const detaillayout::Block* b : {&ref, &big}) {
+					CHECK(b->end <= 480 - theme::bottomBarH);
+					CHECK(!b->failure.empty() && b->whereY >= b->deleteY + b->deleteH && b->failureY >= b->whereY + b->lineH);
+				}
+				CHECK(!big.cut || ref.cut);
+				states++;
+			}
+	CHECK(states == texts.size() * 6);
+	std::vector<install::CaptionLine> caption{{"v0.0.1 installed"}};
+	detaillayout::addLabelLine(caption, "Update to v1.2.1", false);
+	CHECK(caption.size() == 2 && caption[0].text == "Update to v1.2.1");
+}
+
+void testDetailChips() {
+	Env env;
+	const char* labels[] = {"Not for this console", "Changes system memory", "Deprecated", "AI-assisted"};
+	for (float scale : {1.0f, textsize::kLargeScale}) {
+		textsize::setScale(scale);
+		for (float W : {640.0f, 854.0f}) {
+			std::vector<float> wide, narrow;
+			for (int i = 0; i < 4; i++) {
+				wide.push_back(chipWidth(env.ui, labels[i], i < 2));
+				narrow.push_back(chipWidth(env.ui, labels[i], i < 2, textsize::large()));
+			}
+			const float lw = std::round(W * 0.34f), rx = theme::margin + lw + 22, rw = W - rx - theme::margin;
+			const float iy = theme::topBarH + 16 + textsize::box(58, 60) + 2 * textsize::box(42, 46) + textsize::box(46, 50);
+			const float bottom = 480 - theme::bottomBarH - 14;
+			const detaillayout::Chips c = detaillayout::layoutChips(wide, narrow, rx, rw, iy, bottom, textsize::large());
+			CHECK(c.at.size() == 4);
+			CHECK(bottom - c.end >= (c.normalSize ? detaillayout::kMinDescriptionFallback : detaillayout::kMinDescription));
+			const std::vector<float>& used = c.normalSize ? narrow : wide;
+			for (size_t i = 0; i < c.at.size(); i++) CHECK(c.at[i].first + used[i] <= rx + rw);
+			if (W == 640.0f) CHECK(c.normalSize == textsize::large());
+			if (!textsize::large()) CHECK(!c.normalSize);
+		}
+	}
+	textsize::setScale(1.0f);
+	// Too many to fit even at Normal: the last row is left out, the description keeps its room.
+	const std::vector<float> huge(5, 300.0f);
+	const detaillayout::Chips c = detaillayout::layoutChips(huge, huge, 0, 320, 300, 402, true);
+	CHECK(c.normalSize && c.at.size() < 5 && 402 - c.end >= detaillayout::kMinDescriptionFallback);
+}
+
+void testUpdateLabel() {
+	bool caption = false;
+	const auto upTo = [](int limit) { return [limit](int pt) { return pt <= limit; }; };
+	// Normal (17, 15).
+	CHECK(detaillayout::updateLabelPt(upTo(17), 17, 15, false, caption) == 17 && !caption);
+	CHECK(detaillayout::updateLabelPt(upTo(15), 17, 15, false, caption) == 15 && !caption);
+	CHECK(detaillayout::updateLabelPt(upTo(14), 17, 15, false, caption) == 15 && caption);
+	// Large (20, 18): a label that fits at 17 keeps the usual size (the pill draws it at 17), never the 15 Normal would not use.
+	textsize::setScale(textsize::kLargeScale);
+	CHECK(detaillayout::updateLabelPt(upTo(20), 20, 18, true, caption) == 20 && !caption);
+	CHECK(detaillayout::updateLabelPt(upTo(18), 20, 18, true, caption) == 20 && !caption);
+	CHECK(detaillayout::updateLabelPt(upTo(17), 20, 18, true, caption) == 20 && !caption);
+	CHECK(detaillayout::updateLabelPt(upTo(15), 20, 18, true, caption) == 18 && !caption);
+	CHECK(detaillayout::updateLabelPt(upTo(14), 20, 18, true, caption) == 18 && caption);
+	textsize::setScale(1.0f);
+}
+
+// The Text size row is as tall whichever of its two subtitles it shows.
+void testTextSizeRowHeight() {
+	using namespace settingsrows;
+	Env env;
+	textsize::setScale(textsize::kLargeScale);
+	for (float W : {640.0f, 854.0f}) {
+		bool saved = true;
+		const SettingRow row = makeTextSizeRow({[&] { return saved; }, [&](bool v) { saved = v; }});
+		const float rowW = W - 2 * columnInset(W);
+		const int same = settingRowSubtitleLines(env.ui, row, rowW);
+		saved = false;
+		CHECK(settingRowSubtitleLines(env.ui, row, rowW) == same);
+		if (W == 640.0f) CHECK(same == 3);
+	}
+	textsize::setScale(1.0f);
+}
+
+dialoglayout::Laid layDialog(Text& t, const std::string& message, int normalSizeAsked, float W, int maxLines = 6, int buttons = 2, bool stacked = false) {
+	dialoglayout::Content c;
+	c.message = message;
+	c.bodyPt = textsize::pt(textsize::Role::Control);
+	c.maxBodyLines = maxLines;
+	c.normalSize = normalSizeAsked != 0;
+	c.buttons = buttons;
+	c.stacked = stacked;
+	return dialoglayout::layout(t, c, W);
+}
+
+void testDialogFallback() {
+	Env env;
+	size_t large = 0, fellBack = 0, tight = 0;
+	for (float W : {640.0f, 854.0f})
+		for (int maxLines : {6, 14})
+			for (int words = 1; words <= 150; words++) {
+				std::string msg;
+				for (int i = 0; i < words; i++) msg += i % 3 ? "settings " : "download ";
+				textsize::setScale(1.0f);
+				const dialoglayout::Laid ref = layDialog(env.t, msg, 0, W, maxLines);
+				CHECK(!ref.large && !ref.normal && !ref.tight);
+				textsize::setScale(textsize::kLargeScale);
+				const dialoglayout::Laid got = layDialog(env.t, msg, 0, W, maxLines);
+				if (got.large) {
+					large++;
+					if (got.tight) tight++;
+					CHECK(!got.trimmed && got.ph <= 478 && got.pw == std::min(W - 64, 576.0f));
+				} else {
+					fellBack++;
+					// Exactly what Normal shows: its panel, size and lines.
+					CHECK(got.normal && got.pw == ref.pw && got.bodyPt == ref.bodyPt && got.paras == ref.paras && got.trimmed == ref.trimmed);
+				}
+				textsize::setScale(1.0f);
+			}
+	CHECK(large > 50 && fellBack > 50 && tight > 0);
+	textsize::setScale(textsize::kLargeScale);
+	const dialoglayout::Laid asked = layDialog(env.t, "Short.", 1, 640);
+	CHECK(!asked.large && asked.normal && asked.bodyPt == textsize::basePt(textsize::Role::Control));
+	CHECK(layDialog(env.t, "Short.", 0, 640).large);
+	CHECK(!layDialog(env.t, "Short.", 0, 640, 6, 7, true).large); // seven stacked buttons: too tall at Large
+	textsize::setScale(1.0f);
+}
+
+// Downloads and the app lists at both sizes: every row on exactly one page, each page fits, Large holds fewer, the last page is the rest.
+void testPaging() {
+	std::vector<install::DlRow> rows;
+	for (int i = 0; i < 16; i++) {
+		install::DlRow r;
+		r.section = i == 0 ? install::DlSection::Now : i < 11 ? install::DlSection::UpNext : install::DlSection::Finished;
+		rows.push_back(r);
+	}
+	const float avail = 480 - theme::bottomBarH - 2 - (theme::topBarH + 8);
+	size_t pagesAt[2] = {0, 0};
+	for (int large = 0; large < 2; large++) {
+		textsize::setScale(large ? textsize::kLargeScale : 1.0f);
+		for (size_t n = 0; n <= rows.size(); n++) {
+			const std::vector<install::DlRow> some(rows.begin(), rows.begin() + (long)n);
+			const std::vector<size_t> starts = paging::downloadPageStarts(some, avail);
+			CHECK(!starts.empty() && starts[0] == 0);
+			for (size_t p = 0; p < starts.size(); p++) {
+				const size_t end = p + 1 < starts.size() ? starts[p + 1] : n;
+				CHECK(n == 0 || (starts[p] < end && end <= n));
+				float h = 0;
+				for (size_t i = starts[p]; i < end; i++) {
+					if (i == starts[p] || some[i].section != some[i - 1].section) h += paging::dlHeadH() + (i == starts[p] ? 0 : paging::kDlSecGap);
+					h += paging::dlRowHeight(some[i].section) + (i + 1 < end ? paging::kDlRowGap : 0);
+				}
+				CHECK(h <= avail);
+			}
+		}
+		pagesAt[large] = paging::downloadPageStarts(rows, avail).size();
+		const int per = paging::listPerPage();
+		CHECK(per == (large ? 4 : 5));
+		CHECK(paging::pageCount(0, per) == 1 && paging::pageCount(per, per) == 1 && paging::pageCount(per + 1, per) == 2);
+		for (int n = 1; n <= 65; n++) {
+			const int pages = paging::pageCount(n, per), last = n - (pages - 1) * per;
+			CHECK(last >= 1 && last <= per);
+		}
+	}
+	CHECK(pagesAt[1] > pagesAt[0]);
+	textsize::setScale(1.0f);
+}
+
+// A list page turned to a shorter last page: focus stays on the same row where there is one, else goes to the first row.
+void testListFocusKept() {
+	for (int from : {1, 3}) {
+		Env env;
+		auto frame = [&](int shown) {
+			env.ui.beginFrame(Input{}, 1.0f / 60);
+			for (int i = 0; i < shown; i++) {
+				const Id id = makeId("list:row", (uint32_t)i);
+				env.ui.item(id, {52, 100.0f + 70 * i, 500, 62});
+				if (i == 0) env.ui.setDefaultFocus(id);
+			}
+			env.t.endFrame();
+		};
+		frame(4);
+		env.ui.focusForDpad(makeId("list:row", (uint32_t)from));
+		frame(4);
+		CHECK(env.ui.focused(makeId("list:row", (uint32_t)from)));
+		for (int i = 0; i < 3; i++) frame(2);
+		if (from < 2) {
+			CHECK(env.ui.focused(makeId("list:row", (uint32_t)from)));
+		} else {
+			// The focused row is not on this page: nothing is highlighted until the next D-pad press, which takes the first row.
+			Input down;
+			down.repeat = BTN_DOWN;
+			env.ui.beginFrame(down, 1.0f / 60);
+			CHECK(env.ui.focused(makeId("list:row", 0)));
+		}
+	}
+}
+} // namespace
+
 int main() {
 	testTextSizeRoles();
+	testFitPt();
+	testLargeWrapStaysInside();
+	testReplaceLargeNeverRefusesMore();
+	testDetailFailures();
+	testDetailDeleteFailures();
+	testDetailChips();
+	testUpdateLabel();
+	testTextSizeRowHeight();
+	testDialogFallback();
+	testPaging();
+	testListFocusKept();
+	testSettingsRowsAtBothSizes();
 	SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
 	testHoverMakesNoText();
 	testGrowingWidthMakesText();
 	testAgeSweep();
 	testReplaceNeverTrimmed();
+	textsize::setScale(textsize::kLargeScale);
+	testReplaceNeverTrimmed();
+	textsize::setScale(1.0f);
 	testSettingRowSubtitle();
 	testAppsDeviceRowFits();
 	testCatalogRowsFit();

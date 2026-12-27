@@ -1,4 +1,5 @@
 #pragma once
+#include "gfx/TextSize.h"
 #include <SDL_ttf.h>
 
 #include <string>
@@ -25,7 +26,10 @@ public:
 	// (x, y) is the top-left of the line box (or top-center / top-right per align).
 	// Returns the drawn width.
 	int draw(Font f, int size, std::string_view s, float x, float y, Color c, Align a = Align::Left);
-	// Draws s vertically centered in rc, ellipsized to fit.
+	// Large text (M4 9): the size a single-line label is drawn at. `size`, unless it would be cut in `room` px there and fits whole at its Normal size,
+	// which is then returned. Always `size` at Normal. drawIn() applies it itself; code that measures or cuts a label first asks here.
+	int fitPt(Font f, int size, std::string_view s, float room);
+	// Draws s vertically centered in rc, ellipsized to fit (at fitPt's size).
 	void drawIn(Font f, int size, std::string_view s, Rect rc, Color c, Align a = Align::Left);
 
 	// Text textures are an LRU bounded by kByteBudget (estimated from w*h*4) as well as by age; see endFrame().
@@ -35,7 +39,7 @@ public:
 	size_t widthCount() const { return widths.size(); }
 
 	std::string ellipsize(Font f, int size, std::string_view s, int maxW);
-	std::vector<std::string> wrap(Font f, int size, std::string_view s, int maxW, int maxLines = 0);
+	std::vector<std::string> wrap(Font f, int size, std::string_view s, int maxW, int maxLines = 0, bool measureWhole = textsize::large());
 
 private:
 	struct Entry { SDL_Texture* tex; int w, h; Uint32 lastUsed; };

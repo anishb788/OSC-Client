@@ -8,6 +8,7 @@
 
 #include "catalog/InstallLimits.h"
 #include "core/Console.h"
+#include "core/I18n.h"
 #include "core/NameRules.h"
 
 enum class PackageType { Unknown, Dol, Elf };
@@ -41,7 +42,7 @@ struct AppEntry {
 	PackageType packageType = PackageType::Unknown;
 	std::vector<std::string> peripherals, platforms, flags, subdirectories;
 
-	// Derived by Catalog::finalize(): lowercase search fields. Do not fill these by hand.
+	// Derived by Catalog::finalize(): case-folded search fields (foldCase). Do not fill these by hand.
 	// The `{}` initialisers keep -Wmissing-field-initializers quiet for generated aggregate initialisation.
 	std::string nameL{}, slugL{}, authorL{}, descL{}; // descL = shortDesc + " " + longDesc
 
@@ -56,6 +57,9 @@ struct Category {
 	std::string name, display;
 	std::string singular, plural;
 };
+
+// The name a screen shows for a category, in the current language.
+std::string categoryTitle(const Category& c);
 
 enum class SortMode { Popular, Newest, Name, Relevance };
 
@@ -133,14 +137,12 @@ void loadMockCatalog(Catalog& c);
 // version, URLs...), so those fields never contain a line break.
 std::string sanitizeText(std::string_view s, bool singleLine);
 
+// Lower case for Search and the name sort: ASCII, Latin-1 and Latin Extended-A letters (UTF-8); every other byte is left alone.
+std::string foldCase(std::string_view s);
+
 // True for "http://" or "https://" (any case) followed by at least one character, with no space or control character.
 bool isHttpUrl(std::string_view url);
 
-// Display helpers
-std::string formatSize(uint64_t bytes);
-std::string formatDate(int64_t unixSeconds);
-// "Nov 24, 2026, 14:03" in the device's local time (UTC when the platform has no time zone); "an unknown date" for <= 0.
-std::string formatDateTime(int64_t unixSeconds);
-std::string formatCount(uint32_t n);
+// Display helpers. formatSize, formatDate, formatDateTime and formatCount are core/I18n.h's (M4 16), included here for the screens.
 std::string peripheralName(std::string_view id);
 std::string platformName(std::string_view id);

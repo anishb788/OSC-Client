@@ -10,6 +10,7 @@
 #include <string>
 
 #include "Check.h"
+#include "core/I18n.h"
 #include "screens/HelpContent.h"
 #include "ui/HelpLayout.h"
 #include "ui/ScrollPane.h"
@@ -104,7 +105,7 @@ void testWording() {
 }
 
 void testControlsTable() {
-	CHECK(std::string(kControlHeaders[0]) == "Wii Remote" && std::string(kControlHeaders[1]) == "Classic Controller" && std::string(kControlHeaders[2]) == "Action");
+	CHECK(tr(kControlHeaderKeys[0]) == "Wii Remote" && tr(kControlHeaderKeys[1]) == "Classic Controller" && tr(kControlHeaderKeys[2]) == "Action");
 	const auto& r = controlRows();
 	using V = std::vector<std::string>;
 	// What platform::poll maps on the Wii (Platform.cpp): A and Classic A confirm, B back, D-pads, + / - and Classic FULL_R / FULL_L = + / -, 1 = music

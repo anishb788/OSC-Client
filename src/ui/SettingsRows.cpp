@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/I18n.h"
 #include "gfx/Theme.h"
 
 namespace settingsrows {
@@ -11,12 +12,12 @@ namespace settingsrows {
 const char* sectionTitle(Section s) {
 	switch (s) {
 	case Section::Top: return "";
-	case Section::Audio: return "AUDIO";
-	case Section::Downloads: return "DOWNLOADS";
-	case Section::Display: return "DISPLAY";
-	case Section::Catalog: return "CATALOG";
-	case Section::Advanced: return "ADVANCED";
-	case Section::Info: return "INFO";
+	case Section::Audio: return trc("settings.section.audio");
+	case Section::Downloads: return trc("settings.section.downloads");
+	case Section::Display: return trc("settings.section.display");
+	case Section::Catalog: return trc("settings.section.catalog");
+	case Section::Advanced: return trc("settings.section.advanced");
+	case Section::Info: return trc("settings.section.info");
 	}
 	return "";
 }
@@ -25,7 +26,7 @@ SettingRow makeMusicRow(MusicRowHooks h) {
 	SettingRow r;
 	r.id = "music";
 	r.icon = Icon::Note;
-	r.title = kMusicTitle;
+	r.title = tr("settings.music.title");
 	r.section = Section::Top;
 	r.kind = Kind::Navigate;
 	auto playing = [h] { // the name to show, or "" when the subtitle is something else
@@ -33,10 +34,10 @@ SettingRow makeMusicRow(MusicRowHooks h) {
 		return on && h.nowPlaying ? h.nowPlaying() : std::string();
 	};
 	r.subtitle = [h, playing] {
-		if (!h.hasMusic || !h.hasMusic()) return std::string(kMusicHintNoFile);
-		if (!h.musicOn || !h.musicOn()) return std::string(kMusicIsOff);
+		if (!h.hasMusic || !h.hasMusic()) return std::string(tr("settings.music.no_file"));
+		if (!h.musicOn || !h.musicOn()) return std::string(tr("settings.music.off"));
 		const std::string p = playing();
-		return p.empty() ? std::string(kMusicLoading) : kNowPlaying + trackDisplayName(p);
+		return p.empty() ? std::string(tr("settings.music.loading")) : trf("settings.music.now_playing", {trackDisplayName(p)});
 	};
 	r.oneLine = [playing] { return !playing().empty(); };
 	r.action = h.open;
@@ -47,10 +48,10 @@ SettingRow makeHelpRow(std::function<void()> open) {
 	SettingRow r;
 	r.id = "help";
 	r.icon = Icon::Help;
-	r.title = "Help";
+	r.title = tr("help.title");
 	r.section = Section::Info;
 	r.kind = Kind::Navigate;
-	r.subtitle = [] { return std::string(kHelpSubtitle); };
+	r.subtitle = [] { return std::string(tr("settings.help.subtitle")); };
 	r.action = std::move(open);
 	return r;
 }
@@ -59,10 +60,10 @@ SettingRow makeCreditsRow(std::function<void()> open) {
 	SettingRow r;
 	r.id = "credits";
 	r.icon = Icon::Heart;
-	r.title = "Credits";
+	r.title = tr("credits.title");
 	r.section = Section::Info;
 	r.kind = Kind::Navigate;
-	r.subtitle = [] { return std::string(kCreditsSubtitle); };
+	r.subtitle = [] { return std::string(tr("settings.credits.subtitle")); };
 	r.action = std::move(open);
 	return r;
 }
@@ -71,15 +72,15 @@ SettingRow makeTextSizeRow(TextSizeHooks h) {
 	SettingRow r;
 	r.id = "textsize";
 	r.icon = Icon::TextSize;
-	r.title = kTextSizeTitle;
+	r.title = tr("settings.text.title");
 	r.section = Section::Display;
 	r.kind = Kind::Cycler;
-	r.options = {kTextSizeNormal, kTextSizeLarge};
+	r.options = {trc("settings.text.normal"), trc("settings.text.large")};
 	// Narrower than a Cycler's usual 96 px, so the subtitle fits in two lines at 640 with Normal text.
 	r.labelW = textsize::box(64, 76);
 	auto saved = [h] { return h.savedLarge && h.savedLarge(); };
-	r.subtitle = [saved] { return std::string(saved() == textsize::large() ? kTextSizeSubtitle : kTextSizeRestart); };
-	r.otherSubtitles = {kTextSizeSubtitle, kTextSizeRestart};
+	r.subtitle = [saved] { return std::string(tr(saved() == textsize::large() ? "settings.text.subtitle" : "settings.text.restart")); };
+	r.otherSubtitles = {trc("settings.text.subtitle"), trc("settings.text.restart")};
 	r.value = [saved] { return saved() ? 1 : 0; };
 	r.set = [h](int i) { if (h.setLarge) h.setLarge(i == 1); };
 	return r;
@@ -100,24 +101,24 @@ AppsDev appsDeviceTarget(const AppsDeviceView& v) {
 bool appsDeviceCanSwitch(const AppsDeviceView& v) { return !v.busy && appsDeviceTarget(v) != AppsDev::None; }
 
 std::string appsDeviceSubtitle(const AppsDeviceView& v) {
-	if (v.busy) return kAppsDeviceBusy;
-	if (v.notSaved) return kAppsDeviceNotSaved;
-	if (v.resolved == AppsDev::None) return kAppsDeviceNone;
-	if (appsDeviceTarget(v) == AppsDev::None) return v.resolved == AppsDev::Sd ? kAppsDeviceNoUsb : kAppsDeviceNoSd;
-	return kAppsDeviceSubtitle;
+	if (v.busy) return std::string(tr("settings.apps.busy"));
+	if (v.notSaved) return std::string(tr("settings.apps.not_saved"));
+	if (v.resolved == AppsDev::None) return std::string(tr("settings.apps.none"));
+	if (appsDeviceTarget(v) == AppsDev::None) return std::string(tr(v.resolved == AppsDev::Sd ? "settings.apps.no_usb" : "settings.apps.no_sd"));
+	return std::string(tr("settings.apps.subtitle"));
 }
 
 SettingRow makeAppsDeviceRow(AppsDeviceHooks h) {
 	SettingRow r;
 	r.id = "appsdevice";
 	r.icon = Icon::Storage;
-	r.title = "Show apps on";
+	r.title = tr("settings.apps.title");
 	r.section = Section::Downloads;
 	r.kind = Kind::Switch;
 	auto view = [h] { return h.view ? h.view() : AppsDeviceView{}; };
 	r.subtitle = [view] { return appsDeviceSubtitle(view()); };
 	r.get = [view] { return view().resolved == AppsDev::Usb; };
-	r.switchLabel = [view] { return view().resolved == AppsDev::Usb ? "USB drive" : "SD card"; };
+	r.switchLabel = [view] { return view().resolved == AppsDev::Usb ? trc("settings.apps.usb") : trc("settings.apps.sd"); };
 	r.labelW = textsize::box(kSwitchLabelWideW, 100);
 	r.enabled = [view] { return appsDeviceCanSwitch(view()); };
 	r.toggle = [h, view] {
@@ -131,11 +132,11 @@ SettingRow makeCheckDownloadsRow(CheckDownloadsHooks h) {
 	SettingRow r;
 	r.id = "checkdownloads";
 	r.icon = Icon::Checksum;
-	r.title = "Check downloads";
+	r.title = tr("settings.check.title");
 	r.section = Section::Downloads;
 	r.kind = Kind::Switch;
 	auto on = [h] { return !h.get || h.get(); }; // no getter: the default, on
-	r.subtitle = [on] { return std::string(on() ? kCheckDownloadsOn : kCheckDownloadsOff); };
+	r.subtitle = [on] { return std::string(tr(on() ? "settings.check.on" : "settings.check.off")); };
 	r.get = on;
 	r.warn = [on] { return !on(); };
 	r.toggle = [h, on] {
@@ -146,15 +147,15 @@ SettingRow makeCheckDownloadsRow(CheckDownloadsHooks h) {
 }
 
 namespace {
-SettingRow makeCatalogRow(const char* id, Icon icon, const char* title, const char* subtitle, ShowAppsHooks h) {
+SettingRow makeCatalogRow(const char* id, Icon icon, const char* titleKey, const char* subtitleKey, ShowAppsHooks h) {
 	SettingRow r;
 	r.id = id;
 	r.icon = icon;
-	r.title = title;
+	r.title = tr(titleKey);
 	r.section = Section::Catalog;
 	r.kind = Kind::Switch;
 	auto on = [h] { return !h.get || h.get(); }; // no getter: the default, on
-	r.subtitle = [subtitle] { return std::string(subtitle); };
+	r.subtitle = [subtitleKey] { return std::string(tr(subtitleKey)); };
 	r.get = on;
 	r.toggle = [h, on] { if (h.set) h.set(!on()); };
 	return r;
@@ -162,22 +163,22 @@ SettingRow makeCatalogRow(const char* id, Icon icon, const char* title, const ch
 } // namespace
 
 SettingRow makeShowDeprecatedRow(ShowAppsHooks h) {
-	return makeCatalogRow("showdeprecated", Icon::Deprecated, kShowDeprecatedTitle, kShowDeprecatedSubtitle, std::move(h));
+	return makeCatalogRow("showdeprecated", Icon::Deprecated, "settings.deprecated.title", "settings.deprecated.subtitle", std::move(h));
 }
 
 SettingRow makeShowUnsupportedRow(ShowAppsHooks h) {
-	return makeCatalogRow("showunsupported", Icon::Console, kShowUnsupportedTitle, kShowUnsupportedSubtitle, std::move(h));
+	return makeCatalogRow("showunsupported", Icon::Console, "settings.unsupported.title", "settings.unsupported.subtitle", std::move(h));
 }
 
 SettingRow makeDebugOverlayRow(DebugOverlayHooks h) {
 	SettingRow r;
 	r.id = "debugoverlay";
 	r.icon = Icon::Chart;
-	r.title = kDebugOverlayTitle;
+	r.title = tr("settings.overlay.title");
 	r.section = Section::Advanced;
 	r.kind = Kind::Switch;
 	auto on = [h] { return h.get && h.get(); }; // no getter: the default, off
-	r.subtitle = [] { return std::string(kDebugOverlaySubtitle); };
+	r.subtitle = [] { return std::string(tr("settings.overlay.subtitle")); };
 	r.get = on;
 	r.toggle = [h, on] { if (h.set) h.set(!on()); };
 	return r;
@@ -255,7 +256,7 @@ std::string trackDisplayName(const std::string& path) {
 namespace {
 bool has(const AudioRowHooks& h) { return h.hasMusic && h.hasMusic(); }
 
-SettingRow makeAudioRow(const char* id, const char* title, Kind kind) {
+SettingRow makeAudioRow(const char* id, std::string_view title, Kind kind) {
 	SettingRow r;
 	r.id = id;
 	r.icon = Icon::Speaker;
@@ -270,7 +271,7 @@ constexpr musiclib::PlayMode kModes[] = {musiclib::PlayMode::InOrder, musiclib::
 } // namespace
 
 SettingRow makeMusicVolumeRow(AudioRowHooks h) {
-	SettingRow r = makeAudioRow("musicvolume", kMusicVolumeTitle, Kind::Stepper);
+	SettingRow r = makeAudioRow("musicvolume", tr("music.volume"), Kind::Stepper);
 	r.enabled = [h] { return has(h); };
 	r.value = [h] { return h.musicVolume ? h.musicVolume() : musiclib::kVolumeSteps; };
 	r.set = h.setMusicVolume;
@@ -279,7 +280,7 @@ SettingRow makeMusicVolumeRow(AudioRowHooks h) {
 }
 
 SettingRow makeSfxVolumeRow(AudioRowHooks h) {
-	SettingRow r = makeAudioRow("sfxvolume", kSfxVolumeTitle, Kind::Stepper);
+	SettingRow r = makeAudioRow("sfxvolume", tr("music.sfx_volume"), Kind::Stepper);
 	r.value = [h] { return h.sfxVolume ? h.sfxVolume() : musiclib::kVolumeSteps; };
 	r.set = h.setSfxVolume;
 	r.maxValue = musiclib::kVolumeSteps;
@@ -289,7 +290,7 @@ SettingRow makeSfxVolumeRow(AudioRowHooks h) {
 SettingRow makePlayModeRow(AudioRowHooks h) {
 	SettingRow r = makeAudioRow("playmode", "", Kind::Cycler);
 	r.enabled = [h] { return has(h); };
-	r.options = {kPlayModeInOrder, kPlayModeShuffle, kPlayModeOne};
+	r.options = {trc("music.mode.in_order"), trc("music.mode.shuffle"), trc("music.mode.one")};
 	r.value = [h] {
 		const musiclib::PlayMode m = h.playMode ? h.playMode() : musiclib::PlayMode::InOrder;
 		return m == musiclib::PlayMode::Shuffle ? 1 : m == musiclib::PlayMode::One ? 2 : 0;
@@ -302,10 +303,10 @@ SettingRow makeResetRow(std::function<void()> ask) {
 	SettingRow r;
 	r.id = "reset";
 	r.icon = Icon::Refresh;
-	r.title = kResetTitle;
+	r.title = tr("settings.reset.title");
 	r.section = Section::Advanced;
 	r.kind = Kind::Navigate;
-	r.subtitle = [] { return std::string(kResetSubtitle); };
+	r.subtitle = [] { return std::string(tr("settings.reset.subtitle")); };
 	r.action = std::move(ask);
 	return r;
 }

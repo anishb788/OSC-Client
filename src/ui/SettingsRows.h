@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "core/I18n.h"
 #include "core/MusicLibrary.h"
 #include "core/Types.h"
 #include "gfx/Gfx.h"
@@ -142,12 +143,7 @@ int firstRowInView(const Layout& lay);
 
 // The "Music" row (M4 Increment 6): the first row, a Navigate that opens the Music screen (the player). It stays usable with no music file, so the
 // sound effects volume can always be reached. The subtitle says what is going on: the track playing (cut to one line), "Music is off.",
-// "Loading..." or the no-music hint. The text constants are approved by the user.
-inline constexpr const char* kMusicTitle = "Music";
-inline constexpr const char* kNowPlaying = "Now playing: ";
-inline constexpr const char* kMusicIsOff = "Music is off.";
-inline constexpr const char* kMusicLoading = "Loading...";
-inline constexpr const char* kMusicHintNoFile = "Put .mp3 or .ogg files in the OpenShop music folder to play music.";
+// "Loading..." or the no-music hint. The texts (keys "settings.*" and "music.*" in core/I18nStrings.cpp, M4 16) are approved by the user.
 // A track's name as shown: its path under the data folder without "music/".
 std::string trackDisplayName(const std::string& path);
 struct MusicRowHooks {
@@ -157,26 +153,18 @@ struct MusicRowHooks {
 };
 SettingRow makeMusicRow(MusicRowHooks h);
 
-// The Help row (M4 Increment 4c): Info section, Navigate; `open` pushes the Help screen. Approved wording: the title "Help" and kHelpSubtitle.
-inline constexpr const char* kHelpSubtitle = "Controls, installing apps, and fixing common problems";
+// The Help row (M4 Increment 4c): Info section, Navigate; `open` pushes the Help screen. Approved wording: "help.title" and "settings.help.subtitle".
 SettingRow makeHelpRow(std::function<void()> open);
 
 // The Credits row (M4 Increment 4d): Info section, Navigate, below Help; `open` pushes the Credits screen. Nothing is saved on the push. With Help and
 // Credits both in the Info section the layout draws the "INFO" heading (4a's rule: a heading for a section with more than one row).
-inline constexpr const char* kCreditsSubtitle = "The Open Shop Channel, app authors, fonts and libraries";
 SettingRow makeCreditsRow(std::function<void()> open);
 
 // The "Show apps on" row (M4 Increment 28): Downloads section, which sits right after Audio, so the row is directly under Background music with no heading
 // of its own. A Switch whose two positions are "SD card" (off) and "USB drive" (on). It only shows and flips M3's setting: the state comes in through
 // `AppsDeviceView` (what App::appsDevice() and friends say) and the flip goes out through `switchTo`; App::setAppsDevice() saves, re-scans and
 // refuses while a job is queued or running. The row shows the device in USE, not the saved one: with USB saved and no drive it shows "SD card".
-// The text constants are approved by the user; kAppsDeviceBusy is M3's own refusal reason.
-inline constexpr const char* kAppsDeviceSubtitle = "Which apps show as installed, and where new apps go. Press A to switch.";
-inline constexpr const char* kAppsDeviceNoUsb = "No USB drive found. Showing the SD card.";
-inline constexpr const char* kAppsDeviceNoSd = "No SD card found. Showing the USB drive.";
-inline constexpr const char* kAppsDeviceNone = "No SD card or USB drive found.";
-inline constexpr const char* kAppsDeviceBusy = "Finish or cancel downloads first";
-inline constexpr const char* kAppsDeviceNotSaved = "Couldn't remember this choice. Switching again tries to save it.";
+// The texts are approved by the user; "settings.apps.busy" is M3's own refusal reason.
 enum class AppsDev { None, Sd, Usb };
 struct AppsDeviceView {
 	AppsDev resolved = AppsDev::None;   // the device in use this session
@@ -198,17 +186,7 @@ SettingRow makeAppsDeviceRow(AppsDeviceHooks h);
 
 // The "Check downloads" row (M4 Increment 28a): Downloads section, listed after "Show apps on", a standard On / Off Switch for the MD5 comparison of
 // each download with the listing. Turning it on happens at once; turning it off only asks (`askTurnOff`), and the caller opens the question with the
-// texts below. Strings are proposals until the user approves them.
-inline constexpr const char* kCheckDownloadsOn = "Compares each download with the shop's checksum. A damaged file isn't installed.";
-inline constexpr const char* kCheckDownloadsOff = "Off: damaged downloads are installed anyway.";
-inline constexpr const char* kCheckOffTitle = "Turn off download checks?";
-inline constexpr const char* kCheckOffBody =
-	"OpenShop compares each download with the checksum in the shop's listing. If they differ, the file was damaged on the way or isn't the one the shop "
-	"lists, and OpenShop doesn't install it.\n\n"
-	"With this off, those files are installed anyway. A damaged app may not start or may not work right. OpenShop still checks each file's size, and still "
-	"refuses broken archives and archives that would put files in the wrong places.";
-inline constexpr const char* kCheckOffCancel = "Cancel";
-inline constexpr const char* kCheckOffConfirm = "Turn off";
+// "settings.check.*" texts. Strings are proposals until the user approves them.
 struct CheckDownloadsHooks {
 	std::function<bool()> get;         // the setting is on
 	std::function<void()> turnOn;
@@ -218,10 +196,6 @@ SettingRow makeCheckDownloadsRow(CheckDownloadsHooks h);
 
 // The two Catalog rows (M4 Increment 27): Catalog section, standard On / Off switches, deprecated first; two rows, so the layout draws the "CATALOG"
 // heading. A change takes effect when Settings is left (App::applyBrowseFilter). The strings are approved by the user.
-inline constexpr const char* kShowDeprecatedTitle = "Show deprecated apps";
-inline constexpr const char* kShowDeprecatedSubtitle = "Lists and Search include apps the shop marks as deprecated. Press A to switch.";
-inline constexpr const char* kShowUnsupportedTitle = "Show apps for other consoles";
-inline constexpr const char* kShowUnsupportedSubtitle = "Lists and Search include apps not made for your console. Press A to switch.";
 struct ShowAppsHooks {
 	std::function<bool()> get;          // the setting is on
 	std::function<void(bool)> set;
@@ -231,8 +205,6 @@ SettingRow makeShowUnsupportedRow(ShowAppsHooks h);
 
 // The "Debug overlay" row (M4 Increment 2): Advanced section, so it is the last setting row above Help and Credits, with no heading while it is alone
 // there. A standard On / Off switch that applies at once. The title and subtitle are approved by the user.
-inline constexpr const char* kDebugOverlayTitle = "Debug overlay";
-inline constexpr const char* kDebugOverlaySubtitle = "Shows frame time and memory use at the top of the screen.";
 struct DebugOverlayHooks {
 	std::function<bool()> get;          // the setting is on
 	std::function<void(bool)> set;
@@ -241,11 +213,6 @@ SettingRow makeDebugOverlayRow(DebugOverlayHooks h);
 
 // The player's three values (M4 Increment 6), as row models: the Music screen draws them its own way and changes them through adjust(). The two
 // volumes are Steppers of 0..10, the play mode a Cycler (In order, Shuffle, Repeat one). Sound effects needs no music file; the others do.
-inline constexpr const char* kMusicVolumeTitle = "Music";
-inline constexpr const char* kSfxVolumeTitle = "Sound effects";
-inline constexpr const char* kPlayModeInOrder = "In order";
-inline constexpr const char* kPlayModeShuffle = "Shuffle";
-inline constexpr const char* kPlayModeOne = "Repeat one";
 struct AudioRowHooks {
 	std::function<bool()> hasMusic;
 	std::function<int()> musicVolume, sfxVolume;
@@ -260,30 +227,17 @@ SettingRow makePlayModeRow(AudioRowHooks h);
 // The "Text size" row (M4 Increment 9): Display section, so directly under "Check downloads" with no heading of its own (it is the only Display row).
 // A Cycler, Normal / Large. It shows the SAVED choice; the running size is set at start-up only, and the subtitle says so while the two differ.
 // Strings approved by the user (2026-12-26).
-inline constexpr const char* kTextSizeTitle = "Text size";
-inline constexpr const char* kTextSizeSubtitle = "Makes the text easier to read. A change applies the next time you start OpenShop.";
-inline constexpr const char* kTextSizeRestart = "Restart OpenShop to use the new text size.";
-inline constexpr const char* kTextSizeNormal = "Normal";
-inline constexpr const char* kTextSizeLarge = "Large";
 struct TextSizeHooks {
 	std::function<bool()> savedLarge;        // the saved choice
 	std::function<void(bool)> setLarge;      // saves the choice; nothing on screen changes size
 };
 SettingRow makeTextSizeRow(TextSizeHooks h);
 
-// "Reset to defaults" (M4 Increment 6): Advanced section, after Debug overlay. `ask` opens the question with the texts below; nothing changes until
+// "Reset to defaults" (M4 Increment 6): Advanced section, after Debug overlay. `ask` opens the question with the "settings.reset.*" texts; nothing changes until
 // the user confirms.
-inline constexpr const char* kResetTitle = "Reset to defaults";
-inline constexpr const char* kResetSubtitle = "Puts these settings back to how they started.";
-inline constexpr const char* kResetAskTitle = "Reset to defaults?";
-inline constexpr const char* kResetBody =
-	"Music, volume, download checks, app lists, text size and the debug overlay go back to how they started. Show apps on stays as it is.";
-inline constexpr const char* kResetCancel = "Cancel";
-inline constexpr const char* kResetConfirm = "Reset";
 SettingRow makeResetRow(std::function<void()> ask);
 
 // The Music source picker's paging (M4 Increment 6): pills in the column between the bars.
-inline constexpr const char* kMusicSourceTitle = "Music source";
 inline constexpr float kPickTop = 72, kPickH = 46, kPickGap = 8;
 int pickerPerPage(float H);
 int pickerPages(int count, int perPage);

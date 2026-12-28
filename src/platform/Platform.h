@@ -134,6 +134,9 @@ bool widescreen();
 // Directory holding user files (bgm.mp3, cache, settings).
 // Wii: the app's folder on SD/USB, e.g. sd:/apps/OpenShop. PC: <sd root>/apps/OpenShop by default (OPENSHOP_DATA overrides; its default is the relative sdcard/apps/OpenShop).
 const std::string& dataDir();
+// The code of the language the texts should be in (core/I18n.h; M4 16). Wii: the console's language setting (i18n::codeFromWii). PC:
+// OPENSHOP_LANG if set (any code, e.g. "xx"), else from LANG (i18n::codeFromLocale).
+std::string systemLanguage();
 const char* exitLabel();
 // The music key as the hint on Home names it: "Press 1 to toggle music" (Wii) / "Press F2 to toggle music" (PC).
 const char* musicToggleHint();

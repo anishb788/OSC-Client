@@ -9,6 +9,7 @@
 // is appended. Comments, unknown keys and their order survive a parse, set, serialize round trip.
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 class Ini {
@@ -20,6 +21,9 @@ public:
 	void set(const std::string& key, const std::string& value); // in place if the key exists (the last one), else appended
 	void setFirst(const std::string& key, const std::string& value); // like set(), but a new key goes on the first line
 	std::string serialize() const;
+
+	// Every key = value line in file order (a repeated key appears as often as written).
+	std::vector<std::pair<std::string, std::string>> entries() const;
 
 	bool empty() const { return lines_.empty(); }
 	size_t ignoredLines() const { return ignored_; } // lines that were neither a comment, blank nor key=value

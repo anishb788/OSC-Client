@@ -23,6 +23,7 @@
 
 #include "core/Console.h"
 #include "core/FileUtil.h"
+#include "core/I18n.h"
 #include "core/Log.h"
 #include "core/PathRoot.h"
 #include "core/StackProbe.h"
@@ -90,6 +91,17 @@ void finishFrame(Input& in, uint32_t held, float dt, uint32_t downEvents = 0) {
 } // namespace
 
 const std::string& dataDir() { return gDataDir; }
+
+std::string systemLanguage() {
+#ifdef __wii__
+	CONF_Init(); // already done by the video setup; returns at once
+	return i18n::codeFromWii(CONF_GetLanguage());
+#else
+	if (const char* v = std::getenv("OPENSHOP_LANG"); v && *v) return v;
+	const char* v = std::getenv("LANG");
+	return i18n::codeFromLocale(v ? v : "");
+#endif
+}
 
 bool writeFile(const std::string& path, const std::string& data) {
 	// Atomic: a tmp file, then a commit that survives libfat's no-rename-over-existing rule (see FileUtil.h).
@@ -1215,11 +1227,11 @@ void init(int argc, char** argv) {
 
 bool widescreen() { return CONF_GetAspectRatio() == CONF_ASPECT_16_9; }
 
-const char* exitLabel() { return "Exit"; }
+const char* exitLabel() { return trc("platform.exit"); }
 
-const char* musicToggleHint() { return "Press 1 to toggle music"; }
+const char* musicToggleHint() { return trc("platform.music_hint_wii"); }
 
-const char* scrollHint() { return "Press + / - to scroll"; }
+const char* scrollHint() { return trc("platform.scroll_wii"); }
 
 void poll(Input& in, float dt, int layoutW) {
 	in = Input{};
@@ -1309,11 +1321,11 @@ bool widescreen() {
 	return env && env[0] == '1';
 }
 
-const char* exitLabel() { return "Quit"; }
+const char* exitLabel() { return trc("platform.quit"); }
 
-const char* musicToggleHint() { return "Press F2 to toggle music"; }
+const char* musicToggleHint() { return trc("platform.music_hint_pc"); }
 
-const char* scrollHint() { return "Press Page Down / Page Up to scroll"; }
+const char* scrollHint() { return trc("platform.scroll_pc"); }
 
 void poll(Input& in, float dt, int layoutW) {
 	(void)layoutW;

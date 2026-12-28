@@ -3,32 +3,56 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
-#include <ctime>
 
 #include "catalog/OscApi.h"
-#include "core/Strings.h"
 #include "install/Rules.h"
 
 namespace {
-using strutil::lowerAscii;
+// Latin-1 and Latin Extended-A letters (U+00C0..U+017F, but not the signs × and ÷) as UTF-8: the two-byte sequence starting at s[i].
+bool latinLetterAt(std::string_view s, size_t i) {
+	const unsigned char a = (unsigned char)s[i];
+	if (a < 0xC3 || a > 0xC5 || i + 1 >= s.size()) return false;
+	const unsigned char b = (unsigned char)s[i + 1];
+	return (b & 0xC0) == 0x80 && !(a == 0xC3 && (b == 0x97 || b == 0xB7));
+}
 
+// The length of the punctuation character that starts at s[i] and separates words although it is not ASCII: × ÷, U+00A0..U+00BF (signs and
+// « » and the like) and U+2000..U+206F (curly quotes, dashes, spaces). 0 = none: every other byte >= 0x80 is part of a word, whatever the script.
+size_t separatorAt(std::string_view s, size_t i) {
+	const auto byte = [&](size_t n) { return i + n < s.size() ? (unsigned char)s[i + n] : 0u; };
+	if (byte(0) == 0xC3) return byte(1) == 0x97 || byte(1) == 0xB7 ? 2 : 0;
+	if (byte(0) == 0xC2) return byte(1) >= 0xA0 && byte(1) <= 0xBF ? 2 : 0;
+	if (byte(0) != 0xE2) return 0;
+	if (byte(1) == 0x80) return byte(2) >= 0x80 ? 3 : 0;
+	return byte(1) == 0x81 && byte(2) >= 0x80 && byte(2) <= 0xAF ? 3 : 0;
+}
+
+// The words of a query (already folded): runs of letters, digits, ' . - + and any non-ASCII character that separatorAt does not name.
 std::vector<std::string> words(std::string_view q) {
 	std::vector<std::string> out;
 	std::string cur;
-	for (char c : q) {
-		if (std::isalnum((unsigned char)c) || (unsigned char)c >= 0x80 || c == '\'' || c == '.' || c == '-' || c == '+') {
-			cur += (char)std::tolower((unsigned char)c);
-		} else if (!cur.empty()) {
+	for (size_t i = 0; i < q.size(); i++) {
+		const char c = q[i];
+		const size_t sep = separatorAt(q, i);
+		if (!sep && ((unsigned char)c >= 0x80 || std::isalnum((unsigned char)c) || c == '\'' || c == '.' || c == '-' || c == '+')) {
+			cur += c;
+			continue;
+		}
+		if (!cur.empty()) {
 			out.push_back(std::move(cur));
 			cur.clear();
 		}
+		if (sep) i += sep - 1;
 	}
 	if (!cur.empty()) out.push_back(std::move(cur));
 	return out;
 }
 
 bool startsWordAt(const std::string& hay, size_t pos) {
-	return pos == 0 || !std::isalnum((unsigned char)hay[pos - 1]);
+	if (pos == 0) return true;
+	const unsigned char prev = (unsigned char)hay[pos - 1];
+	if (prev < 0x80) return !std::isalnum(prev);
+	return (pos >= 2 && separatorAt(hay, pos - 2) == 2) || (pos >= 3 && separatorAt(hay, pos - 3) == 3);
 }
 
 // Letters of `needle` appear in order in `hay` (e.g. "usbgx" in "usb loader gx").
@@ -56,6 +80,35 @@ int scoreWord(const std::string& w, const AppEntry& a) {
 	return best;
 }
 } // namespace
+
+std::string foldCase(std::string_view s) {
+	std::string out;
+	out.reserve(s.size());
+	for (size_t i = 0; i < s.size(); i++) {
+		const unsigned char a = (unsigned char)s[i];
+		if (a < 0x80) {
+			out += (char)std::tolower(a);
+			continue;
+		}
+		if (!latinLetterAt(s, i)) {
+			out += s[i];
+			continue;
+		}
+		unsigned cp = (unsigned)(a & 0x1F) << 6 | ((unsigned char)s[i + 1] & 0x3F);
+		if (cp <= 0xDE) cp += 0x20;                        // À..Þ (× never gets here)
+		else if (cp == 0x130) cp = 'i';                    // İ
+		else if (cp >= 0x100 && cp <= 0x137) cp |= 1;      // pairs: capital even, small odd
+		else if (cp >= 0x139 && cp <= 0x148) cp += cp & 1; // capital odd
+		else if (cp >= 0x14A && cp <= 0x177) cp |= 1;
+		else if (cp == 0x178) cp = 0xFF;                   // Ÿ
+		else if (cp >= 0x179 && cp <= 0x17E) cp += cp & 1;
+		else if (cp == 0x17F) cp = 's';                    // long s
+		if (cp < 0x80) out += (char)cp;
+		else out += (char)(0xC0 | cp >> 6), out += (char)(0x80 | (cp & 0x3F));
+		i++;
+	}
+	return out;
+}
 
 bool AppEntry::hasFlag(std::string_view f) const {
 	return std::find(flags.begin(), flags.end(), f) != flags.end();
@@ -129,10 +182,10 @@ void Catalog::finalize() {
 		many(a.authors); many(a.contributors);
 		one(a.iconUrl); one(a.archiveUrl); one(a.archiveMd5); one(a.binaryUrl); one(a.binaryMd5); one(a.metaUrl);
 		many(a.peripherals); many(a.platforms); many(a.flags); many(a.subdirectories);
-		a.nameL = lowerAscii(a.name);
-		a.slugL = lowerAscii(a.slug);
-		a.authorL = lowerAscii(a.author);
-		a.descL = lowerAscii(a.shortDesc) + " " + lowerAscii(a.longDesc);
+		a.nameL = foldCase(a.name);
+		a.slugL = foldCase(a.slug);
+		a.authorL = foldCase(a.author);
+		a.descL = foldCase(a.shortDesc) + " " + foldCase(a.longDesc);
 	}
 	one(featuredSlug);
 
@@ -178,9 +231,19 @@ const Category* Catalog::category(std::string_view name) const {
 	return nullptr;
 }
 
+std::string categoryTitle(const Category& c) {
+	// The five the app knows by name (OscApi's table, the mock catalog) come from the string table; a name the shop words itself is shown as sent.
+	static constexpr struct { const char *name, *english, *key; } kOurs[] = {
+		{"demos", "Demos", "category.demos"}, {"emulators", "Emulators", "category.emulators"}, {"games", "Games", "category.games"},
+		{"media", "Media", "category.media"}, {"utilities", "Utilities", "category.utilities"}};
+	for (const auto& k : kOurs)
+		if (c.name == k.name && c.display == k.english) return std::string(tr(k.key));
+	return c.display;
+}
+
 std::string Catalog::categoryDisplay(std::string_view name) const {
 	const Category* c = category(name);
-	return c ? c->display : std::string(name);
+	return c ? categoryTitle(*c) : std::string(name);
 }
 
 std::vector<const AppEntry*> Catalog::inCategory(std::string_view cat) const {
@@ -212,7 +275,7 @@ void Catalog::sort(std::vector<const AppEntry*>& list, SortMode mode) {
 }
 
 std::vector<const AppEntry*> Catalog::search(std::string_view query) const {
-	std::vector<std::string> ws = words(query);
+	std::vector<std::string> ws = words(foldCase(query));
 	std::vector<std::pair<int, const AppEntry*>> scored;
 	if (ws.empty()) return {};
 
@@ -235,60 +298,19 @@ std::vector<const AppEntry*> Catalog::search(std::string_view query) const {
 	return out;
 }
 
-std::string formatSize(uint64_t bytes) {
-	char buf[32];
-	if (bytes >= 1024ull * 1024) std::snprintf(buf, sizeof buf, "%.1f MB", bytes / (1024.0 * 1024.0));
-	else if (bytes >= 1024) std::snprintf(buf, sizeof buf, "%.0f KB", bytes / 1024.0);
-	else std::snprintf(buf, sizeof buf, "%u B", (unsigned)bytes);
-	return buf;
-}
-
-// Catalog release dates are calendar days stored as UTC midnight, so they are shown in UTC (local time could
-// move them to the previous day).
-std::string formatDate(int64_t t) {
-	if (t <= 0) return "Unknown";
-	std::time_t tt = (std::time_t)t;
-	std::tm* tm = std::gmtime(&tt);
-	if (!tm) return "Unknown";
-	static const char* months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-	char buf[32];
-	std::snprintf(buf, sizeof buf, "%s %d, %d", months[tm->tm_mon], tm->tm_mday, tm->tm_year + 1900);
-	return buf;
-}
-
-// fetchedAt is "now" when the catalog arrived, so it is shown in local time (the Wii has no time zone, so this
-// equals UTC there; on PC it matches the user's clock).
-std::string formatDateTime(int64_t t) {
-	if (t <= 0) return "an unknown date";
-	std::time_t tt = (std::time_t)t;
-	std::tm tmv{};
-	if (!localtime_r(&tt, &tmv)) return "an unknown date";
-	static const char* months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-	char buf[48];
-	std::snprintf(buf, sizeof buf, "%s %d, %d, %02d:%02d", months[tmv.tm_mon % 12], tmv.tm_mday, tmv.tm_year + 1900,
-	              tmv.tm_hour, tmv.tm_min);
-	return buf;
-}
-
-std::string formatCount(uint32_t n) {
-	std::string s = std::to_string(n);
-	for (int i = (int)s.size() - 3; i > 0; i -= 3) s.insert((size_t)i, ",");
-	return s;
-}
-
 std::string peripheralName(std::string_view id) {
-	static const std::pair<std::string_view, std::string_view> names[] = {
-		{"wii_remote", "Wii Remote"}, {"nunchuk", "Nunchuk"}, {"classic_controller", "Classic Controller"},
-		{"gamecube_controller", "GameCube Controller"}, {"usb_keyboard", "USB Keyboard"},
-		{"wii_zapper", "Wii Zapper"}, {"sdhc", "SDHC card"},
+	static constexpr std::pair<std::string_view, std::string_view> names[] = {
+		{"wii_remote", "peripheral.wii_remote"}, {"nunchuk", "peripheral.nunchuk"}, {"classic_controller", "peripheral.classic_controller"},
+		{"gamecube_controller", "peripheral.gamecube_controller"}, {"usb_keyboard", "peripheral.usb_keyboard"},
+		{"wii_zapper", "peripheral.wii_zapper"}, {"sdhc", "peripheral.sdhc"},
 	};
-	for (auto& [k, v] : names) if (k == id) return std::string(v);
+	for (auto& [k, v] : names) if (k == id) return std::string(tr(v));
 	return std::string(id);
 }
 
 std::string platformName(std::string_view id) {
-	if (id == "wii") return "Wii";
-	if (id == "vwii") return "vWii";
-	if (id == "wii_mini") return "Wii mini";
+	if (id == "wii") return std::string(tr("console.wii"));
+	if (id == "vwii") return std::string(tr("console.vwii"));
+	if (id == "wii_mini") return std::string(tr("console.wii_mini"));
 	return std::string(id);
 }

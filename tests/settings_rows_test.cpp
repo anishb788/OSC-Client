@@ -225,12 +225,12 @@ void testMusicRow() {
 	CHECK(r.subtitleText() == "Music is off." && !r.subtitleIsOneLine());
 	// No music: still usable (the sound effects volume is behind it), and the hint wraps.
 	has = false;
-	CHECK(r.isEnabled() && r.subtitleText() == kMusicHintNoFile && !r.subtitleIsOneLine());
-	CHECK(std::string(kMusicHintNoFile) == "Put .mp3 or .ogg files in the OpenShop music folder to play music.");
+	CHECK(r.isEnabled() && r.subtitleText() == trc("settings.music.no_file") && !r.subtitleIsOneLine());
+	CHECK(std::string(trc("settings.music.no_file")) == "Put .mp3 or .ogg files in the OpenShop music folder to play music.");
 	CHECK(trackDisplayName("music/x.ogg") == "x.ogg" && trackDisplayName("bgm.mp3") == "bgm.mp3");
 	// Missing callbacks never crash.
 	const SettingRow empty = makeMusicRow({});
-	CHECK(empty.isEnabled() && empty.subtitleText() == kMusicHintNoFile);
+	CHECK(empty.isEnabled() && empty.subtitleText() == trc("settings.music.no_file"));
 	empty.activate();
 	std::vector<SettingRow> rows{r};
 	CHECK(layout(rows, 854, 480).headings.empty());
@@ -240,7 +240,7 @@ void testHelpRow() {
 	int opened = 0;
 	const SettingRow h = makeHelpRow([&] { opened++; });
 	CHECK(h.id == "help" && h.title == "Help" && h.kind == Kind::Navigate && h.section == Section::Info && h.icon == Icon::Help);
-	CHECK(h.isEnabled() && h.subtitleText() == kHelpSubtitle);
+	CHECK(h.isEnabled() && h.subtitleText() == trc("settings.help.subtitle"));
 	h.activate();
 	CHECK(opened == 1);
 	makeHelpRow({}).activate(); // an empty action never crashes
@@ -252,7 +252,7 @@ void testHelpRow() {
 		CHECK(l.order.size() == 2 && rows[l.order[0]].id == "music" && rows[l.order[1]].id == "help");
 		CHECK(l.headings.empty() && !l.scrolls());
 		// The subtitle fits in at most two lines' worth of room at 14 px (about 7 px a character): 53 characters in the text column.
-		CHECK(textWidth(l.colW, Kind::Navigate) * 2 >= (float)std::string(kHelpSubtitle).size() * 7.5f);
+		CHECK(textWidth(l.colW, Kind::Navigate) * 2 >= (float)std::string(trc("settings.help.subtitle")).size() * 7.5f);
 	}
 }
 
@@ -261,8 +261,8 @@ void testCreditsRow() {
 	int opened = 0;
 	const SettingRow c = makeCreditsRow([&] { opened++; });
 	CHECK(c.id == "credits" && c.title == "Credits" && c.kind == Kind::Navigate && c.section == Section::Info && c.icon == Icon::Heart);
-	CHECK(c.isEnabled() && c.subtitleText() == kCreditsSubtitle);
-	CHECK(std::string(kCreditsSubtitle) == "The Open Shop Channel, app authors, fonts and libraries");
+	CHECK(c.isEnabled() && c.subtitleText() == trc("settings.credits.subtitle"));
+	CHECK(std::string(trc("settings.credits.subtitle")) == "The Open Shop Channel, app authors, fonts and libraries");
 	c.activate();
 	CHECK(opened == 1);
 	makeCreditsRow({}).activate(); // an empty action never crashes
@@ -275,7 +275,7 @@ void testCreditsRow() {
 		CHECK(l.headings.size() == 1 && l.headings[0].section == Section::Info && std::string(sectionTitle(Section::Info)) == "INFO");
 		CHECK(!l.scrolls());   // all three rows and the heading fit between the bars at 480 high
 		CHECK(l.rect[2].bottom() <= l.viewBottom);
-		CHECK(textWidth(l.colW, Kind::Navigate) * 2 >= (float)std::string(kCreditsSubtitle).size() * 7.5f);
+		CHECK(textWidth(l.colW, Kind::Navigate) * 2 >= (float)std::string(trc("settings.credits.subtitle")).size() * 7.5f);
 		// No overlap between the rows.
 		CHECK(l.rect[0].bottom() < l.rect[1].y && l.rect[1].bottom() < l.rect[2].y);
 	}
@@ -295,25 +295,25 @@ void testAppsDeviceRow() {
 	CHECK(r.id == "appsdevice" && r.title == "Show apps on" && r.kind == Kind::Switch && r.section == Section::Downloads && r.icon == Icon::Storage);
 	CHECK(r.labelW == kSwitchLabelWideW);
 	// Both mounted, on the SD card: enabled, off, "SD card", the normal subtitle; A asks for the USB drive.
-	CHECK(r.isEnabled() && !r.isOn() && std::string(r.switchLabel()) == "SD card" && r.subtitleText() == kAppsDeviceSubtitle);
+	CHECK(r.isEnabled() && !r.isOn() && std::string(r.switchLabel()) == "SD card" && r.subtitleText() == trc("settings.apps.subtitle"));
 	r.activate();
 	CHECK(calls.size() == 1 && calls[0] == AppsDev::Usb);
 	// On the USB drive: on, "USB drive", and A goes back to the SD card.
 	v = view(AppsDev::Usb, true, true);
-	CHECK(r.isEnabled() && r.isOn() && std::string(r.switchLabel()) == "USB drive" && r.subtitleText() == kAppsDeviceSubtitle);
+	CHECK(r.isEnabled() && r.isOn() && std::string(r.switchLabel()) == "USB drive" && r.subtitleText() == trc("settings.apps.subtitle"));
 	r.activate();
 	CHECK(calls.size() == 2 && calls[1] == AppsDev::Sd);
 	// No USB drive (including USB saved and the session fell back): "SD card", disabled, the fallback subtitle, A switches nothing.
 	v = view(AppsDev::Sd, true, false);
-	CHECK(!r.isEnabled() && !r.isOn() && std::string(r.switchLabel()) == "SD card" && r.subtitleText() == kAppsDeviceNoUsb);
+	CHECK(!r.isEnabled() && !r.isOn() && std::string(r.switchLabel()) == "SD card" && r.subtitleText() == trc("settings.apps.no_usb"));
 	r.activate();
 	CHECK(calls.size() == 2);
 	// No SD card: only "USB drive".
 	v = view(AppsDev::Usb, false, true);
-	CHECK(!r.isEnabled() && r.isOn() && std::string(r.switchLabel()) == "USB drive" && r.subtitleText() == kAppsDeviceNoSd);
+	CHECK(!r.isEnabled() && r.isOn() && std::string(r.switchLabel()) == "USB drive" && r.subtitleText() == trc("settings.apps.no_sd"));
 	// Neither mounted.
 	v = view(AppsDev::None, false, false);
-	CHECK(!r.isEnabled() && r.subtitleText() == kAppsDeviceNone && appsDeviceTarget(v) == AppsDev::None);
+	CHECK(!r.isEnabled() && r.subtitleText() == trc("settings.apps.none") && appsDeviceTarget(v) == AppsDev::None);
 	// Busy beats everything: disabled with M3's own wording, whichever device is in use.
 	for (AppsDev d : {AppsDev::Sd, AppsDev::Usb}) {
 		v = view(d, true, true, true);
@@ -321,28 +321,28 @@ void testAppsDeviceRow() {
 		r.activate();
 	}
 	v = view(AppsDev::Sd, true, false, true);
-	CHECK(r.subtitleText() == kAppsDeviceBusy);
+	CHECK(r.subtitleText() == trc("settings.apps.busy"));
 	CHECK(calls.size() == 2); // activate() asks for nothing while busy
 	// The save failed: the switch worked for this session and the row says so; still switchable.
 	v = view(AppsDev::Usb, true, true, false, true);
-	CHECK(r.isEnabled() && r.isOn() && r.subtitleText() == kAppsDeviceNotSaved);
+	CHECK(r.isEnabled() && r.isOn() && r.subtitleText() == trc("settings.apps.not_saved"));
 	// Save failed beats the missing-device line.
 	v = view(AppsDev::Sd, true, false, false, true);
-	CHECK(!r.isEnabled() && r.subtitleText() == kAppsDeviceNotSaved);
+	CHECK(!r.isEnabled() && r.subtitleText() == trc("settings.apps.not_saved"));
 	// With both mounted the subtitle is the normal one on either device (USB with an SD card in included); busy, then not-saved, replace it.
 	for (AppsDev d : {AppsDev::Sd, AppsDev::Usb}) {
 		v = view(d, true, true);
-		CHECK(r.subtitleText() == kAppsDeviceSubtitle);
+		CHECK(r.subtitleText() == trc("settings.apps.subtitle"));
 		v.notSaved = true;
-		CHECK(r.subtitleText() == kAppsDeviceNotSaved);
+		CHECK(r.subtitleText() == trc("settings.apps.not_saved"));
 		v.busy = true;
-		CHECK(r.subtitleText() == kAppsDeviceBusy);
+		CHECK(r.subtitleText() == trc("settings.apps.busy"));
 	}
 	// Missing callbacks never crash.
 	const SettingRow empty = makeAppsDeviceRow({});
-	CHECK(!empty.isEnabled() && !empty.isOn() && empty.subtitleText() == kAppsDeviceNone);
+	CHECK(!empty.isEnabled() && !empty.isOn() && empty.subtitleText() == trc("settings.apps.none"));
 	empty.activate();
-	CHECK(std::string(kAppsDeviceNoUsb) == "No USB drive found. Showing the SD card.");
+	CHECK(std::string(trc("settings.apps.no_usb")) == "No USB drive found. Showing the SD card.");
 	// Placement: directly under Background music with Help and Credits after it, and no heading for a section with one row.
 	const SettingRow music = makeMusicRow({});
 	std::vector<SettingRow> rows{makeHelpRow({}), r, music, makeCreditsRow({})};
@@ -377,8 +377,8 @@ void testCheckDownloadsRow() {
 	CHECK(empty.isOn() && !empty.isWarning() && empty.isEnabled());
 	empty.activate();
 	// The question's texts.
-	CHECK(std::string(kCheckOffTitle) == "Turn off download checks?" && std::string(kCheckOffCancel) == "Cancel" && std::string(kCheckOffConfirm) == "Turn off");
-	CHECK(std::string(kCheckOffBody).find("\n\nWith this off, those files are installed anyway.") != std::string::npos);
+	CHECK(std::string(trc("settings.check.ask_title")) == "Turn off download checks?" && std::string(trc("button.cancel")) == "Cancel" && std::string(trc("settings.check.confirm")) == "Turn off");
+	CHECK(std::string(trc("settings.check.ask_body")).find("\n\nWith this off, those files are installed anyway.") != std::string::npos);
 	// Other rows never warn.
 	CHECK(!makeMusicRow({}).isWarning() && !makeAppsDeviceRow({}).isWarning());
 	// Placement: Background music, Show apps on, Check downloads, then INFO; two Downloads rows still draw no heading.
@@ -400,7 +400,7 @@ void testCatalogRows() {
 	const SettingRow u = makeShowUnsupportedRow({[&] { return unsupported; }, [&](bool v) { unsupported = v; }});
 	CHECK(d.id == "showdeprecated" && d.title == "Show deprecated apps" && d.kind == Kind::Switch && d.section == Section::Catalog && d.icon == Icon::Deprecated);
 	CHECK(u.id == "showunsupported" && u.title == "Show apps for other consoles" && u.kind == Kind::Switch && u.section == Section::Catalog && u.icon == Icon::Console);
-	CHECK(d.subtitleText() == kShowDeprecatedSubtitle && u.subtitleText() == kShowUnsupportedSubtitle);
+	CHECK(d.subtitleText() == trc("settings.deprecated.subtitle") && u.subtitleText() == trc("settings.unsupported.subtitle"));
 	for (const SettingRow* r : {&d, &u}) CHECK(r->isEnabled() && r->isOn() && !r->isWarning() && r->labelW == 0 && !r->switchLabel);
 	d.activate(); // each flips only its own setting, both ways
 	CHECK(!deprecated && unsupported && !d.isOn() && u.isOn());
@@ -515,7 +515,7 @@ void testResetRow() {
 	int asked = 0;
 	const SettingRow r = makeResetRow([&] { asked++; });
 	CHECK(r.id == "reset" && r.kind == Kind::Navigate && r.section == Section::Advanced && r.isEnabled());
-	CHECK(r.title == "Reset to defaults" && r.subtitleText() == kResetSubtitle);
+	CHECK(r.title == "Reset to defaults" && r.subtitleText() == trc("settings.reset.subtitle"));
 	r.activate();
 	CHECK(asked == 1);
 }
@@ -582,16 +582,16 @@ void testTextSizeRow() {
 	r.activate();
 	CHECK(saved && sets == 1 && r.value() == 1 && r.subtitleText() == "Restart OpenShop to use the new text size.");
 	CHECK(textsize::scale() == 1.0f); // nothing on screen changes size
-	CHECK(r.otherSubtitles == (std::vector<std::string>{kTextSizeSubtitle, kTextSizeRestart})); // the row is sized for both
-	CHECK(r.adjust(1) && !saved && r.value() == 0 && r.subtitleText() == kTextSizeSubtitle);
+	CHECK(r.otherSubtitles == (std::vector<std::string>{trc("settings.text.subtitle"), trc("settings.text.restart")})); // the row is sized for both
+	CHECK(r.adjust(1) && !saved && r.value() == 0 && r.subtitleText() == trc("settings.text.subtitle"));
 	CHECK(r.adjust(-1) && saved);
 	// running Large: the saved Large is the running one, Normal is the pending one
 	textsize::setScale(textsize::kLargeScale);
-	CHECK(r.subtitleText() == kTextSizeSubtitle);
+	CHECK(r.subtitleText() == trc("settings.text.subtitle"));
 	saved = false;
-	CHECK(r.subtitleText() == kTextSizeRestart);
+	CHECK(r.subtitleText() == trc("settings.text.restart"));
 	textsize::setScale(1.0f);
-	CHECK(std::string(kResetBody) ==
+	CHECK(std::string(trc("settings.reset.body")) ==
 	      "Music, volume, download checks, app lists, text size and the debug overlay go back to how they started. Show apps on stays as it is.");
 }
 

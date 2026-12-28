@@ -55,6 +55,13 @@ std::optional<std::string> Ini::get(const std::string& key) const {
 	return lines_[i].value;
 }
 
+std::vector<std::pair<std::string, std::string>> Ini::entries() const {
+	std::vector<std::pair<std::string, std::string>> out;
+	for (const Line& l : lines_)
+		if (l.isKey) out.emplace_back(l.key, l.value);
+	return out;
+}
+
 void Ini::set(const std::string& key, const std::string& value) {
 	int i = find(key);
 	if (i >= 0) {

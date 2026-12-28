@@ -7,6 +7,7 @@
 
 #include "audio/Audio.h"
 #include "catalog/Catalog.h"
+#include "core/I18n.h"
 #include "gfx/IconCache.h"
 #include "gfx/Text.h"
 #include "gfx/TextSize.h"
@@ -418,7 +419,7 @@ void drawBottomBar(Ui& ui) {
 bool backButton(Ui& ui, std::string_view label) {
 	float H = (float)ui.g.height();
 	Rect r{theme::margin, H - theme::bottomBarH + 12, kBackButtonW, 40};
-	bool clicked = pillButton(ui, makeId("bottom:back"), r, label, {.icon = Icon::ChevronLeft, .fontSize = textsize::pt(Role::Control)});
+	bool clicked = pillButton(ui, makeId("bottom:back"), r, label.empty() ? tr("button.back") : label, {.icon = Icon::ChevronLeft, .fontSize = textsize::pt(Role::Control)});
 	return clicked || ui.pressed(BTN_BACK);
 }
 
@@ -431,7 +432,7 @@ void toggleSwitch(Ui& ui, Rect track, bool on, bool enabled, float t, std::strin
 	const Rect knob{track.x + pad + k * (track.w - kKnob - 2 * pad), track.y + pad, kKnob, kKnob};
 	ui.g.softShadow(knob, kKnob / 2, 0.7f);
 	ui.g.circle(knob.cx(), knob.cy(), kKnob / 2, enabled ? theme::white : Color{246, 248, 250});
-	const std::string_view label = !named.empty() ? named : on ? "On" : "Off";
+	const std::string_view label = !named.empty() ? named : tr(on ? "switch.on" : "switch.off");
 	const Color c = !enabled ? theme::muted : on ? theme::accentDark : theme::textMuted;
 	ui.t.drawIn(Font::Bold, labelPt(), label, {track.right() + kSwitchLabelGap, track.y, (labelW > 0 ? labelW : kSwitchLabelW) + 4, track.h}, c);
 }

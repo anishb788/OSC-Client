@@ -113,10 +113,12 @@ $(BUILD)/tobj/%.o: %.c $(STAMP)
 
 # M4 3a: settings.ini (Ini and Settings; FileUtil for the atomic write). Every test that links install/AppsDevice.cpp links these too.
 SETTINGSSRCS := src/core/Ini.cpp src/core/Settings.cpp
+# M4 Increment 16: the text table and its lookup (with the formatters). Every test whose sources show a text links them ($(sort) keeps one copy of Ini).
+I18NSRCS := src/core/I18n.cpp src/core/I18nStrings.cpp src/core/Ini.cpp
 
 # name -> sources (tests/<name>.cpp is added automatically) and extra link libraries.
 TESTS := catalog_test core_test topbar_test layout_test http_parse_test http_transfer_test http_posix_test worker_test \
-         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey toasts_test delete_test ui_test refresh_test quit_test perfphase_test widget_test debuglog_test settings_test settings_rows_test help_test credits_test license_test diag_test music_test player_test
+         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey toasts_test delete_test ui_test refresh_test quit_test perfphase_test widget_test debuglog_test settings_test settings_rows_test help_test credits_test license_test diag_test music_test player_test i18n_test
 SRCS_catalog_test        := src/catalog/Catalog.cpp src/core/NameRules.cpp src/install/Rules.cpp src/catalog/ArchiveUrl.cpp src/catalog/MockCatalog.cpp
 SRCS_core_test           := src/core/DevOptions.cpp
 # M3 Increment 16: the pending-quit state machine (header only) and the dev exit options.
@@ -160,6 +162,8 @@ LIBS_netloader_test      := $(SDLLIBS) $(JANSSONLIBS)
 SRCS_cache_test          := src/catalog/CatalogCache.cpp src/core/FileUtil.cpp src/catalog/OscApi.cpp src/catalog/Catalog.cpp src/core/NameRules.cpp src/install/Rules.cpp src/catalog/ArchiveUrl.cpp
 LIBS_cache_test          := $(JANSSONLIBS)
 SRCS_wrap_test           :=
+# M4 Increment 16: lookup, substitution, lang files, the formatters and Search's case folding.
+SRCS_i18n_test           := src/catalog/Catalog.cpp src/core/NameRules.cpp src/install/Rules.cpp src/catalog/ArchiveUrl.cpp
 # Dev tool, built by `make test` but not run (it needs a URL). See the header comment in the file.
 SRCS_httpget             := src/net/Worker.cpp $(NETSRCS)
 LIBS_httpget             := $(SDLLIBS)
@@ -203,6 +207,11 @@ LIBS_installer_test      := $(SDLLIBS) $(shell pkg-config --libs libzip) $(JANSS
 SRCS_archive_survey      := src/install/Md5Sink.cpp src/install/ZipExtract.cpp src/install/Rules.cpp src/core/NameRules.cpp src/core/FileUtil.cpp src/catalog/OscApi.cpp src/catalog/Catalog.cpp src/catalog/ArchiveUrl.cpp src/third_party/md5/md5.c src/net/Worker.cpp $(NETSRCS)
 LIBS_archive_survey      := $(SDLLIBS) $(shell pkg-config --libs libzip) $(JANSSONLIBS)
 
+# Tests whose sources call tr() (or one of the formatters).
+I18NTESTS := catalog_test oscapi_test netloader_test cache_test icon_test install_test quit_test widget_test installer_test archive_survey \
+             toasts_test delete_test jobs_test refresh_test settings_rows_test player_test help_test credits_test license_test i18n_test core_test \
+             http_parse_test
+$(foreach t,$(I18NTESTS),$(eval SRCS_$(t) := $$(sort $$(SRCS_$(t)) $$(I18NSRCS))))
 define TESTRULE
 $$(BUILD)/tests/$(1): $$(call tobj,tests/$(1).cpp $$(SRCS_$(1)))
 	@mkdir -p $$(dir $$@)
@@ -237,7 +246,10 @@ devhooks-check: $(STAMP)
 	$(CXX) $(TESTCXX) -DOPENSHOP_DEVHOOKS=1 -c tests/devhooks_test.cpp -o $(DHDIR)/test.o
 	$(CXX) $(TESTCXX) -c src/core/NameRules.cpp -o $(DHDIR)/namerules.o
 	$(CXX) $(TESTCXX) -c src/install/Rules.cpp -o $(DHDIR)/rules.o
-	$(CXX) $(SANFLAGS) -pthread -o $(DHDIR)/devhooks_test $(DHDIR)/test.o $(DHDIR)/on.o $(DHDIR)/catalog.o $(DHDIR)/namerules.o $(DHDIR)/rules.o
+	$(CXX) $(TESTCXX) -c src/core/I18n.cpp -o $(DHDIR)/i18n.o
+	$(CXX) $(TESTCXX) -c src/core/I18nStrings.cpp -o $(DHDIR)/i18nstrings.o
+	$(CXX) $(TESTCXX) -c src/core/Ini.cpp -o $(DHDIR)/ini.o
+	$(CXX) $(SANFLAGS) -pthread -o $(DHDIR)/devhooks_test $(DHDIR)/test.o $(DHDIR)/on.o $(DHDIR)/catalog.o $(DHDIR)/namerules.o $(DHDIR)/rules.o $(DHDIR)/i18n.o $(DHDIR)/i18nstrings.o $(DHDIR)/ini.o
 	$(DHDIR)/devhooks_test
 
 # AC 25 (M3 Increment 17): no "secure" / "verified" / "safe" / "https" / "tamper" / "encrypt" in a user-visible string literal (the built messages are
@@ -252,11 +264,15 @@ textsize-check:
 timing-check:
 	tools/timing_check.sh
 
-test: $(TESTBINS) devhooks-check wording-check textsize-check timing-check
+# M4 Increment 16: no user-visible literal left in the converted files; every key in the table, none unused.
+i18n-check:
+	python3 -I tools/i18n_check.py
+
+test: $(TESTBINS) devhooks-check wording-check textsize-check timing-check i18n-check
 	@set -e; for t in $(RUNTESTS); do echo "== $$t"; $$t; done
 
 clean:
 	rm -rf $(BUILD)
 
 -include $(OBJS:.o=.d) $(TESTOBJS:.o=.d)
-.PHONY: clean test devhooks-check wording-check textsize-check timing-check
+.PHONY: clean test devhooks-check wording-check textsize-check timing-check i18n-check

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "core/I18n.h"
 #include "install/Messages.h"
 #include "install/Rules.h" // foldKey, foldKeyUnicode
 
@@ -14,7 +15,7 @@ namespace {
 constexpr uint64_t kMiB = 1024ull * 1024;
 constexpr uint64_t kKiB = 1024ull;
 
-std::string tenths(uint64_t t) { return std::to_string(t / 10) + "." + std::to_string(t % 10); }
+std::string tenths(uint64_t t) { return i18n::localDecimal(std::to_string(t / 10) + "." + std::to_string(t % 10)); }
 } // namespace
 
 float fraction(uint64_t done, uint64_t total) {
@@ -31,14 +32,14 @@ std::string percentChip(float f) {
 }
 
 std::string transferredText(uint64_t done, uint64_t total) {
-	if (total == 0) return tenths(done * 10 / kMiB) + " MB so far";
+	if (total == 0) return trf("progress.mb_so_far", {tenths(done * 10 / kMiB)});
 	if (total < kMiB) {
 		const uint64_t kb = std::min(done, total) / (16 * kKiB) * 16; // 16 KB steps
-		return std::to_string(kb) + " of " + std::to_string((total + kKiB / 2) / kKiB) + " KB";
+		return trf("progress.of_kb", {std::to_string(kb), std::to_string((total + kKiB / 2) / kKiB)});
 	}
 	const uint64_t totalT = (total * 10 + kMiB / 2) / kMiB;
 	const uint64_t doneT = std::min(done * 10 / kMiB, totalT);
-	return tenths(doneT) + " of " + tenths(totalT) + " MB";
+	return trf("progress.of_mb", {tenths(doneT), tenths(totalT)});
 }
 
 std::string ordinal(int n) {

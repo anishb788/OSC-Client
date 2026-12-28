@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "install/Messages.h"
 
+#include "core/I18n.h"
 #include "gfx/TextSize.h"
 #include "gfx/TextRuns.h"
 #include "gfx/Wrap.h"
@@ -17,13 +18,13 @@ std::string megabytes(uint64_t bytes) {
 	constexpr uint64_t kMb = 1024 * 1024;
 	uint64_t mb = bytes / kMb + (bytes % kMb ? 1 : 0);
 	if (mb < 1) mb = 1;
-	return std::to_string(mb) + " MB";
+	return trf("size.mb", {std::to_string(mb)});
 }
 
 std::string freeMegabytes(uint64_t bytes) {
 	constexpr uint64_t kMb = 1024 * 1024;
-	if (bytes < kMb) return "less than 1 MB";
-	return std::to_string(bytes / kMb) + " MB";
+	if (bytes < kMb) return std::string(tr("size.mb_less_than_one"));
+	return trf("size.mb", {std::to_string(bytes / kMb)});
 }
 
 namespace {
@@ -166,7 +167,7 @@ std::string consoleWarningText(Console console) {
 std::string shownName(const std::string& n) { return shown(n); }
 
 std::string installsToLine(Device device) {
-	return std::string("Installs to: ") + (device == Device::None ? "SD card or USB drive" : deviceName(device));
+	return std::string(tr(device == Device::Sd ? "install.to_sd" : device == Device::Usb ? "install.to_usb" : "install.to_any"));
 }
 
 namespace {
@@ -306,23 +307,25 @@ ConfirmText replaceConfirmText(const std::string& newName, const ReplaceOwner& o
 	// The title line is short, so the title may cut a name; the body always names both apps in full.
 	const std::string app = shown(newName, false), old = shown(o.name, false);
 	const std::string pre = deviceIdText + ":/apps/";
-	t.title = "Replace " + titleName(o.name) + "?";
+	t.title = trf("replace.title", {titleName(o.name)});
 	// Only the folder(s) the two apps share are named; the rest of the old app's folders go too (the second paragraph says so) but are not listed.
-	const std::string p1 = app + " uses the same " + (o.shared.size() == 1 ? "folder" : "folders") + " as " + old + " (" + listAll(o.shared, pre) + ").";
-	if (downloaded)
-		t.message = p1 + "\n\n" + app + " has been downloaded and checked. If you replace " + old + ", it will be removed completely, including any saves or settings in its folders, and " +
-		            app + " will be installed. If you cancel, nothing is removed.";
-	else
-		t.message = p1 + "\n\nAfter " + app + " has been downloaded and checked, " + old + " will be removed completely, including any saves or settings in its folders, and " +
-		            app + " will be installed. If the download fails, nothing is removed.";
-	t.footnote = installsToLine(device) + (count > 1 ? " (" + std::to_string(index + 1) + " of " + std::to_string(count) + ")" : std::string());
-	t.confirmLabel = "Replace";
+	const std::string p1 = trf(o.shared.size() == 1 ? "replace.shares.one" : "replace.shares.other", {app, old, listAll(o.shared, pre)});
+	t.message = p1 + "\n\n" + trf(downloaded ? "replace.downloaded" : "replace.after_download", {app, old});
+	t.footnote = installsToLine(device);
+	if (count > 1) t.footnote = trf("replace.footnote_count", {t.footnote, std::to_string(index + 1), std::to_string(count)});
+	t.confirmLabel = tr("replace.confirm");
 	return t;
 }
 
 namespace {
+// Paragraphs beyond the English question's two (a lang file's text may have more): the dialog puts a gap before each, so each counts as a line.
+size_t extraParagraphs(const std::string& message) {
+	size_t breaks = 0;
+	for (size_t at = message.find("\n\n"); at != std::string::npos; at = message.find("\n\n", at + 2)) breaks++;
+	return breaks > 1 ? breaks - 1 : 0;
+}
 bool fitsAt(const ConfirmText& t, int pt, int width, int lines) {
-	return linesNeeded(t.message, pt, width) <= (size_t)lines && linesNeeded(t.footnote, pt, width) <= 1;
+	return linesNeeded(t.message, pt, width) + extraParagraphs(t.message) <= (size_t)lines && linesNeeded(t.footnote, pt, width) <= 1;
 }
 } // namespace
 
@@ -354,7 +357,7 @@ ReplaceStep nextReplaceStep(const std::string& newName, const std::vector<Replac
 }
 
 std::string replaceTooLongText() {
-	return "OpenShop can't show everything that replacing another app would remove, because a name is too long. Nothing was changed. Delete the other app first, then try again.";
+	return std::string(tr("replace.too_long"));
 }
 
 std::string replaceFileOnlyText(const std::vector<ReplaceOwner>& claimants, const std::string& deviceIdText) {

@@ -1,5 +1,7 @@
 #include "App.h"
 #include "audio/Audio.h"
+#include "core/I18n.h"
+#include "core/Version.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "platform/Platform.h"
@@ -22,8 +24,8 @@ public:
 		// modal depth was still 0, so a press in that same frame could otherwise reach Home under the new dialog.
 		if (notice_ && ui.inputEnabled && !app.dialogOpen() && settled_++ >= 1) {
 			Dialog d;
-			d.title = "Couldn't refresh";
-			d.message = notice_->reason + "\nShowing the catalog from " + notice_->fetchedAt + ".";
+			d.title = trc("home.refresh_failed.title");
+			d.message = trf("home.refresh_failed.body", {notice_->reason, notice_->fetchedAt});
 			d.primaryIndex = 0;
 			app.showDialog(std::move(d));
 			notice_.reset();
@@ -37,7 +39,7 @@ public:
 		// in the top bar. That spot is clear of the capsules (the chip is kept left of where all three would sit), of
 		// the left column and of the bottom bar's hint and credit.
 		const bool offline = app.catalog.offline;
-		app.topBar(ui, "OpenShop", offline ? std::string_view() : std::string_view("Open Shop Channel client"));
+		app.topBar(ui, kAppName, offline ? std::string_view() : tr("home.subtitle"));
 		if (offline) drawOfflineChip(ui, W, app.catalog.fetchedAt);
 
 		// Left column: featured app + quick actions.
@@ -56,16 +58,16 @@ public:
 
 		// Without a featured app, Search is the D-pad's starting point (never a top-bar capsule).
 		if (!app.catalog.featured()) ui.setDefaultFocus(makeId("home:search"));
-		if (pillButton(ui, makeId("home:search"), R(L.search), "Search apps",
+		if (pillButton(ui, makeId("home:search"), R(L.search), tr("home.search"),
 		               {.style = Pill::Primary, .icon = Icon::Search, .fontSize = textsize::pt(Role::Prominent)}))
 			app.push(makeSearchScreen());
-		if (pillButton(ui, makeId("home:popular"), R(L.popular), "Popular", {.fontSize = textsize::pt(Role::Control)}))
-			app.push(makeListScreen("Popular", [](const Catalog& c) { return c.inCategory(""); }, kAllSorts, SortMode::Popular));
-		if (pillButton(ui, makeId("home:newest"), R(L.newest), "Newest", {.fontSize = textsize::pt(Role::Control)}))
-			app.push(makeListScreen("Newest", [](const Catalog& c) { return c.inCategory(""); }, kAllSorts, SortMode::Newest));
+		if (pillButton(ui, makeId("home:popular"), R(L.popular), tr("home.popular"), {.fontSize = textsize::pt(Role::Control)}))
+			app.push(makeListScreen(trc("home.popular"), [](const Catalog& c) { return c.inCategory(""); }, kAllSorts, SortMode::Popular));
+		if (pillButton(ui, makeId("home:newest"), R(L.newest), tr("home.newest"), {.fontSize = textsize::pt(Role::Control)}))
+			app.push(makeListScreen(trc("home.newest"), [](const Catalog& c) { return c.inCategory(""); }, kAllSorts, SortMode::Newest));
 		// "Checking..." until the apps device's first scan has answered, then "N updates" when N > 0 (Increment 11; the index is App's).
 		const std::string updatesText = app.myAppsBadge();
-		if (pillButton(ui, makeId("home:myapps"), R(L.myApps), "My apps",
+		if (pillButton(ui, makeId("home:myapps"), R(L.myApps), tr("home.my_apps"),
 		               {.icon = Icon::Package, .fontSize = textsize::pt(Role::Control), .iconColor = theme::accentDark, .leftAlign = true,
 		                .padLeft = 18, .badge = updatesText}))
 			app.openMyApps();
@@ -76,8 +78,8 @@ public:
 		// The grid has six slots: the first five categories, then "All apps", whatever number the API returns (the rest
 		// are reachable through All apps).
 		for (size_t i = 0; i < app.catalog.categories.size() && i < 5; i++)
-			tiles.push_back({app.catalog.categories[i].name, app.catalog.categories[i].display});
-		tiles.push_back({"", "All apps"});
+			tiles.push_back({app.catalog.categories[i].name, categoryTitle(app.catalog.categories[i])});
+		tiles.push_back({"", std::string(tr("home.all_apps"))});
 		if (born_ == -1) born_ = ui.time;
 		for (size_t i = 0; i < tiles.size() && i < 6; i++) {
 			Rect r{L.grid.x + (i % 2) * (L.tileW + homelayout::kTileGap),
@@ -111,13 +113,13 @@ public:
 		// comes from the SD cache), so all three are named here at every aspect: one line when it fits, otherwise
 		// two smaller lines. The music hint (4:3 is the tight case) never gets pushed out.
 		const float room = right - left;
-		const std::string one = "Catalog by the Open Shop Channel, the OSC Team and Repository Manager";
+		const std::string_view one = tr("home.credit");
 		if (ui.t.width(Font::Medium, textsize::pt(Role::Hint), one) <= room) {
 			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), one, {left, by, room, 40}, theme::textMuted, Align::Center);
 		} else {
-			ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), "Catalog by the Open Shop Channel", {left, by + textsize::box(2, 0), room, textsize::box(18, 20)}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), tr("home.credit_line1"), {left, by + textsize::box(2, 0), room, textsize::box(18, 20)}, theme::textMuted,
 			            Align::Center);
-			ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), "OSC Team · Repository Manager", {left, by + 20, room, textsize::box(18, 20)}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), tr("home.credit_line2"), {left, by + 20, room, textsize::box(18, 20)}, theme::textMuted,
 			            Align::Center);
 		}
 		if (hint[0]) ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), hint, {W - m - hintW - 2, by, hintW + 2, 40}, theme::textMuted, Align::Right);
@@ -125,13 +127,13 @@ public:
 
 private:
 	static void drawOfflineChip(Ui& ui, float W, int64_t fetchedAt) {
-		const float x = theme::margin + ui.t.width(Font::Bold, textsize::pt(Role::ScreenTitle), "OpenShop") + 16;
+		const float x = theme::margin + ui.t.width(Font::Bold, textsize::pt(Role::ScreenTitle), kAppName) + 16;
 		// The room left of the top-bar capsules, counted for all three (M3 and M4 add Downloads and Settings).
 		const float right = W - theme::margin - 3 * topbar::kCapW - 2 * topbar::kGap - topbar::kTitleGap;
 		// The same local date and time as the "Couldn't refresh" message (fetchedAt is a moment, not a calendar day, so
 		// formatDate's UTC day would be wrong near midnight).
-		std::string label = fetchedAt > 0 ? "Offline: catalog from " + formatDateTime(fetchedAt) : "Offline: saved catalog";
-		if (x + chipWidth(ui, label, /*hasIcon=*/true) > right) label = "Offline";
+		std::string label = fetchedAt > 0 ? trf("home.offline_from", {formatDateTime(fetchedAt)}) : std::string(tr("home.offline_saved"));
+		if (x + chipWidth(ui, label, /*hasIcon=*/true) > right) label = tr("home.offline");
 		drawChip(ui, x, (theme::topBarH - 3) / 2 - 11, label, theme::warn, Icon::Warning);
 	}
 
@@ -149,13 +151,13 @@ private:
 		float free = card.h - 2 * padY - chipH - ih - descH;
 		float gap = std::max(4.0f, free / 2);
 		float x = card.x + padX, innerW = card.w - 2 * padX;
-		drawChip(ui, x, card.y + padY, "FEATURED APP", theme::accentDark);
+		drawChip(ui, x, card.y + padY, tr("home.featured_chip"), theme::accentDark);
 		float ry = card.y + padY + chipH + gap;
 		drawAppIcon(ui, f, {x, ry, iw, ih});
 		float tx = x + iw + gapX, tw = innerW - iw - gapX;
 		int nameSize = textsize::pt(wide ? Role::Prominent : Role::Control);
 		ui.t.drawIn(Font::Bold, nameSize, f.name, {tx, ry + ih / 2 - textsize::box(24, 29), tw, textsize::box(24, 29)}, theme::text);
-		ui.t.drawIn(Font::Medium, textsize::pt(wide ? Role::Hint : Role::Caption), "by " + f.author, {tx, ry + ih / 2, tw, textsize::box(20, 24)}, theme::textMuted);
+		ui.t.drawIn(Font::Medium, textsize::pt(wide ? Role::Hint : Role::Caption), trf("app.by_author", {f.author}), {tx, ry + ih / 2, tw, textsize::box(20, 24)}, theme::textMuted);
 		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), f.shortDesc, {x, ry + ih + gap, innerW, descH}, theme::text);
 	}
 
@@ -164,7 +166,7 @@ private:
 		drawCard(ui, r, hov, 16, id);
 		Rect g = r.inset(-2.5f * hov);
 		int n = app.catalog.count(cat);
-		std::string count = std::to_string(n) + (n == 1 ? " app" : " apps");
+		const std::string count = trf(n == 1 ? "count.app.one" : "count.app.other", {std::to_string(n)});
 		Icon ic = categoryIcon(cat);
 		float isz = ic == Icon::Grid ? 32.0f : (ic == Icon::Gamepad || ic == Icon::Sparkle) ? 38.0f : 36.0f;
 		auto drawIcon = [&](Rect box) {

@@ -20,5 +20,6 @@ struct ControlRow {
 	std::vector<std::string> wii, classic;
 	std::string action;
 };
-inline constexpr const char* kControlHeaders[3] = {"Wii Remote", "Classic Controller", "Action"};
+// The table's column headers, as text keys (core/I18nStrings.cpp).
+inline constexpr const char* kControlHeaderKeys[3] = {"help.table.wii_remote", "help.table.classic", "help.table.action"};
 } // namespace helpcontent

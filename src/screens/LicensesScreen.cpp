@@ -12,6 +12,7 @@
 #include <string>
 
 #include "App.h"
+#include "core/I18n.h"
 #include "core/Log.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
@@ -63,7 +64,7 @@ public:
 			if (next != selected_) selected_ = next;
 			ui.setDefaultFocus(pillId[(size_t)selected_]);
 		}
-		drawTopBar(ui, "Licenses", licensecontent::entry(selected_).subtitle);   // after the pills, so the subtitle follows the entry at once
+		drawTopBar(ui, tr("licenses.title"), licensecontent::entry(selected_).subtitle);   // after the pills, so the subtitle follows the entry at once
 		if (clicked >= 0 && !ui.pointerMode()) wantContent_ = true;
 
 		// The shown entry's text, laid out for this width (a few ms per frame until done).

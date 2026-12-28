@@ -3,6 +3,7 @@
 
 #include "App.h"
 #include "audio/Audio.h"
+#include "core/I18n.h"
 #include "core/Log.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
@@ -34,7 +35,7 @@ public:
 			for (int i = 0; i < ui.in.backspaces; i++) erase();
 		}
 
-		app.topBar(ui, "Search", "Find apps by name, author or description");
+		app.topBar(ui, tr("search.title"), tr("search.subtitle"));
 		// A Catalog setting changed while Settings was over this screen: the results are asked for again.
 		if (generation != app.catalog.viewGeneration()) {
 			generation = app.catalog.viewGeneration();
@@ -48,7 +49,7 @@ public:
 		ui.g.icon(Icon::Search, {field.x + 14, field.cy() - 12, 24, 24}, theme::accent);
 		float tx = field.x + 48;
 		if (query.empty()) {
-			ui.t.drawIn(Font::Medium, textsize::pt(Role::Prominent), "Type to search…", {tx, field.y, field.w - 160, field.h}, theme::textMuted);
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Prominent), tr("search.placeholder"), {tx, field.y, field.w - 160, field.h}, theme::textMuted);
 		} else {
 			std::string shown = query;
 			int maxW = (int)field.w - 200;
@@ -61,7 +62,7 @@ public:
 			int w = ui.t.draw(Font::Bold, textsize::pt(Role::Action), shown, tx, field.cy() - ui.t.lineHeight(Font::Bold, textsize::pt(Role::Action)) / 2.0f, theme::text);
 			if (std::fmod(ui.time, theme::anim::kCaretSec) < theme::anim::kCaretOnSec) ui.g.fillRect({tx + w + 2, field.y + 12, 2, field.h - 24}, theme::accent);
 		}
-		std::string count = query.empty() ? "" : formatCount((uint32_t)results.size()) + (results.size() == 1 ? " match" : " matches");
+		const std::string count = query.empty() ? std::string() : trf(results.size() == 1 ? "search.match.one" : "search.match.other", {formatCount((uint32_t)results.size())});
 		ui.t.drawIn(Font::Medium, textsize::pt(Role::Body), count, {field.right() - 150, field.y, 132, field.h}, theme::textMuted, Align::Right);
 
 		// Keyboard.
@@ -83,15 +84,15 @@ public:
 		// Bottom row: five keys, each two letter-keys wide.
 		float wide = 2 * kw + gap;
 		float bx = kx;
-		if (key(ui, makeId("key:shift"), {bx, by, wide, kh}, "Shift", shift)) shift = !shift;
+		if (key(ui, makeId("key:shift"), {bx, by, wide, kh}, trc("search.key.shift"), shift)) shift = !shift;
 		bx += wide + gap;
-		if (key(ui, makeId("key:space"), {bx, by, wide, kh}, "Space")) append(" ");
+		if (key(ui, makeId("key:space"), {bx, by, wide, kh}, trc("search.key.space"))) append(" ");
 		bx += wide + gap;
-		if (key(ui, makeId("key:del"), {bx, by, wide, kh}, "Delete")) erase();
+		if (key(ui, makeId("key:del"), {bx, by, wide, kh}, trc("search.key.delete"))) erase();
 		bx += wide + gap;
-		if (key(ui, makeId("key:clear"), {bx, by, wide, kh}, "Clear")) { query.clear(); update(app); }
+		if (key(ui, makeId("key:clear"), {bx, by, wide, kh}, trc("search.key.clear"))) { query.clear(); update(app); }
 		bx += wide + gap;
-		bool submit = pillButton(ui, makeId("key:go"), {bx, by, wide, kh}, "Search",
+		bool submit = pillButton(ui, makeId("key:go"), {bx, by, wide, kh}, tr("search.key.search"),
 		                         {.style = Pill::Primary, .icon = Icon::Search, .fontSize = textsize::pt(Role::Item),
 		                          .radius = 10}); // radius 10 like the other keys
 		if (enterSubmits) submit = true;
@@ -107,14 +108,14 @@ public:
 
 		drawBottomBar(ui);
 		if (backButton(ui)) app.pop();
-		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), "+ searches", {W - theme::margin - 300, H - theme::bottomBarH + 12, 300, 40},
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), tr("search.hint"), {W - theme::margin - 300, H - theme::bottomBarH + 12, 300, 40},
 		            theme::textMuted, Align::Right);
 		if (ui.pressed(BTN_PLUS) && !query.empty() && !results.empty()) openResults(app);
 	}
 
 private:
 	void openResults(App& app) {
-		app.push(makeListScreen("“" + query + "”", [q = query](const Catalog& c) { return c.search(q); }, kSearchSorts, SortMode::Relevance));
+		app.push(makeListScreen(trf("search.results_title", {query}), [q = query](const Catalog& c) { return c.search(q); }, kSearchSorts, SortMode::Relevance));
 	}
 
 	// A keyboard key: a glossy rounded-rectangle button (pillButton, radius 10); `on` draws it latched (Shift).

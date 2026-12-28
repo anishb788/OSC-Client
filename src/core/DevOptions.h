@@ -9,7 +9,7 @@
 //      (mock, offline, refresh) are on unless the value is "0", "false", "no" or "off"; fail, topbar, mockdelay
 //      and ratelimit take the values described next to their fields.
 //   2. <dataDir>/devstart (Wii, written by `./dev`; env vars don't reach Dolphin): one key=value
-//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, mockdrop, mockbump, ratelimit, cachettl, api, icons, autorefresh, autorefreshany, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, testtext, appsdevice, appsdeviceswap, console, devjobs, devjobms, devjobfail, devjobask, devjobcommit, devjobslug, devjobfailkind, replaceanswer, devtoast, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort, quitafter, closeafter, resetafter, poweroffafter, triggerat, commitdelayms, commitwaitms, stepms, audiobuf, musicdemo, logmem, exitwatch, exittest, exitprobehold. A line without '=' is a bare screen name
+//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, mockdrop, mockbump, ratelimit, cachettl, api, icons, autorefresh, autorefreshany, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, testtext, lang, appsdevice, appsdeviceswap, console, devjobs, devjobms, devjobfail, devjobask, devjobcommit, devjobslug, devjobfailkind, replaceanswer, devtoast, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort, quitafter, closeafter, resetafter, poweroffafter, triggerat, commitdelayms, commitwaitms, stepms, audiobuf, musicdemo, logmem, exitwatch, exittest, exitprobehold. A line without '=' is a bare screen name
 //      (the old one-line format).
 struct DevOptions {
 	std::string screen; // "" = normal start; "detail:<slug>" opens that app's Detail screen (plain "detail" opens the featured app)
@@ -59,6 +59,10 @@ struct DevOptions {
 	// built-in string of Latin, kana, kanji, Hangul and an emoji (drawn, cut and wrapped); <text> = the same panel with that string; entry = no panel. With
 	// mock=1 any value also adds a Japanese app to the mock catalog (slug jp-test). Empty = off.
 	std::string testText;
+
+	// lang=<code> (M4 16, DEBUGTOOLS builds only; `./dev --lang <code>` builds that variant by itself): the texts come from <dataDir>/lang/<code>.ini
+	// instead of the console's language (on the PC, OPENSHOP_LANG does this in every build). Empty = the system's language.
+	std::string lang;
 
 	// animdemo=1 (env OPENSHOP_ANIM_DEMO; M4 17 and 18, DEBUGTOOLS builds only; `./dev run --animdemo` sets it up on a throwaway card): the app plays
 	// its animations by itself in a loop, captioned (AnimDemo.cpp). Real input is ignored but HOME, which ends it.

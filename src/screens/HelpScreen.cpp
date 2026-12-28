@@ -9,6 +9,7 @@
 #include <string>
 
 #include "App.h"
+#include "core/I18n.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "platform/Platform.h"
@@ -60,7 +61,7 @@ public:
 			resetScroll();
 		}
 		ui.setDefaultFocus(pillId[selected_]);
-		drawTopBar(ui, "Help", helpcontent::topicTitle((Topic)selected_));   // after the pills, so the subtitle follows the topic at once
+		drawTopBar(ui, tr("help.title"), helpcontent::topicTitle((Topic)selected_));   // after the pills, so the subtitle follows the topic at once
 		if (clicked >= 0 && !ui.pointerMode()) wantContent_ = true;
 
 		// The text of the shown topic, laid out for this width (once per topic and width).

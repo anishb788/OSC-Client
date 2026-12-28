@@ -84,6 +84,13 @@ Laid layout(Text& text, const Content& c, float canvasW) {
 		}
 		if (L.trimmed || L.ph > 478) L = layAt(text, c, canvasW, false);
 	}
+	// A message that is never trimmed and still does not fit the screen (only a much longer translation can do that) is drawn smaller, never cut.
+	// The Replace question never gets here: the queue check refuses it first (install::replaceTextFits).
+	if (c.noTrim && !c.progress)
+		for (Content smaller = c; L.ph > 480 && smaller.bodyPt > 10;) {
+			smaller.bodyPt--;
+			L = layAt(text, smaller, canvasW, false);
+		}
 	return L;
 }
 

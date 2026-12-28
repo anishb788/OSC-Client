@@ -13,6 +13,7 @@
 #include "catalog/LoadTracker.h"
 #include "core/DevOptions.h"
 #include "core/Diag.h"
+#include "core/I18n.h"
 #include "core/QuitFlow.h"
 #include "core/Settings.h"
 #include "gfx/Gfx.h"
@@ -53,7 +54,7 @@ struct Dialog {
 	enum class Kind { Message, Progress };
 	Kind kind = Kind::Message;
 	std::string title, message;
-	std::vector<std::string> buttons{"OK"};
+	std::vector<std::string> buttons{trc("button.ok")};
 	int cancelIndex = 0;                 // Message dialogs: the button B / Back chooses
 	int primaryIndex = -1;               // drawn as the blue button
 	int destructiveIndex = -1;           // drawn as the red button (confirming a deletion); wins over primaryIndex
@@ -458,7 +459,7 @@ std::unique_ptr<Screen> makeHomeScreen(std::optional<RefreshNotice> notice = std
 using ListSource = std::function<std::vector<const AppEntry*>(const Catalog&)>;
 std::unique_ptr<Screen> makeListScreen(std::string title, ListSource source,
                                        std::vector<SortMode> sorts, SortMode initial,
-                                       std::string emptyMessage = "No apps here yet.");
+                                       std::string emptyMessage = {}); // empty = "No apps here yet."
 std::unique_ptr<Screen> makeDetailScreen(const AppEntry& app);
 std::unique_ptr<Screen> makeSearchScreen();
 // The Downloads screen (Increment 13): NOW / UP NEXT / FINISHED from Jobs::snapshot(). App::openDownloads() pushes it.

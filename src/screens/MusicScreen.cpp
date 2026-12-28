@@ -9,6 +9,7 @@
 
 #include "App.h"
 #include "audio/Audio.h"
+#include "core/I18n.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "ui/PlayerModel.h"
@@ -48,7 +49,7 @@ public:
 
 	void draw(App& app, Ui& ui) override {
 		const float W = (float)ui.g.width(), H = (float)ui.g.height();
-		drawTopBar(ui, kMusicTitle);
+		drawTopBar(ui, tr("settings.music.title"));
 		const player::Layout l = player::layout(W, H);
 		const bool has = audio::hasMusic();
 		const int playable = audio::playableTracks();
@@ -82,7 +83,7 @@ public:
 		// The track name: the one playing, "Loading..." while there is none, the hint with no music.
 		if (button(Ctl::Name, l.name, std::nullopt, textsize::pt(Role::Emphasis), Pill::Normal, 14)) pressed = Ctl::Name;
 		const std::string playing = audio::nowPlaying();
-		drawName(ui, l.name, has ? (playing.empty() ? std::string(kMusicLoading) : trackDisplayName(playing)) : std::string(kMusicHintNoFile), has);
+		drawName(ui, l.name, has ? (playing.empty() ? std::string(tr("settings.music.loading")) : trackDisplayName(playing)) : std::string(tr("settings.music.no_file")), has);
 		if (button(Ctl::List, l.list, Icon::List, textsize::kIconList, Pill::Normal, 14)) pressed = Ctl::List;
 
 		if (button(Ctl::Prev, l.prev, Icon::Prev, textsize::kIconPlayer, Pill::Normal, 14)) pressed = Ctl::Prev;

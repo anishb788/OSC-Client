@@ -1,5 +1,6 @@
 #include "App.h"
 #include "audio/Audio.h"
+#include "core/I18n.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "ui/Anim.h"
@@ -11,10 +12,10 @@ using textsize::Role;
 namespace {
 const char* sortLabel(SortMode m) {
 	switch (m) {
-	case SortMode::Popular: return "Popular";
-	case SortMode::Newest: return "Newest";
-	case SortMode::Name: return "A–Z";
-	case SortMode::Relevance: return "Best match";
+	case SortMode::Popular: return trc("list.sort.popular");
+	case SortMode::Newest: return trc("list.sort.newest");
+	case SortMode::Name: return trc("list.sort.name");
+	case SortMode::Relevance: return trc("list.sort.best");
 	}
 	return "";
 }
@@ -45,7 +46,7 @@ public:
 		int pages = paging::pageCount((int)apps.size(), perPage());
 		page = std::clamp(page, 0, pages - 1);
 
-		std::string sub = formatCount((uint32_t)apps.size()) + (apps.size() == 1 ? " app" : " apps");
+		const std::string sub = trf(apps.size() == 1 ? "count.app.one" : "count.app.other", {formatCount((uint32_t)apps.size())});
 		app.topBar(ui, title, sub);
 
 		// Sort pills.
@@ -79,7 +80,7 @@ public:
 		int first = page * perPage();
 		int shown = std::min(perPage(), (int)apps.size() - first);
 		if (apps.empty()) {
-			ui.t.drawIn(Font::Medium, textsize::pt(Role::Emphasis), emptyMessage, {side, listTop, W - 2 * side, rowH * 2}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Emphasis), emptyMessage.empty() ? tr("list.empty") : std::string_view(emptyMessage), {side, listTop, W - 2 * side, rowH * 2}, theme::textMuted,
 			            Align::Center);
 		}
 		ui.g.pushClip({0, listTop - 8, W, listBottom - listTop + 16});
@@ -167,7 +168,7 @@ private:
 		// A "leftover" (only the user's own files are left after a partial Delete) gets no chip: the app is not installed (Detail says "Reinstall").
 		if (const install::InstalledApp* ia = app.installed().find(a.slug); ia && !ia->leftover) {
 			const bool upd = ia->updatable;
-			const char* label = upd ? "Update available" : "Installed";
+			const char* label = upd ? trc("list.update_available") : trc("list.installed");
 			const float cw = chipWidth(ui, label, !upd);
 			if (textW - cw - 8 >= 60) {
 				nameW = std::min(textW, textW - cw - 8);
@@ -191,7 +192,7 @@ private:
 	void drawPageDots(Ui& ui, float cx, float cy, int pages) {
 		// Up to 9 dots; beyond that show "page / pages".
 		if (pages > 9) {
-			std::string s = "Page " + std::to_string(page + 1) + " / " + std::to_string(pages);
+			const std::string s = trf("page.of", {std::to_string(page + 1), std::to_string(pages)});
 			ui.t.draw(Font::Bold, textsize::pt(Role::Item), s, cx, cy - ui.t.lineHeight(Font::Bold, textsize::pt(Role::Item)) / 2.0f, theme::textMuted, Align::Center);
 			return;
 		}

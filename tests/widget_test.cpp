@@ -18,6 +18,7 @@
 
 #include "Check.h"
 #include "audio/Audio.h"
+#include "core/I18n.h"
 #include "gfx/Gfx.h"
 #include "gfx/Text.h"
 #include "gfx/TextSize.h"
@@ -657,7 +658,7 @@ void testAppsDeviceRowFits() {
 	Env env;
 	for (float W : {854.0f, 640.0f}) {
 		const int tw = (int)textWidth(W - 2 * columnInset(W), Kind::Switch, kSwitchLabelWideW);
-		for (const char* sub : {kAppsDeviceSubtitle, kAppsDeviceNoUsb, kAppsDeviceNoSd, kAppsDeviceNone, kAppsDeviceBusy, kAppsDeviceNotSaved})
+		for (const char* sub : {trc("settings.apps.subtitle"), trc("settings.apps.no_usb"), trc("settings.apps.no_sd"), trc("settings.apps.none"), trc("settings.apps.busy"), trc("settings.apps.not_saved")})
 			CHECK(env.t.wrap(Font::Medium, subtitlePt(), sub, tw, 0).size() <= 2);
 		CHECK(env.t.width(Font::Bold, titlePt(), "Show apps on") <= tw);
 	}
@@ -692,10 +693,10 @@ void testSettingsRowsAtBothSizes() {
 			if (subs.empty()) subs = {r.subtitleText()};
 			rows.push_back({std::move(r), std::move(subs)});
 		};
-		add(makeMusicRow({}), {kMusicHintNoFile, kMusicIsOff, kMusicLoading});
-		add(makeAppsDeviceRow({}), {kAppsDeviceSubtitle, kAppsDeviceNoUsb, kAppsDeviceNoSd, kAppsDeviceNone, kAppsDeviceBusy, kAppsDeviceNotSaved});
-		add(makeCheckDownloadsRow({}), {kCheckDownloadsOn, kCheckDownloadsOff});
-		add(makeTextSizeRow({}), {kTextSizeSubtitle, kTextSizeRestart});
+		add(makeMusicRow({}), {trc("settings.music.no_file"), trc("settings.music.off"), trc("settings.music.loading")});
+		add(makeAppsDeviceRow({}), {trc("settings.apps.subtitle"), trc("settings.apps.no_usb"), trc("settings.apps.no_sd"), trc("settings.apps.none"), trc("settings.apps.busy"), trc("settings.apps.not_saved")});
+		add(makeCheckDownloadsRow({}), {trc("settings.check.on"), trc("settings.check.off")});
+		add(makeTextSizeRow({}), {trc("settings.text.subtitle"), trc("settings.text.restart")});
 		add(makeShowDeprecatedRow({}));
 		add(makeShowUnsupportedRow({}));
 		add(makeDebugOverlayRow({}));
@@ -717,7 +718,7 @@ void testSettingsRowsAtBothSizes() {
 					CHECK(block <= rowHeight(row));
 				}
 			}
-			for (const char* label : {kTextSizeNormal, kTextSizeLarge}) CHECK(env.t.width(Font::Bold, labelPt(), label) <= textsize::box(64, 76));
+			for (const char* label : {trc("settings.text.normal"), trc("settings.text.large")}) CHECK(env.t.width(Font::Bold, labelPt(), label) <= textsize::box(64, 76));
 			for (const char* label : {"SD card", "USB drive"}) CHECK(env.t.width(Font::Bold, labelPt(), label) <= textsize::box(kSwitchLabelWideW, 100));
 		}
 	}
@@ -730,7 +731,7 @@ void testCreditsAndLicenses() {
 	using namespace settingsrows;
 	Env env;
 	const int w640 = (int)textWidth(640 - 2 * columnInset(640), Kind::Navigate);
-	CHECK(env.t.wrap(Font::Medium, subtitlePt(), kCreditsSubtitle, w640, 0).size() <= 2);
+	CHECK(env.t.wrap(Font::Medium, subtitlePt(), trc("settings.credits.subtitle"), w640, 0).size() <= 2);
 	CHECK(env.t.width(Font::Bold, titlePt(), "Credits") <= w640);
 
 	Text* text = &env.t;
@@ -1000,13 +1001,13 @@ void testPlayerTextFits() {
 	Env env;
 	for (float W : {854.0f, 640.0f}) {
 		const player::Layout l = player::layout(W, 480);
-		for (const char* label : {kPlayModeInOrder, kPlayModeShuffle, kPlayModeOne}) CHECK(env.t.width(Font::Bold, 14, label) <= l.modeLabel.w);
-		for (const char* label : {kMusicVolumeTitle, kSfxVolumeTitle}) CHECK(env.t.width(Font::Bold, 15, label) <= l.music.label.w);
-		CHECK(env.t.wrap(Font::Medium, 14, kMusicHintNoFile, (int)l.name.w - 64, 0).size() <= 2);
+		for (const char* label : {trc("music.mode.in_order"), trc("music.mode.shuffle"), trc("music.mode.one")}) CHECK(env.t.width(Font::Bold, 14, label) <= l.modeLabel.w);
+		for (const char* label : {trc("music.volume"), trc("music.sfx_volume")}) CHECK(env.t.width(Font::Bold, 15, label) <= l.music.label.w);
+		CHECK(env.t.wrap(Font::Medium, 14, trc("settings.music.no_file"), (int)l.name.w - 64, 0).size() <= 2);
 		const int tw = (int)textWidth(W - 2 * columnInset(W), Kind::Navigate);
-		CHECK(env.t.wrap(Font::Medium, subtitlePt(), kMusicHintNoFile, tw, 0).size() <= 2);
+		CHECK(env.t.wrap(Font::Medium, subtitlePt(), trc("settings.music.no_file"), tw, 0).size() <= 2);
 		for (const SettingRow& r : {makeMusicRow({}), makeResetRow({})}) CHECK(env.t.width(Font::Bold, titlePt(), r.title) <= tw);
-		const std::string cut = env.t.ellipsize(Font::Medium, subtitlePt(), kNowPlaying + kLong + kLong + ".mp3", tw);
+		const std::string cut = env.t.ellipsize(Font::Medium, subtitlePt(), trf("settings.music.now_playing", {kLong + kLong + ".mp3"}), tw);
 		CHECK(env.t.width(Font::Medium, subtitlePt(), cut) <= tw);
 	}
 }
@@ -1461,6 +1462,84 @@ void testPosedHitArea() {
 	CHECK(env.g.mod.dx == 0 && env.g.mod.alpha == 1 && env.t.mod.dy == 0); // the scope put it back
 }
 
+// M4 Increment 16: a lang file that makes the Replace question longer. The queue check measures the translated text: every question it lets through draws in
+// full with the real Text (nothing trimmed, inside the screen), and one that would not is refused (TooLong), never cut.
+void testReplaceTranslated(const char* fallback, const char* filler) {
+	Env env;
+	if (fallback) env.t.setFallbackPath(fallback);
+	install::ReplaceOwner o;
+	o.slug = "old";
+	o.name = "Old App";
+	o.shared = {"old"};
+	const std::vector<install::ReplaceOwner> owners{o};
+	for (const char* key : {"replace.downloaded", "install.to_sd"}) {
+		size_t asked = 0;
+		bool refused = false;
+		for (const bool paragraphs : {false, true}) {
+			std::string extra;
+			for (int n = 0; n < 200; n++) {
+				extra += paragraphs && std::string(key) == "replace.downloaded" && n % 3 == 0 ? std::string("\\n\\n") + filler : std::string(" ") + filler;
+				const std::string base = std::string(key) == "replace.downloaded" ? "Replacing {1} removes it from your card, then installs {0}." : "Installs to: SD card";
+				i18n::applyOverride(std::string(key) + "=" + base + extra + "\n");
+				const install::ReplaceStep st = install::nextReplaceStep("New App", owners, {}, install::Device::Sd, "sd");
+				if (st.action == install::ReplaceStep::Action::TooLong) {
+					refused = true;
+					break;
+				}
+				CHECK(st.action == install::ReplaceStep::Action::Ask);
+				asked++;
+				const install::ConfirmText later = install::replaceConfirmText("New App", o, install::Device::Sd, "sd", true, 0, 1);
+				for (const install::ConfirmText* t : {&st.text, &later})
+					for (const float W : {640.0f, 854.0f}) {
+						dialoglayout::Content c;
+						c.message = t->message;
+						c.footnote = t->footnote;
+						c.bodyPt = textsize::pt(textsize::Role::Body);
+						c.maxBodyLines = install::kReplaceBodyLines;
+						c.normalSize = !install::replaceShownLarge(*t);
+						c.noTrim = true;
+						c.buttons = 2;
+						const dialoglayout::Laid L = dialoglayout::layout(env.t, c, W);
+						CHECK(!L.trimmed && L.ph <= 480 && L.footLines.size() <= 1 && L.bodyPt == (L.large ? textsize::pt(textsize::Role::Body) : textsize::basePt(textsize::Role::Body)));
+						std::string drawn, wanted;
+						for (const auto& para : L.paras)
+							for (const std::string& line : para) drawn += line;
+						for (const std::string& line : L.footLines) drawn += line;
+						for (const char ch : t->message + t->footnote)
+							if (ch != ' ' && ch != '\n') wanted += ch;
+						drawn.erase(std::remove(drawn.begin(), drawn.end(), ' '), drawn.end());
+						CHECK(drawn == wanted);
+					}
+			}
+		}
+		CHECK(asked > 0 && refused);
+		i18n::reset();
+	}
+}
+
+// A translated warning that must never be trimmed (Settings' check-off question) and is far too long steps its size down until it fits the screen.
+void testNoTrimShrinks() {
+	Env env;
+	bool shrunk = false;
+	for (const float scale : {1.0f, textsize::kLargeScale}) {
+		textsize::setScale(scale);
+		for (const int words : {20, 100, 160}) { // the English question has under 40
+			std::string msg;
+			for (int i = 0; i < words; i++) msg += "settings ";
+			dialoglayout::Content c;
+			c.message = msg;
+			c.bodyPt = textsize::pt(textsize::Role::Control);
+			c.noTrim = true;
+			c.buttons = 2;
+			const dialoglayout::Laid L = dialoglayout::layout(env.t, c, 640);
+			CHECK(!L.trimmed && L.ph <= 480);
+			if (L.bodyPt < textsize::basePt(textsize::Role::Control)) shrunk = true;
+		}
+		textsize::setScale(1.0f);
+	}
+	CHECK(shrunk);
+}
+
 int main() {
 	testTextSizeRoles();
 	testFitPt();
@@ -1494,6 +1573,14 @@ int main() {
 	textsize::setScale(textsize::kLargeScale);
 	testReplaceNeverTrimmed(kFallback);
 	textsize::setScale(1.0f);
+	for (const float scale : {1.0f, textsize::kLargeScale}) {
+		textsize::setScale(scale);
+		testReplaceTranslated(nullptr, "Ersetzungsvorgang");
+		testReplaceTranslated(nullptr, "w w w");
+		testReplaceTranslated(kFallback.c_str(), "\xE3\x81\x82\xE3\x81\x84\xE3\x81\x86\xE3\x81\x88");
+		textsize::setScale(1.0f);
+	}
+	testNoTrimShrinks();
 	testSettingRowSubtitle();
 	testAppsDeviceRowFits();
 	testCatalogRowsFit();

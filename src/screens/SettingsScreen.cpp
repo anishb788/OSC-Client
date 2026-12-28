@@ -13,6 +13,7 @@
 
 #include "App.h"
 #include "audio/Audio.h"
+#include "core/I18n.h"
 #include "core/Version.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
@@ -78,7 +79,7 @@ public:
 
 	void draw(App& app, Ui& ui) override {
 		const float W = (float)ui.g.width(), H = (float)ui.g.height();
-		drawTopBar(ui, "Settings"); // no subtitle and no capsules
+		drawTopBar(ui, tr("settings.title")); // no subtitle and no capsules
 
 		// Rows, clipped to the band between the bars. With Large text a subtitle may take three lines, and its row is then taller.
 		if (textsize::large())
@@ -153,9 +154,9 @@ private:
 	// moment. The callback holds nothing of this screen, so an answer is harmless even if the screen is gone.
 	void askCheckDownloadsOff(App& app) {
 		Dialog d;
-		d.title = kCheckOffTitle;
-		d.message = kCheckOffBody;
-		d.buttons = {kCheckOffCancel, kCheckOffConfirm};
+		d.title = trc("settings.check.ask_title");
+		d.message = trc("settings.check.ask_body");
+		d.buttons = {trc("button.cancel"), trc("settings.check.confirm")};
 		d.cancelIndex = 0;
 		d.focusIndex = 0;
 		d.destructiveIndex = 1;
@@ -172,9 +173,9 @@ private:
 	// "Reset to defaults" asks first, the same way: Cancel is focused and is B. The callback holds nothing of this screen.
 	void askReset(App& app) {
 		Dialog d;
-		d.title = kResetAskTitle;
-		d.message = kResetBody;
-		d.buttons = {kResetCancel, kResetConfirm};
+		d.title = trc("settings.reset.ask_title");
+		d.message = trc("settings.reset.body");
+		d.buttons = {trc("button.cancel"), trc("settings.reset.confirm")};
 		d.cancelIndex = 0;
 		d.focusIndex = 0;
 		d.destructiveIndex = 1;

@@ -3,6 +3,7 @@
 
 #include "App.h"
 #include "audio/Audio.h"
+#include "core/I18n.h"
 #include "core/Log.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
@@ -66,7 +67,7 @@ public:
 		if (hasDelete) {
 			const Rect dr{m, block.deleteY, lw, block.deleteH};
 			const Id delId = makeId("detail:delete");
-			if (pillButton(ui, delId, dr, "Delete",
+			if (pillButton(ui, delId, dr, tr("detail.delete"),
 			               {.style = Pill::Normal, .icon = Icon::Trash, .fontSize = textsize::pt(Role::Emphasis), .iconColor = kDeleteRed, .labelColor = kDeleteRed}))
 				app.requestDelete({a.slug, a.name, "", true, a.uncompressedSize ? formatSize(a.uncompressedSize) : std::string()});
 			if (cancelledAsk && !ui.pointerMode()) ui.setFocus(delId); // a cancelled Delete question puts the focus back here
@@ -92,21 +93,21 @@ public:
 		float rx = m + lw + 22, rw = W - rx - m;
 		// Fixed boxes and row steps down the right column, each with a Large text value; the description takes what is left.
 		ui.t.drawIn(Font::Bold, textsize::pt(Role::ScreenTitle), a.name, {rx, top - textsize::box(2, 4), rw, textsize::box(30, 36)}, theme::text);
-		ui.t.drawIn(Font::Medium, textsize::pt(Role::Body), "by " + a.author, {rx, top + textsize::box(28, 31), rw, textsize::box(20, 24)}, theme::textMuted);
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Body), trf("app.by_author", {a.author}), {rx, top + textsize::box(28, 31), rw, textsize::box(20, 24)}, theme::textMuted);
 
 		float iy = top + textsize::box(58, 60), colW = rw / 2;
 		std::string version = a.version.empty() ? "—" : a.version;
-		info(ui, rx, iy, colW, "Version", version);
-		info(ui, rx + colW, iy, colW, "Released", formatDate(a.releaseDate));
+		info(ui, rx, iy, colW, tr("detail.version"), version);
+		info(ui, rx + colW, iy, colW, tr("detail.released"), formatDate(a.releaseDate));
 		iy += textsize::box(42, 46);
 		// Three short values share the second row, so Controllers (the longest value: "Wii Remote, Nunchuk, Classic
 		// Controller") gets the whole width of the third instead of being cut off at 4:3.
 		const float col3 = rw / 3;
-		info(ui, rx, iy, col3, "Downloads", formatCount(a.downloads));
-		info(ui, rx + col3, iy, col3, "Works on", platforms(a));
-		info(ui, rx + 2 * col3, iy, col3, "Size on SD", formatSize(a.uncompressedSize));
+		info(ui, rx, iy, col3, tr("detail.downloads"), formatCount(a.downloads));
+		info(ui, rx + col3, iy, col3, tr("detail.works_on"), platforms(a));
+		info(ui, rx + 2 * col3, iy, col3, tr("detail.size_on_sd"), formatSize(a.uncompressedSize));
 		iy += textsize::box(42, 46);
-		info(ui, rx, iy, rw, "Controllers", peripherals(a));
+		info(ui, rx, iy, rw, tr("detail.controllers"), peripherals(a));
 		iy += textsize::box(46, 50);
 
 		// Flags (Increment 15 review): chips that flow left to right and wrap inside the right column, between the facts and the description, so they can
@@ -116,10 +117,10 @@ public:
 		{
 			struct Flag { std::string_view label; Color c; std::optional<Icon> icon; };
 			std::vector<Flag> flags;
-			if (consolerules::unsupported(a.platforms, platform::console())) flags.push_back({"Not for this console", theme::warn, Icon::Warning});
-			if (a.hasFlag("WRITES_TO_NAND")) flags.push_back({"Changes system memory", theme::warn, Icon::Warning});
-			if (a.hasFlag("DEPRECATED")) flags.push_back({"Deprecated", theme::muted, std::nullopt});
-			if (a.hasFlag("AI_ASSISTED")) flags.push_back({"AI-assisted", theme::accentDark, std::nullopt});
+			if (consolerules::unsupported(a.platforms, platform::console())) flags.push_back({tr("detail.not_for_console"), theme::warn, Icon::Warning});
+			if (a.hasFlag("WRITES_TO_NAND")) flags.push_back({tr("detail.system_memory"), theme::warn, Icon::Warning});
+			if (a.hasFlag("DEPRECATED")) flags.push_back({tr("detail.deprecated"), theme::muted, std::nullopt});
+			if (a.hasFlag("AI_ASSISTED")) flags.push_back({tr("detail.ai_assisted"), theme::accentDark, std::nullopt});
 			if (!flags.empty()) {
 				std::vector<float> wide, narrow;
 				for (const Flag& f : flags) {
@@ -198,11 +199,11 @@ public:
 		if (backButton(ui)) app.pop();
 		// The scroll hint wins over "Next in queue".
 		if (canScroll) {
-			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), "Press + / - to scroll", {W - m - 260, H - theme::bottomBarH + 12, 260, 40}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), tr("detail.scroll_hint"), {W - m - 260, H - theme::bottomBarH + 12, 260, 40}, theme::textMuted,
 			            Align::Right);
 		} else if (const install::JobView* next = nextInLine(app)) {
 			const float x0 = m + 132 + 24, w = W - m - x0;
-			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), "Next in queue: " + next->name, {x0, H - theme::bottomBarH + 12, w, 40}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), trf("detail.next_in_queue", {next->name}), {x0, H - theme::bottomBarH + 12, w, 40}, theme::textMuted,
 			            Align::Right);
 		}
 	}
@@ -216,7 +217,7 @@ private:
 	static std::string platforms(const AppEntry& a) {
 		std::string s;
 		for (auto& p : a.platforms) s += (s.empty() ? "" : ", ") + platformName(p);
-		return s.empty() ? "Unknown" : s;
+		return s.empty() ? std::string(tr("detail.platforms_unknown")) : s;
 	}
 
 	static std::string peripherals(const AppEntry& a) {
@@ -229,7 +230,7 @@ private:
 			int n = (int)std::count(a.peripherals.begin(), a.peripherals.end(), p);
 			s += (s.empty() ? "" : ", ") + (n > 1 ? std::to_string(n) + "× " : "") + peripheralName(p);
 		}
-		return s.empty() ? "None listed" : s;
+		return s.empty() ? std::string(tr("detail.no_controllers")) : s;
 	}
 
 	// ---- the primary action area (Increment 9) ----
@@ -387,7 +388,7 @@ private:
 		const bool ok = retryOf ? app.retryInstall(retryOf, a, &why, app.opts.testBadMd5)
 		                        : update ? app.queueUpdate(a, &why, app.opts.testBadMd5) : app.queueInstall(a, &why, app.opts.testBadMd5);
 		if (!ok) {
-			notice(app, std::string(update ? "Can't update " : "Can't download ") + a.name, why);
+			notice(app, trf(update ? "app.cant_update_named" : "app.cant_download_named", {a.name}), why);
 			return;
 		}
 		guardSeq_ = app.jobs().snapshot().seq;

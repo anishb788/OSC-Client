@@ -1,4 +1,5 @@
 #include "App.h"
+#include "core/I18n.h"
 #include "core/DebugLog.h"
 #include "core/ExitTest.h"
 
@@ -173,6 +174,21 @@ bool App::init(int argc, char** argv) {
 	opts = DevOptions::load(platform::dataDir());
 #endif
 	settings_ = Settings::load(platform::dataDir()); // also moves M3's appsdevice.ini into settings.ini
+	// The language (M4 16): before anything lays out, measures or keeps a text, and before the worker threads exist. English unless
+	// lang/<code>.ini is on the card.
+	{
+		std::string lang = platform::systemLanguage();
+#ifdef OPENSHOP_DEBUGTOOLS
+		if (!opts.lang.empty()) lang = opts.lang;
+#else
+		if (!opts.lang.empty()) LOG("Dev options: lang only works in the DEBUGTOOLS build; ignored");
+#endif
+		[[maybe_unused]] const i18n::LoadResult r = i18n::load(lang, platform::dataDir() + "/lang");
+		// Debug log only, in the order of LoadResult::File.
+		[[maybe_unused]] static constexpr const char* kFile[] = {"not there", "read", "too large (over 256 KB), ignored", "could not be read, ignored"};
+		LOG("Language: %s; lang/%s.ini: %s, %d text(s) taken, %d unknown key(s), %d bad line(s), %d empty", lang.c_str(), lang.c_str(),
+		    kFile[(int)r.file], r.applied, r.unknown, r.badLines, r.empty);
+	}
 	// "Text size" (M4 9): set once, here, before anything lays out or measures text. A change in Settings applies on the next start.
 	textsize::setScale(settings_.largeText ? textsize::kLargeScale : 1.0f);
 	if (!gfx.init(platform::widescreen(), 2)) return false;
@@ -763,7 +779,7 @@ void App::devToastFeed() {
 		for (int i = 0; i < n; i++) d.push_back(toasts::resultToast(JobKind::Install, failed, "App", "", dev, "app", "app"));
 		return toasts::summarize(d);
 	};
-	if (kind == "notice") toasts_.push(toasts::noticeToast(name.empty() ? "No USB drive found" : name, "Showing apps on the SD card"));
+	if (kind == "notice") toasts_.push(toasts::noticeToast(name.empty() ? std::string(tr("notice.no_usb")) : name, trc("notice.showing_sd")));
 	else if (kind == "installed") toasts_.push(result(JobKind::Install, false, "Snes9x GX", "", "snes9xgx"));
 	else if (kind == "updated") toasts_.push(result(JobKind::Update, false, "CavEX", "0.3.0", "cavex"));
 	else if (kind == "deleted") toasts_.push(result(JobKind::Delete, false, "WiiMC", "", "wiimc"));
@@ -799,8 +815,8 @@ void App::homeShown() {
 	if (fallbackToastDone_) return;
 	fallbackToastDone_ = true;
 	switch (appsDeviceFallback()) {
-	case install::Fallback::UsbMissing: toasts_.push(toasts::noticeToast("No USB drive found", "Showing apps on the SD card")); break;
-	case install::Fallback::NoSd: toasts_.push(toasts::noticeToast("No SD card found", "Showing apps on the USB drive")); break;
+	case install::Fallback::UsbMissing: toasts_.push(toasts::noticeToast(trc("notice.no_usb"), trc("notice.showing_sd"))); break;
+	case install::Fallback::NoSd: toasts_.push(toasts::noticeToast(trc("notice.no_sd"), trc("notice.showing_usb"))); break;
 	case install::Fallback::None: break;
 	}
 }
@@ -815,7 +831,7 @@ bool App::retryInstall(install::JobId failedId, const AppEntry& app, std::string
 	// A second job of the same app in the line would only fail or duplicate (review L4): the Failed row stays and says so.
 	if (install::retryAlreadyInLine(jobs_.snapshot(), kind, app.slug, {})) {
 		LOG("install: retry of %s refused: it is already in line", app.slug.c_str());
-		if (why) *why = "This app is already in line.";
+		if (why) *why = tr("app.already_in_line");
 		return false;
 	}
 	return queueInstallImpl(app, failedId, why, devBadMd5, 0, kind);
@@ -840,7 +856,7 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 	// (Increment 10) The flags that need a confirmation (WRITES_TO_NAND, DEPRECATED) are asked about in ONE dialog before anything is
 	// queued, on every path (Download, Try again, the dev install= hook). Only values are captured: the app is looked up again by slug.
 	if (const uint32_t need = install::confirmFlags(app, platform::console()) & ~confirmedFlags) {
-		if (dialog) return refuse("Another question is waiting for your answer.");
+		if (dialog) return refuse(std::string(tr("app.another_question")));
 		const install::ConfirmText t = install::flagConfirmText(need, app.name, appsDevice(), isUpdate, platform::console());
 		Dialog d;
 		d.title = t.title;
@@ -848,7 +864,7 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 		d.warning = t.warning;
 		d.warningFirst = true;
 		d.footnote = t.footnote;
-		d.buttons = {"Cancel", t.confirmLabel};
+		d.buttons = {trc("button.cancel"), t.confirmLabel};
 		d.cancelIndex = 0;   // B cancels
 		d.focusIndex = 0;    // Cancel is focused, the answer a stray A press gives
 		d.primaryIndex = 1;
@@ -864,7 +880,7 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 			}
 			const AppEntry* a = catalog_.find(slug);
 			std::string why2;
-			if (!a) why2 = "This app is no longer in the catalog.";
+			if (!a) why2 = tr("app.not_in_catalog");
 			else if (appsDevice() != shownDevice) {
 				// "Show apps on" changed while the dialog was open: what the user agreed to named another device. Ask again with the new one
 				// (or, if that is refused now, say why), never queue on a device the dialog did not show.
@@ -872,7 +888,7 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 				if (queueInstallImpl(*a, retryOf, &why2, devBadMd5, confirmedFlags, kind)) return;
 			} else if (queueInstallImpl(*a, retryOf, &why2, devBadMd5, flags, kind)) return;
 			Dialog n;
-			n.title = (kind == install::JobKind::Update ? "Can't update " : "Can't download ") + name;
+			n.title = trf(kind == install::JobKind::Update ? "app.cant_update_named" : "app.cant_download_named", {name});
 			n.message = why2;
 			n.primaryIndex = 0;
 			showDialog(std::move(n));
@@ -897,14 +913,14 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 		const size_t next = step.next;
 		if (step.action != install::ReplaceStep::Action::Proceed) {
 			if (batch) return refuse(install::replaceSkipText(owners)); // Update all never replaces an app without asking
-			if (dialog) return refuse("Another question is waiting for your answer.");
+			if (dialog) return refuse(std::string(tr("app.another_question")));
 			if (step.action == install::ReplaceStep::Action::TooLong) return refuse(install::replaceTooLongText()); // never shown trimmed
 			const install::ConfirmText& t = step.text;
 			Dialog d;
 			d.title = t.title;
 			d.message = t.message;
 			d.footnote = t.footnote;
-			d.buttons = {"Cancel", t.confirmLabel};
+			d.buttons = {trc("button.cancel"), t.confirmLabel};
 			d.cancelIndex = 0;   // B cancels
 			d.focusIndex = 0;    // Cancel is focused: a stray A press removes nothing
 			d.primaryIndex = 1;
@@ -926,11 +942,11 @@ bool App::queueInstallImpl(const AppEntry& app, install::JobId retryOf, std::str
 				}
 				const AppEntry* a = catalog_.find(slug);
 				std::string why2;
-				if (!a) why2 = "This app is no longer in the catalog.";
-				else if (appsDevice() != shownDevice) why2 = "The apps device was changed while this question was open. Press Download again.";
+				if (!a) why2 = tr("app.not_in_catalog");
+				else if (appsDevice() != shownDevice) why2 = tr("app.device_changed_download");
 				else if (queueInstallImpl(*a, retryOf, &why2, devBadMd5, confirmedFlags, kind, agreedSlugs)) return; // asks about the next app, or queues; asks again when the owners are not the ones shown
 				Dialog n;
-				n.title = (kind == install::JobKind::Update ? "Can't update " : "Can't download ") + name;
+				n.title = trf(kind == install::JobKind::Update ? "app.cant_update_named" : "app.cant_download_named", {name});
 				n.message = why2;
 				n.primaryIndex = 0;
 				showDialog(std::move(n));
@@ -1023,14 +1039,14 @@ bool App::requestDelete(const DeleteTarget& t, std::string* why) {
 		const std::string msg = install::deleteErrorText(e, appsDevice(), e == install::DeleteError::RecordsUnreadable ? deleteDamage() : install::DeleteDamage());
 		LOG("delete: %s not started: %s", t.slug.empty() ? t.dir.c_str() : t.slug.c_str(), msg.c_str());
 		if (why) *why = msg;
-		if (dlg && !dialog) showNotice(*this, "Can't delete " + install::shownName(shownName), msg);
+		if (dlg && !dialog) showNotice(*this, trf("app.cant_delete_named", {install::shownName(shownName)}), msg);
 		return false;
 	};
 	if (dialog) return refuse(install::DeleteError::Busy, false);
 	if (t.replaces && install::retryAlreadyInLine(jobs_.snapshot(), install::JobKind::Delete, t.slug, t.dir)) { // a Retry of a Failed row (review L4)
 		LOG("delete: retry of %s refused: it is already in line", t.slug.empty() ? t.dir.c_str() : t.slug.c_str());
-		if (why) *why = "This app is already in line.";
-		showNotice(*this, "Can't delete " + install::shownName(shownName), "This app is already in line.");
+		if (why) *why = tr("app.already_in_line");
+		showNotice(*this, trf("app.cant_delete_named", {install::shownName(shownName)}), std::string(tr("app.already_in_line")));
 		return false;
 	}
 	if (!jobs_.running() || !hasAppsDevice()) return refuse(install::DeleteError::Unavailable);
@@ -1081,7 +1097,7 @@ bool App::requestDelete(const DeleteTarget& t, std::string* why) {
 	d.title = ct.title;
 	d.lead = ct.lead;
 	d.message = ct.message;
-	d.buttons = {"Cancel", ct.confirmLabel};
+	d.buttons = {trc("button.cancel"), ct.confirmLabel};
 	d.cancelIndex = 0;     // B cancels
 	d.focusIndex = 0;      // Cancel is focused: a stray A press never deletes
 	d.destructiveIndex = 1;
@@ -1101,7 +1117,7 @@ bool App::requestDelete(const DeleteTarget& t, std::string* why) {
 		std::string why2;
 		if (!offerEverything) {
 			if (!queueDeleteJob(slug, name, dir, install::DeleteScope::OnlyInstalled, whole, {}, shown, &why2, replaces)) {
-				showNotice(*this, "Can't delete " + install::shownName(name), why2);
+				showNotice(*this, trf("app.cant_delete_named", {install::shownName(name)}), why2);
 				return;
 			}
 			return;
@@ -1130,7 +1146,7 @@ bool App::requestDelete(const DeleteTarget& t, std::string* why) {
 			}
 			std::string why3;
 			if (!queueDeleteJob(slug, name, dir, j == 1 ? install::DeleteScope::Everything : install::DeleteScope::OnlyInstalled, false, offered, shown, &why3, replaces))
-				showNotice(*this, "Can't delete " + install::shownName(name), why3);
+				showNotice(*this, trf("app.cant_delete_named", {install::shownName(name)}), why3);
 		};
 		showDialog(std::move(s2));
 	};
@@ -1146,7 +1162,7 @@ bool App::requestDelete(const DeleteTarget& t, std::string* why) {
 bool App::queueUpdateAll(const std::vector<std::string>& slugs) {
 	if (dialog) return false; // the button sits under a dialog; a second question would hide the first
 	if (!jobs_.running() || !hasAppsDevice()) {
-		showNotice(*this, "Can't update", install::installErrorText(hasAppsDevice() ? install::InstallError::Unavailable : install::InstallError::NoAppsDevice));
+		showNotice(*this, trc("app.cant_update"), install::installErrorText(hasAppsDevice() ? install::InstallError::Unavailable : install::InstallError::NoAppsDevice));
 		return true;
 	}
 	const install::JobSnapshot& snap = jobs_.snapshot();
@@ -1189,7 +1205,7 @@ bool App::queueUpdateAll(const std::vector<std::string>& slugs) {
 	d.warning = t.warning;
 	d.warningFirst = true;
 	d.footnote = t.footnote;
-	d.buttons = {"Cancel", t.confirmLabel};
+	d.buttons = {trc("button.cancel"), t.confirmLabel};
 	d.cancelIndex = 0;
 	d.focusIndex = 0;
 	d.primaryIndex = 1;
@@ -1229,7 +1245,7 @@ void App::runUpdateAll(const std::vector<BatchItem>& items, std::vector<install:
 	}
 	if (plan.outcome == install::BatchOutcome::DeviceChanged) { // "Show apps on" changed while the question was open: what the user agreed to named another device
 		LOG("update all: the apps device changed while the question was open; nothing queued");
-		showNotice(*this, "Can't update", "The apps device was changed while this question was open. Press Update all again.");
+		showNotice(*this, trc("app.cant_update"), trc("app.device_changed_update_all"));
 		return;
 	}
 	int queued = 0;
@@ -1341,7 +1357,7 @@ void App::raiseConfirmDialog(const install::JobView& v) {
 	d.title = t.title;
 	d.message = t.message;
 	d.footnote = t.footnote;
-	d.buttons = {"Cancel", t.confirmLabel};
+	d.buttons = {trc("button.cancel"), t.confirmLabel};
 	d.cancelIndex = 0;
 	d.focusIndex = 0;
 	d.primaryIndex = 1;
@@ -1460,13 +1476,14 @@ void App::quitOrAsk() { exitRequested(quitflow::Source::WindowClose); }
 
 void App::openExitMenu() {
 	Dialog d;
-	d.title = std::string(platform::exitLabel()) + " " + kAppName + "?";
 #ifdef __wii__
-	d.message = "You will return to the Homebrew Channel.";
+	d.title = trf("exit.title_exit", {kAppName});
+	d.message = tr("exit.body_wii");
 #else
-	d.message = "The window will close.";
+	d.title = trf("exit.title_quit", {kAppName});
+	d.message = tr("exit.body_pc");
 #endif
-	d.buttons = {"Cancel", platform::exitLabel()};
+	d.buttons = {trc("button.cancel"), platform::exitLabel()};
 	d.cancelIndex = 0;
 	d.primaryIndex = 1;
 	d.pausesMusic = true;
@@ -1488,9 +1505,14 @@ void App::askStopQuestion() {
 		(v.kind == install::JobKind::Delete ? deletes : downloads) = true;
 	}
 	Dialog d;
-	d.title = std::string(platform::exitLabel()) + " " + kAppName + "?";
+#ifdef __wii__
+	d.title = trf("exit.title_exit", {kAppName});
+	d.buttons = {trc("button.cancel"), trc("exit.stop_exit")};
+#else
+	d.title = trf("exit.title_quit", {kAppName});
+	d.buttons = {trc("button.cancel"), trc("exit.stop_quit")};
+#endif
 	d.message = quitflow::questionText(downloads, deletes);
-	d.buttons = {"Cancel", std::string("Stop and ") + (platform::exitLabel()[0] == 'E' ? "exit" : "quit")};
 	d.cancelIndex = 0;
 	d.primaryIndex = 1;
 	d.focusIndex = 0;
@@ -1561,11 +1583,11 @@ bool App::quitTick() {
 	}
 	if (st.showDialog) {
 		const install::Device dev = hasAppsDevice() ? appsDevice() : install::Device::Sd;
-		const std::string msg = quitflow::finishingText(st.committing, install::deviceLabel(dev));
+		const std::string msg = quitflow::finishingText(st.committing, std::string(tr(dev == install::Device::Usb ? "settings.apps.usb" : "settings.apps.sd")));
 		if (!dialog || dialog->kind != Dialog::Kind::Progress) {
 			Dialog d;
 			d.kind = Dialog::Kind::Progress;
-			d.title = "Finishing up…";
+			d.title = trc("exit.finishing_title");
 			d.message = msg;
 			d.cancellable = false;
 			d.pausesMusic = true;
@@ -1607,7 +1629,8 @@ void App::devAnswerTick() {
 			at = c + 1;
 		}
 	}
-	const bool isReplace = dialog && dialog->kind == Dialog::Kind::Message && dialog->buttons.size() == 2 && dialog->buttons[1] == "Replace" && dialog->title.rfind("Replace", 0) == 0;
+	const bool isReplace = dialog && dialog->kind == Dialog::Kind::Message && dialog->buttons.size() == 2 && dialog->buttons[1] == tr("replace.confirm") &&
+	                       dialog->title.rfind(tr("replace.title").substr(0, tr("replace.title").find('{')), 0) == 0;
 	if (!isReplace) {
 		devAnswerSeenMs_ = 0;
 		return;
@@ -2221,7 +2244,7 @@ void App::drawDialog() {
 		gfx.spinner(bar.cx(), bar.bottom() + 26, 10, ui.time, theme::accent);
 		if (d.cancellable) {
 			Id id = makeId("dialog:cancel");
-			bool cancel = pillButton(ui, id, {p.cx() - 85, p.bottom() - 24 - 46, 170, 46}, "Cancel");
+			bool cancel = pillButton(ui, id, {p.cx() - 85, p.bottom() - 24 - 46, 170, 46}, tr("button.cancel"));
 			ui.setDefaultFocus(id);
 			if (!cancel && ui.pressed(BTN_BACK)) { cancel = true; audio::play(audio::Sfx::Back); }
 			if (cancel) {
@@ -2387,7 +2410,7 @@ void App::indexTick() {
 
 std::string App::myAppsBadge() const {
 	if (!hasAppsDevice() || !jobs_.running()) return {};
-	if (!index_.ready()) return "Checking…";
+	if (!index_.ready()) return std::string(tr("app.checking"));
 	const int n = index_.updateCount();
-	return n > 0 ? std::to_string(n) + (n == 1 ? " update" : " updates") : std::string();
+	return n > 0 ? trf(n == 1 ? "app.updates.one" : "app.updates.other", {std::to_string(n)}) : std::string();
 }

@@ -9,6 +9,7 @@
 #include <string>
 
 #include "App.h"
+#include "core/I18n.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "platform/Platform.h"
@@ -28,7 +29,7 @@ class CreditsScreen : public Screen {
 public:
 	void draw(App& app, Ui& ui) override {
 		const float W = (float)ui.g.width(), H = (float)ui.g.height();
-		drawTopBar(ui, "Credits"); // no subtitle and no capsules
+		drawTopBar(ui, tr("credits.title")); // no subtitle and no capsules
 
 		const Rect card{kCardInsetX, kTop, W - 2 * kCardInsetX, H - 80 - kTop};
 		const Rect view = card.inset(kPadX, kPadY);
@@ -51,7 +52,7 @@ public:
 		drawBottomBar(ui);
 		const Rect licenses{W - theme::margin - kLicensesW, H - theme::bottomBarH + 12, kLicensesW, 40};
 		const Id licensesId = makeId("credits:licenses");
-		if (pillButton(ui, licensesId, licenses, "Licenses", {.fontSize = textsize::pt(Role::Control)})) app.push(makeLicensesScreen());
+		if (pillButton(ui, licensesId, licenses, tr("credits.licenses"), {.fontSize = textsize::pt(Role::Control)})) app.push(makeLicensesScreen());
 		ui.setDefaultFocus(licensesId);
 		if (scrolls) {
 			const float x0 = theme::margin + kBackButtonW + 16, x1 = licenses.x - 16;

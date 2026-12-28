@@ -9,6 +9,7 @@
 
 #include "App.h"
 #include "audio/Audio.h"
+#include "core/I18n.h"
 #include "core/MusicLibrary.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
@@ -24,7 +25,7 @@ class MusicPickerScreen : public Screen {
 public:
 	void draw(App& app, Ui& ui) override {
 		const float W = (float)ui.g.width(), H = (float)ui.g.height();
-		drawTopBar(ui, kMusicSourceTitle);
+		drawTopBar(ui, tr("music.source.title"));
 
 		const std::vector<std::string>& tracks = audio::listTracks();
 		const int count = (int)tracks.size(), perPage = pickerPerPage(H), pages = pickerPages(count, perPage);
@@ -58,7 +59,7 @@ public:
 		drawBottomBar(ui);
 		if (backButton(ui)) app.pop();
 		if (pages > 1)
-			ui.t.drawIn(Font::Bold, textsize::pt(Role::Hint), "Page " + std::to_string(page_ + 1) + " / " + std::to_string(pages),
+			ui.t.drawIn(Font::Bold, textsize::pt(Role::Hint), trf("page.of", {std::to_string(page_ + 1), std::to_string(pages)}),
 			            {W - theme::margin - 200, H - theme::bottomBarH + 12, 200, 40}, theme::textMuted, Align::Right);
 
 		// The arrows are for the pointer only, so that left / right from a name always turns the page.

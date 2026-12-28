@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/I18n.h"
 #include "gfx/TextSize.h"
 #include "gfx/Wrap.h"
 
@@ -35,14 +36,17 @@ std::vector<std::string> wrapped(const MeasureFn& m, Style st, std::string_view 
 void table(Doc& d, float& y, const std::vector<helpcontent::ControlRow>& rows, float width, const MeasureFn& m) {
 	// The two button columns are as wide as their widest cell (key caps in one line) or their longest header word; the Action column gets the rest.
 	auto colW = [&](int col) {
-		const std::string header = helpcontent::kControlHeaders[col];
-		float w = (float)m(Style::TableHead, header.substr(0, header.find(' ')));   // the header's first word
-		if (col == 0) w = std::max(w, (float)m(Style::TableHead, "Remote"));
-		if (col == 1) w = std::max(w, (float)m(Style::TableHead, "Controller"));
+		float w = 0;
+		const std::string_view header = tr(helpcontent::kControlHeaderKeys[col]);
+		for (size_t at = 0; at < header.size();) {
+			const size_t sp = std::min(header.find(' ', at), header.size());
+			w = std::max(w, (float)m(Style::TableHead, header.substr(at, sp - at)));
+			at = sp + 1;
+		}
 		for (const helpcontent::ControlRow& r : rows) {
 			const std::vector<std::string>& list = col == 0 ? r.wii : r.classic;
 			float cell = 0;
-			for (size_t i = 0; i < list.size(); i++) cell += (float)m(Style::Cap, list[i]) + 2 * kCapPadX + (i ? (float)m(Style::Muted, "or") + 2 * kCapGap : 0.0f);
+			for (size_t i = 0; i < list.size(); i++) cell += (float)m(Style::Cap, list[i]) + 2 * kCapPadX + (i ? (float)m(Style::Muted, tr("help.table.or")) + 2 * kCapGap : 0.0f);
 			w = std::max(w, cell);
 		}
 		return std::ceil(w);
@@ -55,7 +59,7 @@ void table(Doc& d, float& y, const std::vector<helpcontent::ControlRow>& rows, f
 	float hh = 0;
 	for (int c = 0; c < 3; c++) {
 		float yy = y;
-		for (const std::string& ln : wrapped(m, Style::TableHead, helpcontent::kControlHeaders[c], cw[c])) {
+		for (const std::string& ln : wrapped(m, Style::TableHead, tr(helpcontent::kControlHeaderKeys[c]), cw[c])) {
 			d.runs.push_back({cx[c], yy, Style::TableHead, ln});
 			yy += lineHeight(Style::TableHead);
 		}
@@ -69,18 +73,18 @@ void table(Doc& d, float& y, const std::vector<helpcontent::ControlRow>& rows, f
 	auto caps = [&](const std::vector<std::string>& list, float x0, float w, float top) {
 		if (list.empty()) {
 			const float lh = lineHeight(Style::Muted);
-			d.runs.push_back({x0, top + (capH() - lh) / 2, Style::Muted, "None"});
+			d.runs.push_back({x0, top + (capH() - lh) / 2, Style::Muted, std::string(tr("help.table.none"))});
 			return capH();
 		}
 		float x = 0, yy = top;
 		for (size_t i = 0; i < list.size(); i++) {
 			const float cwid = (float)m(Style::Cap, list[i]) + 2 * kCapPadX;
 			float orW = 0;
-			if (i) orW = (float)m(Style::Muted, "or") + 2 * kCapGap;
+			if (i) orW = (float)m(Style::Muted, tr("help.table.or")) + 2 * kCapGap;
 			if (i && x + orW + cwid > w) { x = 0; yy += capH() + 4; orW = 0; }
 			else if (i) {
 				const float lh = lineHeight(Style::Muted);
-				d.runs.push_back({x0 + x + kCapGap, yy + (capH() - lh) / 2, Style::Muted, "or"});
+				d.runs.push_back({x0 + x + kCapGap, yy + (capH() - lh) / 2, Style::Muted, std::string(tr("help.table.or"))});
 				x += orW;
 			}
 			d.caps.push_back({x0 + x, yy, cwid, capH()});

@@ -146,7 +146,7 @@ bool anyTopBarFocused(const Ui& ui);
 void drawBottomBar(Ui& ui);
 inline constexpr float kBackButtonW = 132;   // the width of the Back pill (the bottom bar lays other things out after it)
 // Standard "Back" pill in the bottom-left; true if clicked or B pressed.
-bool backButton(Ui& ui, std::string_view label = "Back");
+bool backButton(Ui& ui, std::string_view label = {}); // empty = "Back"
 
 Color categoryColor(std::string_view category);
 // Blue pictogram for a category on Home tiles (the grid for "" and for unknown categories).

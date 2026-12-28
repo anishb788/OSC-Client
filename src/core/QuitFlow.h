@@ -19,6 +19,8 @@
 //                one (Quit < Reset < PowerOff); a weaker one never replaces a stronger one.
 //   detached     true when the install worker was given up on: nothing may be unmounted or torn down under it (App skips the
 //                storage hand-back and says so in the log).
+#include "core/I18n.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -173,14 +175,14 @@ inline bool triggerHolds(const std::string& at, const JobFacts& f) {
 // The stop question's text (its title and buttons are the caller's): `downloads` = some queued or running job is an install / update,
 // `deletes` = some is a delete.
 inline std::string questionText(bool downloads, bool deletes) {
-	if (downloads && deletes) return "Downloads and deletes are in progress. Stop them and exit?";
-	if (deletes) return "A delete is in progress. Stop it and exit?";
-	return "Downloads are in progress. Stop them and exit?";
+	if (downloads && deletes) return std::string(tr("exit.stop_both"));
+	if (deletes) return std::string(tr("exit.stop_delete"));
+	return std::string(tr("exit.stop_download"));
 }
 // What "Finishing up..." says under its title.
 inline std::string finishingText(bool committing, const std::string& deviceLabel) {
-	if (committing) return "Please don't turn off your console or remove the " + deviceLabel + ".";
-	return "Stopping what's in progress.";
+	if (committing) return trf("exit.keep_power", {deviceLabel});
+	return std::string(tr("exit.stopping"));
 }
 
 } // namespace quitflow

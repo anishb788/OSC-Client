@@ -144,6 +144,7 @@ reference):
 | `--appsdevice sd\|usb`, `--appsdeviceswap` | force "Show apps on" for this session (never saved), or switch to the other device once after the first scan |
 | `--devjobs <n>`, `--devjobms <ms>`, `--devjobfail`, `--devjobslug <slug>` | queue n fake jobs that only wait (no network or disk), to see the queue, the Downloads screen and the toasts |
 | `--devtoast <list>` | show toasts with no job behind them (`installed,updated,deleted,failed,notice,...`) |
+| `--lang <code>` | use the texts from `apps/OpenShop/lang/<code>.ini` on the card (English for every key the file lacks; put the file there yourself). PC: the same as `OPENSHOP_LANG=<code>`. Wii: DEBUGTOOLS build only; a release build follows the console's language setting, so testers can also just put `lang/<code>.ini` in the app folder |
 | `--console wii\|vwii\|wii_mini` | pretend to be that console (DEBUGTOOLS build): the "Not made for this console" warnings |
 | `--delete <slug>[:installed\|everything\|whole]`, `--updateall`, `--deletestepms`, `--deleteabort` | DEBUGTOOLS: queue what the Delete dialogs or "Update all" would, without clicking; pause after each removal step, or exit at once after step n like a power cut |
 | `--quitafter`, `--closeafter`, `--resetafter`, `--poweroffafter`, `--triggerat` | DEBUGTOOLS: press HOME / close / Reset / Power by itself, optionally when a job reaches a stage |

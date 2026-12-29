@@ -118,7 +118,7 @@ I18NSRCS := src/core/I18n.cpp src/core/I18nStrings.cpp src/core/Ini.cpp
 
 # name -> sources (tests/<name>.cpp is added automatically) and extra link libraries.
 TESTS := catalog_test core_test topbar_test layout_test http_parse_test http_transfer_test http_posix_test worker_test \
-         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey toasts_test delete_test ui_test refresh_test quit_test perfphase_test widget_test debuglog_test settings_test settings_rows_test help_test credits_test license_test diag_test music_test player_test i18n_test synth_test
+         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey toasts_test delete_test ui_test refresh_test quit_test perfphase_test widget_test debuglog_test settings_test settings_rows_test help_test credits_test license_test diag_test music_test player_test i18n_test synth_test sfx_candidates_test
 SRCS_catalog_test        := src/catalog/Catalog.cpp src/core/NameRules.cpp src/install/Rules.cpp src/catalog/ArchiveUrl.cpp src/catalog/MockCatalog.cpp
 SRCS_core_test           := src/core/DevOptions.cpp
 # M3 Increment 16: the pending-quit state machine (header only) and the dev exit options.
@@ -135,6 +135,8 @@ SRCS_settings_test       := $(SETTINGSSRCS) src/core/FileUtil.cpp
 SRCS_music_test          := src/core/MusicLibrary.cpp
 # M5 H15a: the sound synthesizer and the sounds made with it (pure).
 SRCS_synth_test          := src/audio/Synth.cpp src/audio/SfxSet.cpp
+# M5 H15b: the candidate sounds (compiled with -DOPENSHOP_DEBUGTOOLS for the test and the WAV tool, below).
+SRCS_sfx_candidates_test := $(SRCS_synth_test) src/audio/SfxCandidates.cpp
 # M4 Increment 4a: the Settings row model and layout (pure).
 SRCS_settings_rows_test  := src/ui/SettingsRows.cpp
 # M4 Increment 6: the Music screen's layout, D-pad grid, slider mapping and controls (pure).
@@ -224,6 +226,8 @@ $(BUILD)/tests/widget_test: $(BUILD)/src/assets.o
 $(BUILD)/tests/license_test: $(BUILD)/src/assets.o
 # DebugLog.cpp and its test see the debug-build switch; every other test object is built without it.
 $(BUILD)/tobj/src/core/DebugLog.o $(BUILD)/tobj/tests/debuglog_test.o: TESTCXX += -DOPENSHOP_DEBUGTOOLS
+# M5 H15b: the candidate sounds exist only in debug builds.
+$(BUILD)/tobj/src/audio/SfxCandidates.o: TESTCXX += -DOPENSHOP_DEBUGTOOLS
 # A target-specific variable is inherited by prerequisites: without this the stamp (a prerequisite of those two objects) would be written
 # with the extra flag when they are built first, and every other object would then rebuild. The stamp keeps the global value.
 $(STAMP): TESTCXX := $(TESTCXX)
@@ -270,11 +274,21 @@ timing-check:
 i18n-check:
 	python3 -I tools/i18n_check.py
 
-test: $(TESTBINS) devhooks-check wording-check textsize-check timing-check i18n-check
+# M5 H15b: writes today's sounds and the candidates as WAV files with a README.txt, to listen on the PC (output/ is not in git).
+SFXWAVS := $(BUILD)/tools/sfx_candidates
+$(SFXWAVS): $(call tobj,tools/sfx_candidates.cpp $(SRCS_sfx_candidates_test))
+	@mkdir -p $(dir $@)
+	$(CXX) $(SANFLAGS) -o $@ $^
+
+sfx-candidates: $(SFXWAVS)
+	@mkdir -p output/sfx-candidates
+	$(SFXWAVS) output/sfx-candidates
+
+test: $(TESTBINS) $(SFXWAVS) devhooks-check wording-check textsize-check timing-check i18n-check
 	@set -e; for t in $(RUNTESTS); do echo "== $$t"; $$t; done
 
 clean:
 	rm -rf $(BUILD)
 
--include $(OBJS:.o=.d) $(TESTOBJS:.o=.d)
-.PHONY: clean test devhooks-check wording-check textsize-check timing-check i18n-check
+-include $(OBJS:.o=.d) $(TESTOBJS:.o=.d) $(BUILD)/tobj/tools/sfx_candidates.d
+.PHONY: clean test sfx-candidates devhooks-check wording-check textsize-check timing-check i18n-check

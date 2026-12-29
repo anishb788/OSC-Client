@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Debug builds only (DEBUGTOOLS=1), M5 H15a: the sound-test screen (`./dev run --screen sfxtest`). One row per UI sound: A (or a click) plays it,
-// left / right (or the arrows) picks a candidate and plays that. Each row shows the candidate's loudness, to compare a new sound with today's.
-// With sfxdemo=1 (`./dev run --sfxdemo`) it plays every candidate of every sound by itself, once, and then leaves the app (unless quitafter= is
-// given, which then decides when).
+// left / right (or the arrows) picks a candidate and plays that. Each row shows the candidate's length, loudness and size, to compare a new sound
+// with today's. The numbers (today's, new 1 .. 3) are those of the WAV files `make -f Makefile.pc sfx-candidates` writes.
+// With sfxdemo=1 (`./dev run --sfxdemo`) it plays every candidate of every sound by itself, once, then repeats the short ones quickly to log how many
+// mixer channels they hold at once (M5 H15b), and leaves the app (unless quitafter= is given, which then decides when).
 #ifdef OPENSHOP_DEBUGTOOLS
+#include <algorithm>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -11,7 +13,7 @@
 
 #include "App.h"
 #include "audio/Audio.h"
-#include "audio/SfxSet.h"
+#include "audio/SfxCandidates.h"
 #include "core/Log.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
@@ -27,13 +29,28 @@ static_assert(sizeof kNames / sizeof kNames[0] == kSounds);
 constexpr double kDemoLeadSec = 1.0; // timing-ok: the demo's pause before the first sound, not an animation
 constexpr double kDemoGapSec = 1.1;  // timing-ok: from one sound of the demo to the next
 
+// The overlap runs: one sound again and again, `every` seconds apart; `also` (not Count) is played half way between.
+struct Stress {
+	const char* name;
+	audio::Sfx sound, also;
+	int presses;
+	double every;
+};
+constexpr Stress kStress[] = {
+    {"keys typed at 10/s", audio::Sfx::Key, audio::Sfx::Count, 20, 0.100},           // timing-ok: the test's typing speed
+    {"Hover swept at 20/s", audio::Sfx::Hover, audio::Sfx::Count, 30, 0.050},        // timing-ok: the test's sweep speed
+    {"keys 10/s with Hover between", audio::Sfx::Key, audio::Sfx::Hover, 20, 0.100}, // timing-ok: the same, the pointer moving over the keys
+    {"Select pressed at 5/s", audio::Sfx::Select, audio::Sfx::Count, 15, 0.200},     // timing-ok: the longest sound, pressed fast
+};
+constexpr int kStressRuns = (int)(sizeof kStress / sizeof kStress[0]);
+
 class SfxTestScreen : public Screen {
 public:
 	explicit SfxTestScreen(bool demo) : demo_(demo) {
 		for (int s = 0; s < kSounds; s++) {
 			const audio::Sfx sfx = (audio::Sfx)s;
-			for (int c = 0; c < audio::sfxset::candidates(sfx); c++) {
-				loud_[s].push_back(synth::loudness(synth::render(audio::sfxset::patch(sfx, c))));
+			for (int c = 0; c < audio::sfxcand::count(sfx); c++) {
+				loud_[s].push_back(synth::loudness(synth::render(audio::sfxcand::patch(sfx, c))));
 				demoList_.push_back({s, c});
 			}
 		}
@@ -48,7 +65,7 @@ public:
 		float y = theme::topBarH + 10;
 		for (int s = 0; s < kSounds; s++, y += rowH + gap) {
 			const audio::Sfx sfx = (audio::Sfx)s;
-			const int count = audio::sfxset::candidates(sfx);
+			const int count = audio::sfxcand::count(sfx);
 			const Rect row{m, y, W - 2 * m, rowH};
 			const Rect left{row.right() - 2 * arrowW - 10, y + 5, arrowW, rowH - 10}, right{row.right() - arrowW - 6, y + 5, arrowW, rowH - 10};
 			const Id id = makeId("sfxrow", (uint32_t)s);
@@ -77,7 +94,8 @@ public:
 			const int c = pick_[s];
 			const synth::Loudness& l = loud_[s][(size_t)c];
 			char which[32], numbers[96];
-			std::snprintf(which, sizeof which, "%d/%d%s", c + 1, count, c == 0 ? " today's" : "");
+			if (c == 0) std::snprintf(which, sizeof which, "today's");
+			else std::snprintf(which, sizeof which, "new %d of %d", c, count - 1);
 			std::snprintf(numbers, sizeof numbers, "%.0f ms   RMS %.1f   peak %.1f dB   %zu KB", (double)l.seconds * 1000.0, (double)l.rmsDb, (double)l.peakDb,
 			              (audio::candidateBytes(sfx, c) + 1023) / 1024);
 			ui.t.drawIn(Font::Bold, textsize::pt(Role::Body), kNames[s], {row.x + 14, y, 70, rowH}, theme::text);
@@ -93,27 +111,61 @@ public:
 
 private:
 	void play(int s) {
-		LOG("sfxtest: play %s, candidate %d", kNames[s], pick_[s] + 1);
+		LOG("sfxtest: play %s, candidate %d", kNames[s], pick_[s]);
 		audio::playCandidate((audio::Sfx)s, pick_[s]);
 	}
 
-	// The demo: one candidate every kDemoGapSec, its row outlined. It waits while something is over the screen (a dialog, a fade). One gap after the
-	// last one (it has finished sounding) it asks for the exit the way quitafter= does, however long the list is.
+	// The demo: one candidate every kDemoGapSec, its row outlined, then the overlap runs. It waits while something is over the screen (a dialog, a
+	// fade). After the last one it asks for the exit the way quitafter= does, however long the list is.
 	void demoTick(App& app, Ui& ui) {
 		if (!ui.onTop() || demoDone_) return;
 		demoTime_ += ui.dt;
-		if (demoTime_ < kDemoLeadSec + kDemoGapSec * (double)demoNext_) return;
 		if (demoNext_ >= demoList_.size()) {
-			demoDone_ = true;
-			if (app.opts.quitAfterMs < 0) app.opts.quitAfterMs = 0; // HOME, then Exit, on the next frame (App::devExitTick)
+			stressTick(app);
 			return;
 		}
+		if (demoTime_ < kDemoLeadSec + kDemoGapSec * (double)demoNext_) return;
 		const auto [s, c] = demoList_[demoNext_++];
 		pick_[s] = c;
 		demoRow_ = s;
-		LOG("sfxdemo: %s, candidate %d", kNames[s], c + 1);
+		LOG("sfxdemo: %s, candidate %d", kNames[s], c);
 		play(s);
 		if (demoNext_ == demoList_.size()) LOG("sfxdemo: every sound played");
+	}
+
+	// Each run of kStress once per candidate of its sound. A run starts after a gap (the last one has finished), presses, and logs the most channels
+	// that were busy just after a press and how many presses found none free.
+	void stressTick(App& app) {
+		const double start = kDemoLeadSec + kDemoGapSec * (double)demoList_.size();
+		if (run_ == 0 && press_ == 0 && runStart_ < 0) runStart_ = start;
+		if (run_ >= kStressRuns) {
+			if (demoTime_ < runStart_) return;
+			demoDone_ = true;
+			LOG("sfxdemo: overlap runs done, worst %d of %d channels, %d sound(s) dropped", worstBusy_, audio::sfxChannels(), allDropped_);
+			if (app.opts.quitAfterMs < 0) app.opts.quitAfterMs = 0; // HOME, then Exit, on the next frame (App::devExitTick)
+			return;
+		}
+		const Stress& r = kStress[run_];
+		const int s = (int)r.sound, also = (int)r.also;
+		// Half steps: the even ones press `sound`, the odd ones `also`.
+		if (demoTime_ < runStart_ + r.every * 0.5 * (double)press_) return;
+		const bool second = press_ % 2 != 0;
+		if (!second || r.also != audio::Sfx::Count) {
+			const int which = second ? also : s;
+			const int c = std::min(candidate_, audio::sfxcand::count((audio::Sfx)which) - 1);
+			demoRow_ = which;
+			pick_[which] = c;
+			if (!audio::playCandidate((audio::Sfx)which, c)) dropped_++;
+			busy_ = std::max(busy_, audio::sfxChannelsBusy());
+		}
+		if (++press_ < 2 * r.presses) return;
+		LOG("sfxdemo: overlap, %s, candidate %d: %d press(es), most channels busy %d of %d, dropped %d", r.name, candidate_,
+		    r.presses, busy_, audio::sfxChannels(), dropped_);
+		worstBusy_ = std::max(worstBusy_, busy_);
+		allDropped_ += dropped_;
+		press_ = busy_ = dropped_ = 0;
+		runStart_ = demoTime_ + kDemoGapSec;
+		if (++candidate_ >= audio::sfxcand::count(r.sound)) candidate_ = 0, run_++;
 	}
 
 	struct Entry { int sound, candidate; };
@@ -125,6 +177,9 @@ private:
 	double demoTime_ = 0;
 	bool demoDone_ = false;
 	int demoRow_ = -1;
+	int run_ = 0, candidate_ = 0, press_ = 0;
+	int busy_ = 0, dropped_ = 0, worstBusy_ = 0, allDropped_ = 0;
+	double runStart_ = -1;
 };
 } // namespace
 

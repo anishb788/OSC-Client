@@ -74,7 +74,6 @@ static void testTodaysSounds() {
 	expectSame("error", Sfx::Error, oldBlip(320, 260, 0.16f, 0.25f));
 	expectSame("home", Sfx::Home, oldChime(0.32f));
 	expectSame("key", Sfx::Key, oldBlip(880, 1320, 0.09f, 0.22f)); // Select's, until H15c
-	for (int i = 0; i < (int)Sfx::Count; i++) CHECK(audio::sfxset::candidates((Sfx)i) == 1);
 }
 
 static bool close(float a, float b, float tolerance) { return std::fabs(a - b) <= tolerance; }

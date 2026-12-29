@@ -44,9 +44,7 @@ synth::Patch chime(float gain) {
 }
 } // namespace
 
-int candidates(Sfx) { return 1; }
-
-synth::Patch patch(Sfx s, int /*candidate*/) {
+synth::Patch patch(Sfx s) {
 	switch (s) {
 	case Sfx::Hover: return blip(1900, 2100, 0.035f, 0.10f);
 	case Sfx::Select:

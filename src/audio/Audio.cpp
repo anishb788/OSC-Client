@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #endif
 
+#include "audio/SfxCandidates.h"
 #include "audio/SfxSet.h"
 #include "core/AudioInfo.h"
 #include "core/FileUtil.h"
@@ -564,11 +565,19 @@ void init(const std::string& dataDir, int bufferFrames, bool musicInRam, const C
 		    bytes[4], bytes[5], bytes[6], total);
 	}
 #ifdef OPENSHOP_DEBUGTOOLS
+	size_t candidateTotal = 0;
+	int candidateCount = 0;
+	const uint32_t candidateStart = SDL_GetTicks();
 	for (int i = 0; i < (int)Sfx::Count; i++) {
 		if (gSfx[i]) LOG("Audio: sound chunk %d md5 %s", i, chunkMd5(*gSfx[i]).c_str());
 		gCandidates[i] = {gSfx[i]}; // candidate 0 is the live chunk; the others are only for the sound-test screen
-		for (int c = 1; c < sfxset::candidates((Sfx)i); c++) gCandidates[i].push_back(makeChunk(synth::render(sfxset::patch((Sfx)i, c))));
+		for (int c = 1; c < sfxcand::count((Sfx)i); c++) {
+			Mix_Chunk* chunk = makeChunk(synth::render(sfxcand::patch((Sfx)i, c)));
+			gCandidates[i].push_back(chunk);
+			if (chunk) candidateTotal += chunk->alen, candidateCount++;
+		}
 	}
+	LOG("Audio: %d candidate sounds for the sound test, %zu bytes, made in %u ms", candidateCount, candidateTotal, (unsigned)(SDL_GetTicks() - candidateStart));
 #endif
 
 	for (Mix_Chunk* c : gSfx)
@@ -792,9 +801,12 @@ void logDiag(const char* tag) {
 	}
 }
 
-void playCandidate(Sfx s, int candidate) {
-	if (Mix_Chunk* c = candidateChunk(s, candidate)) Mix_PlayChannel(-1, c, 0);
+bool playCandidate(Sfx s, int candidate) {
+	Mix_Chunk* c = candidateChunk(s, candidate);
+	return c && Mix_PlayChannel(-1, c, 0) >= 0; // -1: every channel is busy, the sound is not heard
 }
+int sfxChannelsBusy() { return gOpen ? Mix_Playing(-1) : 0; }
+int sfxChannels() { return gOpen ? Mix_AllocateChannels(-1) : 0; }
 
 size_t candidateBytes(Sfx s, int candidate) {
 	const Mix_Chunk* c = candidateChunk(s, candidate);

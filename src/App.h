@@ -482,4 +482,6 @@ std::unique_ptr<Screen> makeMyAppsScreen();
 std::unique_ptr<Screen> makeNetTestScreen();
 // Debug builds only (M4 Increment 4a): a preview of the Settings row widgets. `./dev --screen widgets`.
 std::unique_ptr<Screen> makeWidgetsPreviewScreen();
+// Debug builds only (M5 H15a): the sound-test screen (screens/SfxTestScreen.cpp). `./dev run --screen sfxtest`; `demo` = sfxdemo=1.
+std::unique_ptr<Screen> makeSfxTestScreen(bool demo);
 #endif

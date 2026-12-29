@@ -92,6 +92,7 @@ public:
 		bx += wide + gap;
 		if (key(ui, makeId("key:clear"), {bx, by, wide, kh}, trc("search.key.clear"))) { query.clear(); update(app); }
 		bx += wide + gap;
+		// A button, not a key: it keeps the buttons' Select sound (H3 makes it the keyboard's OK).
 		bool submit = pillButton(ui, makeId("key:go"), {bx, by, wide, kh}, tr("search.key.search"),
 		                         {.style = Pill::Primary, .icon = Icon::Search, .fontSize = textsize::pt(Role::Item),
 		                          .radius = 10}); // radius 10 like the other keys
@@ -118,11 +119,14 @@ private:
 		app.push(makeListScreen(trf("search.results_title", {query}), [q = query](const Catalog& c) { return c.search(q); }, kSearchSorts, SortMode::Relevance));
 	}
 
-	// A keyboard key: a glossy rounded-rectangle button (pillButton, radius 10); `on` draws it latched (Shift).
+	// A keyboard key: a glossy rounded-rectangle button (pillButton, radius 10); `on` draws it latched (Shift). It sounds as a key, not as a button.
 	bool key(Ui& ui, Id id, Rect r, const std::string& label, bool on = false) {
-		return pillButton(ui, id, r, label,
+		ui.silenceNextActivation();
+		const bool pressed = pillButton(ui, id, r, label,
 		                  {.style = on ? Pill::Selected : Pill::Normal, .fontSize = textsize::pt(label.size() == 1 ? Role::Action : Role::Body), // a fixed grid: pillButton falls back to the Normal size where a label would be cut
 		                   .radius = 10});
+		if (pressed) audio::play(audio::Sfx::Key);
+		return pressed;
 	}
 
 	// Typed text arrives as UTF-8. It is appended one whole character at a time (never half of a multibyte sequence, so

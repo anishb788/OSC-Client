@@ -118,7 +118,7 @@ I18NSRCS := src/core/I18n.cpp src/core/I18nStrings.cpp src/core/Ini.cpp
 
 # name -> sources (tests/<name>.cpp is added automatically) and extra link libraries.
 TESTS := catalog_test core_test topbar_test layout_test http_parse_test http_transfer_test http_posix_test worker_test \
-         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey toasts_test delete_test ui_test refresh_test quit_test perfphase_test widget_test debuglog_test settings_test settings_rows_test help_test credits_test license_test diag_test music_test player_test i18n_test
+         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey toasts_test delete_test ui_test refresh_test quit_test perfphase_test widget_test debuglog_test settings_test settings_rows_test help_test credits_test license_test diag_test music_test player_test i18n_test synth_test
 SRCS_catalog_test        := src/catalog/Catalog.cpp src/core/NameRules.cpp src/install/Rules.cpp src/catalog/ArchiveUrl.cpp src/catalog/MockCatalog.cpp
 SRCS_core_test           := src/core/DevOptions.cpp
 # M3 Increment 16: the pending-quit state machine (header only) and the dev exit options.
@@ -133,6 +133,8 @@ LIBS_widget_test         := $(SDLLIBS) $(shell pkg-config --libs SDL2_image) -lS
 SRCS_diag_test           := src/core/Diag.cpp
 SRCS_settings_test       := $(SETTINGSSRCS) src/core/FileUtil.cpp
 SRCS_music_test          := src/core/MusicLibrary.cpp
+# M5 H15a: the sound synthesizer and the sounds made with it (pure).
+SRCS_synth_test          := src/audio/Synth.cpp src/audio/SfxSet.cpp
 # M4 Increment 4a: the Settings row model and layout (pure).
 SRCS_settings_rows_test  := src/ui/SettingsRows.cpp
 # M4 Increment 6: the Music screen's layout, D-pad grid, slider mapping and controls (pure).

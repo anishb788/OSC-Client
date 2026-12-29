@@ -45,7 +45,7 @@ ALLOW = {
         r"unknown|%Y-%m-%d %H:%M:%S UTC": "the build time in the log",
         r"bg:|nettest=.*": "net test script",
         r"Games|games": "the list the dev start screen 'list' opens",
-        r"home|search|list|detail|detail:|downloads|myapps|settings|music|musicpicker|help|credits|licenses|dialog|widgets|settingsend|settingsreset": "dev start screen names",
+        r"home|search|list|detail|detail:|downloads|myapps|settings|music|musicpicker|help|credits|licenses|dialog|widgets|settingsend|settingsreset|sfxtest": "dev start screen names",
         r"yes|installed|everything|whole|failed|app": "dev option values and made-up toast slugs",
         r"BLUE.*|not started.*|yes|no.*": "exit-test log",
         r"\[nettest\] .*": "net test log", r"exit|power off|reset": "log words",

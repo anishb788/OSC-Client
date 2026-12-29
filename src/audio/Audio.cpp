@@ -8,7 +8,6 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
-#include <cmath>
 #include <new>
 #include <utility>
 #include <vector>
@@ -17,6 +16,7 @@
 #include <sys/stat.h>
 #endif
 
+#include "audio/SfxSet.h"
 #include "core/AudioInfo.h"
 #include "core/FileUtil.h"
 #include "core/Log.h"
@@ -25,6 +25,9 @@
 #ifdef __wii__
 #include "core/TrackSlots.h"
 #include "platform/Mem2.h"
+#endif
+#ifdef OPENSHOP_DEBUGTOOLS
+#include "third_party/md5/md5.h"
 #endif
 
 namespace audio {
@@ -63,51 +66,10 @@ struct Loader {
 constexpr size_t kLoaderStack = 128 * 1024; // the MP3 and Vorbis decoders' set-up uses tens of KB of stack
 constexpr size_t kReadSlice = 256 * 1024;   // a load checks for cancel (shutdown) between slices
 
-constexpr int kSynthRate = 48000;
 constexpr int kMusicVolume = MIX_MAX_VOLUME * 55 / 100;
 
-// A short sine "blip" sweeping f0 -> f1 with a fast attack and exponential decay.
-std::vector<Sint16> blip(float f0, float f1, float seconds, float gain) {
-	int n = (int)(seconds * kSynthRate);
-	std::vector<Sint16> out(n);
-	double phase = 0;
-	for (int i = 0; i < n; i++) {
-		float t = (float)i / n;
-		float f = f0 + (f1 - f0) * t;
-		phase += 2.0 * M_PI * f / kSynthRate;
-		float env = std::min(1.0f, i / (0.004f * kSynthRate)) * std::exp(-5.0f * t);
-		float s = (float)std::sin(phase) * 0.8f + (float)std::sin(phase * 2) * 0.2f;
-		out[i] = (Sint16)(s * env * gain * 32767);
-	}
-	return out;
-}
-
-// The HOME menu chime (original, not a sample of anything): two soft bell-like notes a fifth apart, the
-// second starting 70 ms after the first, each with a couple of quiet overtones and a gentle decay.
-std::vector<Sint16> chime(float gain) {
-	const float seconds = 0.55f;
-	const struct { float freq, start; } notes[] = {{1046.5f, 0.0f}, {1568.0f, 0.07f}}; // C6, G6
-	int n = (int)(seconds * kSynthRate);
-	std::vector<float> mix(n, 0.0f);
-	for (auto& note : notes) {
-		int s0 = (int)(note.start * kSynthRate);
-		for (int i = s0; i < n; i++) {
-			float t = (float)(i - s0) / kSynthRate;
-			float env = std::min(1.0f, t / 0.003f) * std::exp(-7.0f * t);
-			double w = 2.0 * M_PI * note.freq * t;
-			mix[i] += (float)(std::sin(w) * 0.75 + std::sin(w * 2.0) * 0.18 + std::sin(w * 3.0) * 0.07) * env * 0.5f;
-		}
-	}
-	// The decay has not quite reached zero at the end; a 10 ms linear fade-out avoids a click when it stops.
-	const int fade = kSynthRate / 100;
-	for (int i = 0; i < fade; i++) mix[n - fade + i] *= 1.0f - (float)(i + 1) / fade;
-	std::vector<Sint16> out(n);
-	for (int i = 0; i < n; i++) out[i] = (Sint16)(std::clamp(mix[i] * gain, -1.0f, 1.0f) * 32767);
-	return out;
-}
-
-// Converts mono S16 at kSynthRate into the mixer's format.
-Mix_Chunk* makeChunk(const std::vector<Sint16>& pcm) {
+// Converts mono S16 at synth::kRate into the mixer's format.
+Mix_Chunk* makeChunk(const std::vector<int16_t>& pcm) {
 	int freq = 0, channels = 0;
 	Uint16 format = 0;
 	if (Mix_QuerySpec(&freq, &format, &channels) == 0) {
@@ -115,7 +77,7 @@ Mix_Chunk* makeChunk(const std::vector<Sint16>& pcm) {
 		return nullptr;
 	}
 	SDL_AudioCVT cvt;
-	if (SDL_BuildAudioCVT(&cvt, AUDIO_S16SYS, 1, kSynthRate, format, (Uint8)channels, freq) < 0) return nullptr;
+	if (SDL_BuildAudioCVT(&cvt, AUDIO_S16SYS, 1, synth::kRate, format, (Uint8)channels, freq) < 0) return nullptr;
 	cvt.len = (int)(pcm.size() * sizeof(Sint16));
 	cvt.buf = (Uint8*)SDL_malloc(cvt.len * cvt.len_mult);
 	if (!cvt.buf) return nullptr;
@@ -128,6 +90,28 @@ Mix_Chunk* makeChunk(const std::vector<Sint16>& pcm) {
 }
 
 #ifdef OPENSHOP_DEBUGTOOLS
+// M5 H15a: the sound-test screen's chunks, and the md5 of each live one (logged at start, to compare two builds' sounds on the console).
+std::vector<Mix_Chunk*> gCandidates[(int)Sfx::Count];
+void applyCandidateVolume() {
+	for (auto& list : gCandidates)
+		for (Mix_Chunk* c : list)
+			if (c) Mix_VolumeChunk(c, musiclib::mixerVolume(gSfxStep, MIX_MAX_VOLUME));
+}
+Mix_Chunk* candidateChunk(Sfx s, int candidate) {
+	const auto& list = gCandidates[(int)s];
+	return gOpen && candidate >= 0 && candidate < (int)list.size() ? list[(size_t)candidate] : nullptr;
+}
+std::string chunkMd5(const Mix_Chunk& c) {
+	MD5_CTX ctx;
+	unsigned char digest[16];
+	MD5_Init(&ctx);
+	MD5_Update(&ctx, c.abuf, c.alen);
+	MD5_Final(digest, &ctx);
+	char hex[33];
+	for (int i = 0; i < 16; i++) std::snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+	return hex;
+}
+
 // ---- Increment 18 Part 3: measuring the music crackle (DEBUGTOOLS builds only) ----
 // Three probes, all written by the audio thread into plain atomics (no logging, locks or allocation there: a log call could wait for the main thread's
 // synchronous debug-log write and so CAUSE the stall it is looking for) and printed by logDiag() on the main thread.
@@ -568,15 +552,30 @@ void init(const std::string& dataDir, int bufferFrames, bool musicInRam, const C
 	}
 #endif
 
-	gSfx[(int)Sfx::Hover] = makeChunk(blip(1900, 2100, 0.035f, 0.10f));
-	gSfx[(int)Sfx::Select] = makeChunk(blip(880, 1320, 0.09f, 0.22f));
-	gSfx[(int)Sfx::Back] = makeChunk(blip(1100, 700, 0.09f, 0.20f));
-	gSfx[(int)Sfx::Page] = makeChunk(blip(1250, 1500, 0.06f, 0.14f));
-	gSfx[(int)Sfx::Error] = makeChunk(blip(320, 260, 0.16f, 0.25f));
-	gSfx[(int)Sfx::Home] = makeChunk(chime(0.32f));
+	// Every chunk is made once, here (never while music plays).
+	{
+		size_t bytes[(int)Sfx::Count] = {}, total = 0;
+		for (int i = 0; i < (int)Sfx::Count; i++) {
+			gSfx[i] = makeChunk(synth::render(sfxset::patch((Sfx)i)));
+			total += bytes[i] = gSfx[i] ? gSfx[i]->alen : 0;
+		}
+		static_assert((int)Sfx::Count == 7, "the log line below names every sound");
+		LOG("Audio: sound chunks in bytes: hover %zu, select %zu, back %zu, page %zu, error %zu, home %zu, key %zu (total %zu)", bytes[0], bytes[1], bytes[2], bytes[3],
+		    bytes[4], bytes[5], bytes[6], total);
+	}
+#ifdef OPENSHOP_DEBUGTOOLS
+	for (int i = 0; i < (int)Sfx::Count; i++) {
+		if (gSfx[i]) LOG("Audio: sound chunk %d md5 %s", i, chunkMd5(*gSfx[i]).c_str());
+		gCandidates[i] = {gSfx[i]}; // candidate 0 is the live chunk; the others are only for the sound-test screen
+		for (int c = 1; c < sfxset::candidates((Sfx)i); c++) gCandidates[i].push_back(makeChunk(synth::render(sfxset::patch((Sfx)i, c))));
+	}
+#endif
 
 	for (Mix_Chunk* c : gSfx)
 		if (c) Mix_VolumeChunk(c, musiclib::mixerVolume(gSfxStep, MIX_MAX_VOLUME));
+#ifdef OPENSHOP_DEBUGTOOLS
+	applyCandidateVolume();
+#endif
 	Mix_VolumeMusic(musiclib::mixerVolume(gMusicStep, kMusicVolume));
 	LOG("Audio: music volume %d/10, sound volume %d/10, play mode %s", gMusicStep, gSfxStep, musiclib::playModeName(config.playMode));
 	Mix_HookMusicFinished(onMusicFinished);
@@ -623,6 +622,13 @@ void shutdown() {
 	Mix_HookMusicFinished(nullptr);
 	gDeck.release();
 	gBox.reset({}, gBox.mode(), 0, gBox.selected());
+#ifdef OPENSHOP_DEBUGTOOLS
+	for (auto& list : gCandidates) {
+		for (size_t i = 1; i < list.size(); i++)
+			if (list[i]) Mix_FreeChunk(list[i]); // [0] is gSfx's
+		list.clear();
+	}
+#endif
 	for (auto*& c : gSfx) { if (c) Mix_FreeChunk(c); c = nullptr; }
 	Mix_CloseAudio();
 	Mix_Quit();
@@ -661,6 +667,9 @@ void setSfxVolume(int step) {
 	if (!gOpen) return;
 	for (Mix_Chunk* c : gSfx)
 		if (c) Mix_VolumeChunk(c, musiclib::mixerVolume(gSfxStep, MIX_MAX_VOLUME));
+#ifdef OPENSHOP_DEBUGTOOLS
+	applyCandidateVolume();
+#endif
 	LOG("Audio: sound volume %d/10", gSfxStep);
 }
 
@@ -781,6 +790,15 @@ void logDiag(const char* tag) {
 			d.windowOpen = false;
 		}
 	}
+}
+
+void playCandidate(Sfx s, int candidate) {
+	if (Mix_Chunk* c = candidateChunk(s, candidate)) Mix_PlayChannel(-1, c, 0);
+}
+
+size_t candidateBytes(Sfx s, int candidate) {
+	const Mix_Chunk* c = candidateChunk(s, candidate);
+	return c ? c->alen : 0;
 }
 
 ExitState exitState() {

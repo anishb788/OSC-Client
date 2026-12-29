@@ -5,7 +5,7 @@
 #include "core/MusicLibrary.h"
 
 namespace audio {
-enum class Sfx { Hover, Select, Back, Page, Error, Home, Count };
+enum class Sfx { Hover, Select, Back, Page, Error, Home, Key, Count }; // Key: the on-screen keyboard's keys (M5 H15a)
 
 // The saved audio choices (settings.ini).
 struct Config {
@@ -65,6 +65,9 @@ void setMusicSuspended(bool suspended);
 // the music file's reads took. `tag` says why now. Cheap; main thread only. A gap longer than 3 periods is an underrun suspect (the real slack on hardware turned out to be
 // smaller than the 72 ms expected: late gaps of a few ms to 24 ms already clicked, see the Increment 18 Part 3 hardware results).
 void logDiag(const char* tag);
+// M5 H15a, for the sound-test screen: plays one candidate of a sound (audio/SfxSet.h) and gives its chunk's size (0 when there is none).
+void playCandidate(Sfx s, int candidate);
+size_t candidateBytes(Sfx s, int candidate);
 // What the mixer is doing right now (logged once before the teardown by App::shutdown; DEBUGTOOLS builds only).
 struct ExitState { int sfxPlaying = 0; bool musicPlaying = false; bool musicPaused = false; };
 ExitState exitState(); // SFX channels playing, music playing / paused (a paused music still counts as playing)

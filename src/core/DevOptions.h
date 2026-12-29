@@ -68,6 +68,10 @@ struct DevOptions {
 	// its animations by itself in a loop, captioned (AnimDemo.cpp). Real input is ignored but HOME, which ends it.
 	bool animDemo = false;
 
+	// sfxdemo=1 (env OPENSHOP_SFXDEMO; M5 H15a, DEBUGTOOLS builds only; `./dev run --sfxdemo` sets it up on a throwaway card with
+	// screen=sfxtest): the sound-test screen plays every sound by itself, then exits (quitafter=, when given, decides instead).
+	bool sfxDemo = false;
+
 	// perf=1: log the average CPU draw time, present (vsync) time and frame time every 120 frames, plus the number of
 	// textures Gfx has created so far (it must stay flat once a screen has been drawn).
 	bool perf = false;

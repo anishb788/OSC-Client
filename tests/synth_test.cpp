@@ -286,7 +286,8 @@ static void testLoudness() {
 	CHECK(synth::loudness({}).seconds == 0);
 }
 
-// The on-screen keyboard's keys play Sfx::Key and not the button's click (the screen is not linkable here, so its source is read).
+// The on-screen keyboard's keys play Sfx::Key and not the button's click, and a press never sounds twice (the screen is not linkable
+// here, so its source is read).
 static void testKeyboardPlaysKey() {
 	std::string src;
 	if (std::FILE* f = std::fopen("src/screens/SearchScreen.cpp", "rb")) {
@@ -297,9 +298,25 @@ static void testKeyboardPlaysKey() {
 	const size_t from = src.find("bool key(Ui& ui");
 	CHECK(from != std::string::npos);
 	if (from == std::string::npos) return;
+	// key() itself is silent: its press's Select is silenced and the caller decides about Key.
 	const std::string body = src.substr(from, src.find("\n\t}", from) - from);
-	const size_t silence = body.find("ui.silenceNextActivation()"), pill = body.find("pillButton("), sound = body.find("audio::play(audio::Sfx::Key)");
-	CHECK(silence != std::string::npos && pill != std::string::npos && sound != std::string::npos && silence < pill && pill < sound);
+	const size_t silence = body.find("ui.silenceNextActivation()"), pill = body.find("pillButton(");
+	CHECK(silence != std::string::npos && pill != std::string::npos && silence < pill && body.find("audio::play") == std::string::npos);
+	// Every key that is drawn plays Key; a typed key and Space only when append() takes it (else its Error is the only sound).
+	int keys = 0;
+	for (size_t at = src.find("if (key(ui, "); at != std::string::npos; at = src.find("if (key(ui, ", at + 1)) {
+		const std::string line = src.substr(at, src.find('\n', at) - at);
+		CHECK(line.find("audio::play(audio::Sfx::Key)") != std::string::npos);
+		const size_t add = line.find("append(");
+		CHECK(add == std::string::npos || add < line.find("audio::play("));
+		keys++;
+	}
+	CHECK(keys == 5);
+	// The Search button: silent press, then Error with nothing to open, else Select (only when the button itself was pressed).
+	const size_t go = src.find("bool submit = pillButton("), hush = src.rfind("ui.silenceNextActivation();", go);
+	CHECK(go != std::string::npos && hush != std::string::npos && go - hush < 80);
+	const size_t err = src.find("audio::play(audio::Sfx::Error)", go), sel = src.find("if (clickedGo) audio::play(audio::Sfx::Select)", go);
+	CHECK(err != std::string::npos && sel != std::string::npos && err < sel);
 }
 
 int main() {

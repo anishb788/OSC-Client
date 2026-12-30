@@ -38,11 +38,19 @@ public:
 	// The next item() call does not play the Select click when activated (for items whose action plays its own
 	// sound, e.g. the Exit button opening the HOME menu with its chime). Applies to exactly one item() call.
 	void silenceNextActivation() { silenceNext = true; }
-	// The next item() is for the pointer only: the D-pad never moves to it (the scroll arrows, so that left / right stay with the focused row).
+	// The next item() is for the pointer only: the D-pad never moves to it (the scroll bar, which the D-pad does without, and the Music picker's page
+	// arrows, so that left / right from a name always turns the page).
 	void pointerOnlyNext() { pointerOnly = true; }
+	// A drag (M5 H5a, the scroll bar's thumb): from the item() call that returned true until A is released, `id` keeps the focus, so the pointer
+	// passing over other items neither focuses nor clicks them, and the D-pad does nothing. Also ends when the item is no longer drawn, when
+	// input is off and when the focus is cleared (a dialog, another screen).
+	void grab(Id id) { grabbed_ = focus = id; }
+	bool grabbed(Id id) const { return id != 0 && grabbed_ == id; }
 	// A D-pad grid: from `from`, `dir` (one BTN_ direction) goes to `to` instead of the nearest item that way; `to` 0 = nowhere (unhandledNav).
 	// Registered every frame like items, and in force the frame after.
-	void link(Id from, uint32_t dir, Id to) { links.push_back({from, dir, to}); }
+	void link(Id from, uint32_t dir, Id to) { links.push_back({from, dir, to, false}); }
+	// From `from`, an auto-repeat (not a fresh press) of a direction in `dir` goes nowhere (unhandledNav), whatever else is linked or lies that way.
+	void holdLink(Id from, uint32_t dir) { links.push_back({from, dir, 0, true}); }
 
 	// Registers an interactive rect. Returns true when activated this frame.
 	bool item(Id id, Rect r) { return item(id, r, r); }
@@ -101,14 +109,14 @@ public:
 	// Prevents any item from being activated by Confirm this frame.
 	void consumeConfirm() { activationUsed = true; }
 	// Forgets focus, the hover-sound memory and the D-pad default (e.g. when one dialog replaces another).
-	void clearFocus() { focus = 0; lastFocus = 0; defaultFocus = 0; ringTo = 0; }
+	void clearFocus() { focus = 0; lastFocus = 0; defaultFocus = 0; ringTo = 0; grabbed_ = 0; }
 	void resetFocusMemory() { clearFocus(); items.clear(); prevItems.clear(); links.clear(); prevLinks.clear(); clearPress(); }
 
 private:
 	struct Item { Id id; Rect r; Rect hit; int layer; bool nav; float radius; Rect ring; std::optional<Rect> clip; };
 	const Item* findPrev(Id id) const;
 
-	struct Link { Id from; uint32_t dir; Id to; };
+	struct Link { Id from; uint32_t dir; Id to; bool repeatOnly; };
 	std::vector<Item> items, prevItems;
 	std::vector<Link> links, prevLinks;
 	const Link* findLink(Id from, uint32_t dir) const;
@@ -123,6 +131,7 @@ private:
 	double ringStart = 0;
 	float ringProgress() const; // 0..1 of the move; 1 when none
 	Id focus = 0, defaultFocus = 0, lastFocus = 0;
+	Id grabbed_ = 0;
 	bool usePointer = true;
 	float anchorX = 0, anchorY = 0;
 	bool activationUsed = false;

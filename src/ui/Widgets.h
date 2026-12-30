@@ -99,7 +99,7 @@ float sectionLabel(Ui& ui, float x, float y, std::string_view text);
 void progressBar(Ui& ui, Rect r, float fraction);
 // A glossy green rounded square with a white check (a finished job). Draws only; no item.
 void drawResultBadge(Ui& ui, Rect r);
-// Paging / scrolling arrow: a capsule filling `r` (radius = the shorter side / 2) with the chevron centred in it.
+// Paging arrow: a capsule filling `r` (radius = the shorter side / 2) with the chevron centred in it.
 // iconFontSize sizes the chevron (about 1.15x). Use rects of at least 36 px on the short side for a pointer target.
 bool arrowButton(Ui& ui, Id id, Rect r, Icon dir, int iconFontSize = textsize::kIconArrow);
 

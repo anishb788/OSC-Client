@@ -89,6 +89,9 @@ struct Dialog {
 	bool armPointerValid = false, pointerMoved = false;
 	// Called with the chosen button's index when a Message dialog closes. Never called for a cancel; see onCancel.
 	std::function<void(int)> onChoose;
+	// True for a button whose choice plays its own sound (the HOME menu's Exit when it raises the stop question, which
+	// chimes): that press then makes no Select sound.
+	std::function<bool(int)> ownSound;
 	// Progress dialogs: the bar's fill (0..1), set by whoever owns the work (nothing advances it by itself). Nothing opens one today;
 	// Increment 16's "Finishing up..." wait at exit is the planned user. Installs show their progress inline on Detail instead.
 	float progress = 0;
@@ -278,6 +281,8 @@ public:
 	// "Leave now, no menu": nothing in line -> the exit starts at once; a user job queued or running -> the stop question first (same route as the window's close
 	// button). For screens that exit without an "Exit OpenShop?" menu (the loading error screen).
 	void quitOrAsk();
+	// quitOrAsk() would raise the stop question (which has its own chime).
+	bool quitWouldAsk() const { return quitflow::exitPressRaisesQuestion(jobsActive(), quit_.pending()); }
 
 	// The top bar every browsing screen draws instead of calling drawTopBar directly: fills in which action
 	// buttons are visible (none by default; `topbar=all` previews all three), draws, and dispatches a click.

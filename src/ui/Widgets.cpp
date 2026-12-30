@@ -239,6 +239,7 @@ void drawResultBadge(Ui& ui, Rect r) {
 
 bool arrowButton(Ui& ui, Id id, Rect r, Icon dir, int iconFontSize) {
 	// A capsule like every other button (same hover growth, focus ring and, from Increment 4e, gloss).
+	ui.silenceNextActivation(); // every arrow turns a page: the page's sound is the only one
 	return pillButton(ui, id, r, {}, {.icon = dir, .fontSize = iconFontSize, .iconColor = theme::accentDark});
 }
 
@@ -438,6 +439,7 @@ void drawBottomBar(Ui& ui) {
 bool backButton(Ui& ui, std::string_view label) {
 	float H = (float)ui.g.height();
 	Rect r{theme::margin, H - theme::bottomBarH + 12, kBackButtonW, 40};
+	ui.silenceNextActivation(); // the screen it leaves for plays Back (App::pop), as B does
 	bool clicked = pillButton(ui, makeId("bottom:back"), r, label.empty() ? tr("button.back") : label, {.icon = Icon::ChevronLeft, .fontSize = textsize::pt(Role::Control)});
 	return clicked || ui.pressed(BTN_BACK);
 }
@@ -560,7 +562,7 @@ bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std:
 	const bool enabled = row.isEnabled();
 	const bool adjusts = row.kind == Kind::Stepper || row.kind == Kind::Cycler; // unused by Settings today; kept for Increments 7 and 19
 	// Disabled: the error sound replaces the select click. A Stepper or Cycler clicks only when its value changes.
-	if (!enabled || adjusts) ui.silenceNextActivation();
+	if (!enabled || adjusts || row.ownPressSound) ui.silenceNextActivation();
 	Rect hit = r;
 	if (view) {
 		const float t = std::max(r.y, view->y), b = std::min(r.y + r.h, view->y + view->h);

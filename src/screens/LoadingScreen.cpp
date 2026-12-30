@@ -195,6 +195,7 @@ private:
 		// D-pad / keyboard users can press A straight away. focusForDpad only acts when nothing is focused, no
 		// pointer is aimed and no dialog or fade is on top, so it never fights the user or the HOME dialog.
 		ui.focusForDpad(retry);
+		if (app.quitWouldAsk()) ui.silenceNextActivation(); // the question's chime alone
 		if (pillButton(ui, exit, {cx + gap / 2, by, bw, 48}, platform::exitLabel(), {.fontSize = textsize::pt(Role::Prominent)}))
 			app.quitOrAsk();
 	}

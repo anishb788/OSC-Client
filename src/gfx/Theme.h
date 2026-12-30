@@ -98,6 +98,7 @@ inline constexpr float kDialogRate = 14.0f;     // a dialog easing in
 inline constexpr float kHoverRate = 16.0f;      // the hover / focus growth and ring of a widget
 inline constexpr float kSwitchRate = 14.0f;     // a switch's knob
 inline constexpr float kScrollRate = 18.0f;     // Settings', Help's and the other scrolled pages
+inline constexpr float kScrollBarRate = 16.0f;  // M5 H5a: the scroll bar widening under the pointer
 inline constexpr float kPageNudgeRate = 18.0f;  // Downloads and My apps (and the lists without kAnimations): a new page settles from
 inline constexpr float kPageNudge = 60.0f;      // this many px to the side
 inline constexpr float kIconFadeSec = 0.20f;    // an icon over its placeholder

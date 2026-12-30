@@ -46,6 +46,11 @@ static void testRoute() {
 			const Route r = route(s, jobs, true, false).route;
 			CHECK(r != Route::StopQuestion && r != Route::ExitMenu);
 		}
+	// An Exit button's press is silent (the question chimes) only with a job in line and no exit under way.
+	CHECK(exitPressRaisesQuestion(true, false));
+	CHECK(!exitPressRaisesQuestion(false, false));
+	CHECK(!exitPressRaisesQuestion(true, true));
+	CHECK(!exitPressRaisesQuestion(false, true));
 }
 
 static void testStates() {

@@ -42,11 +42,14 @@ public:
 		}
 		const float maxScroll = std::max(0.0f, doc_->height - view.h);
 		const bool scrolls = maxScroll > 0;
-		const float scroll = scroll_.update(ui, maxScroll, view.h, creditslayout::lineHeight(Style::Body));
+		const float lineH = creditslayout::lineHeight(Style::Body);
+		const Id barId = makeId("credits:bar");
+		scroll_.barInput(ui, barId, card, view.h, doc_->height, scrollpane::pageStep(view.h, lineH));
+		const float scroll = scroll_.update(ui, maxScroll, view.h, lineH);
 
 		drawCard(ui, card, 0.0f, 14);
 		drawDoc(ui, view, scroll);
-		if (scrolls) scrollpane::drawBar(ui, card, scroll, view.h, doc_->height);
+		if (scrolls) scrollpane::drawBar(ui, barId, card, scroll, view.h, doc_->height);
 
 		// Bottom bar: Back on the left, the Licenses pill on the right, the scroll hint between them when the card scrolls.
 		drawBottomBar(ui);

@@ -11,7 +11,9 @@
 #include "install/Messages.h"
 #include "install/ProgressText.h"
 #include "platform/Platform.h"
+#include "ui/DetailFocus.h"
 #include "ui/DetailLayout.h"
+#include "ui/ScrollPane.h"
 #include "ui/Widgets.h"
 
 using textsize::Role;
@@ -134,9 +136,14 @@ public:
 			}
 		}
 
-		// Description panel with scrolling.
+		// Description panel with scrolling. With the D-pad it is a focus target of its own when it scrolls (M5 H5b): Right from the primary capsule or
+		// Delete reaches it, Up / Down scroll it (a fresh press leaves it at its ends), Left goes back (ui/DetailFocus.h). The pointer uses its bar, so it is not a pointer target.
 		Rect box{rx, iy, rw, bottom - iy};
-		ui.g.fillRoundRect(box.inset(-1), 13, theme::border.withAlpha(0.6f));
+		const Id panelId = makeId("detail:text"), barId = makeId("detail:bar");
+		const float focusHov = ui.pointerMode() ? 0.0f : ui.hover(panelId);
+		// Focused, it takes a card's highlight (drawCard): an accent glow round a 3 px accent border.
+		if (focusHov > 0.01f) ui.g.fillRoundRect(box.inset(-1 - 5 * focusHov), 13 + 5 * focusHov, theme::accent.withAlpha(0.28f * focusHov));
+		ui.g.fillRoundRect(box.inset(-1 - 2 * focusHov), 13 + 2 * focusHov, lerp(theme::border.withAlpha(0.6f), theme::accent, focusHov));
 		ui.g.fillRoundRect(box, 12, theme::panel);
 		const int fs = textsize::pt(Role::Body);
 		float lh = (float)ui.t.lineHeight(Font::Medium, fs);
@@ -146,6 +153,7 @@ public:
 			wrappedFor_ = &a;
 			wrappedW = (int)box.w;
 			wrappedPt_ = fs;
+			scroll_.reset();
 			Text* text = &ui.t;
 			const std::string& src = a.longDesc.empty() ? a.shortDesc : a.longDesc;
 			wrap_ = std::make_unique<textwrap::Wrapper>([text, fs](std::string_view s) { return text->width(Font::Medium, fs, s); }, src,
@@ -163,37 +171,22 @@ public:
 				    (int)wrap_->lines().size(), (unsigned)wrapMs_, wrapFrames_);
 		}
 		const std::vector<std::string>& lines = wrap_->lines();
-		int visible = std::max(1, (int)((box.h - 20) / lh));
-		int maxScroll = std::max(0, (int)lines.size() - visible);
-		bool canScroll = maxScroll > 0;
-		const int step = std::max(1, visible - 1); // a one-line panel (Large text under three rows of chips) still scrolls
+		const float contentH = detaillayout::descriptionHeight((int)lines.size(), lh, box.h);
+		const float maxScroll = contentH - box.h;
+		const bool canScroll = maxScroll > 0;
 		if (canScroll) {
-			// Horizontal capsules 32x24 (the old circles were 26 across), clear of the text column (ends 40 px in).
-			const float aw = 32, ah = 24, ax = box.right() - 18 - aw / 2;
-			// In a very short panel (Large text under three rows of chips) the two move apart so they do not overlap.
-			const float edge = textsize::large() ? std::min(20.0f, box.h / 4 + 1) : 20.0f;
-			if (scroll > 0 && arrowButton(ui, makeId("detail:up"), {ax, box.y + edge - ah / 2, aw, ah}, Icon::ChevronUp, textsize::kIconScroll))
-				scroll -= step;
-			if (scroll < maxScroll &&
-			    arrowButton(ui, makeId("detail:down"), {ax, box.bottom() - edge - ah / 2, aw, ah}, Icon::ChevronDown, textsize::kIconScroll))
-				scroll += step;
-			scroll -= ui.wheel() * 3;
-			if (ui.pressed(BTN_PLUS)) scroll += step;
-			if (ui.pressed(BTN_MINUS)) scroll -= step;
-			scroll = std::clamp(scroll, 0, maxScroll);
+			ui.silenceNextActivation(); // A on the panel does nothing, so it makes no click
+			ui.item(panelId, box, ui.pointerMode() ? Rect{} : box);
+			ui.noteRing(panelId, box, 12);
+			scroll_.barInput(ui, barId, box, box.h, contentH, scrollpane::pageStep(box.h, lh));
 		}
+		const float scroll = scroll_.update(ui, maxScroll, box.h, lh, ui.focused(panelId));
+		if (canScroll) focus_.link(ui, panelId, dlId, hasDelete ? makeId("detail:delete") : 0, scroll_.target, maxScroll);
 		ui.g.pushClip(box.inset(4));
-		for (int i = 0; i < visible + 1 && scroll + i < (int)lines.size(); i++)
-			ui.t.draw(Font::Medium, fs, lines[scroll + i], box.x + 16, box.y + 10 + i * lh, theme::text);
+		for (int i = std::max(0, (int)((scroll - 10) / lh)); i < (int)lines.size() && box.y + 10 + i * lh - scroll < box.bottom() - 4; i++)
+			ui.t.draw(Font::Medium, fs, lines[i], box.x + 16, box.y + 10 + i * lh - scroll, theme::text);
 		ui.g.popClip();
-		if (canScroll && (!textsize::large() || box.h >= 96)) { // no room for it between the arrows of a short panel
-			// Scroll position indicator.
-			float trackY = box.y + 40, trackH = box.h - 80;
-			float thumbH = std::max(16.0f, trackH * visible / lines.size());
-			float thumbY = trackY + (trackH - thumbH) * scroll / maxScroll;
-			ui.g.fillRoundRect({box.right() - 20, trackY, 4, trackH}, 2, theme::border.withAlpha(0.6f));
-			ui.g.fillRoundRect({box.right() - 20, thumbY, 4, thumbH}, 2, theme::accent);
-		}
+		if (canScroll) scrollpane::drawBar(ui, barId, box, scroll, box.h, contentH);
 
 		drawBottomBar(ui);
 		if (backButton(ui)) app.pop();
@@ -413,7 +406,8 @@ private:
 	int wrappedW = -1, wrappedPt_ = 0;
 	Uint32 wrapMs_ = 0;
 	int wrapFrames_ = 0;
-	int scroll = 0;
+	scrollpane::State scroll_; // the description's
+	detailfocus::Description focus_;
 };
 } // namespace
 

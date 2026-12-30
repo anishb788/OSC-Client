@@ -76,7 +76,7 @@ public:
 				std::string label(1, shift ? (char)std::toupper((unsigned char)c) : c);
 				Rect r{kx + col * (kw + gap), ky + row * (kh + gap), kw, kh};
 				Id id = makeId("key", (uint32_t)c);
-				if (key(ui, id, r, label)) append(label);
+				if (key(ui, id, r, label) && append(label)) audio::play(audio::Sfx::Key); // a full query: append()'s Error alone
 				if (c == 'q') ui.setDefaultFocus(id);
 			}
 		}
@@ -84,18 +84,21 @@ public:
 		// Bottom row: five keys, each two letter-keys wide.
 		float wide = 2 * kw + gap;
 		float bx = kx;
-		if (key(ui, makeId("key:shift"), {bx, by, wide, kh}, trc("search.key.shift"), shift)) shift = !shift;
+		if (key(ui, makeId("key:shift"), {bx, by, wide, kh}, trc("search.key.shift"), shift)) { audio::play(audio::Sfx::Key); shift = !shift; }
 		bx += wide + gap;
-		if (key(ui, makeId("key:space"), {bx, by, wide, kh}, trc("search.key.space"))) append(" ");
+		if (key(ui, makeId("key:space"), {bx, by, wide, kh}, trc("search.key.space")) && append(" ")) audio::play(audio::Sfx::Key);
 		bx += wide + gap;
-		if (key(ui, makeId("key:del"), {bx, by, wide, kh}, trc("search.key.delete"))) erase();
+		if (key(ui, makeId("key:del"), {bx, by, wide, kh}, trc("search.key.delete"))) { audio::play(audio::Sfx::Key); erase(); }
 		bx += wide + gap;
-		if (key(ui, makeId("key:clear"), {bx, by, wide, kh}, trc("search.key.clear"))) { query.clear(); update(app); }
+		if (key(ui, makeId("key:clear"), {bx, by, wide, kh}, trc("search.key.clear"))) { audio::play(audio::Sfx::Key); query.clear(); update(app); }
 		bx += wide + gap;
-		// A button, not a key: it keeps the buttons' Select sound (H3 makes it the keyboard's OK).
+		// A button, not a key: it sounds as a button (H3 makes it the keyboard's OK), but only when the results open; with nothing
+		// to open, the Error sound is the only one. So its press is silent and the sound is played below.
+		ui.silenceNextActivation();
 		bool submit = pillButton(ui, makeId("key:go"), {bx, by, wide, kh}, tr("search.key.search"),
 		                         {.style = Pill::Primary, .icon = Icon::Search, .fontSize = textsize::pt(Role::Item),
 		                          .radius = 10}); // radius 10 like the other keys
+		const bool clickedGo = submit;
 		if (enterSubmits) submit = true;
 
 		if (dirty) update(app);
@@ -103,6 +106,7 @@ public:
 			if (query.empty() || results.empty()) {
 				audio::play(audio::Sfx::Error);
 			} else {
+				if (clickedGo) audio::play(audio::Sfx::Select); // Enter opens the results silently
 				openResults(app);
 			}
 		}
@@ -119,13 +123,13 @@ private:
 		app.push(makeListScreen(trf("search.results_title", {query}), [q = query](const Catalog& c) { return c.search(q); }, kSearchSorts, SortMode::Relevance));
 	}
 
-	// A keyboard key: a glossy rounded-rectangle button (pillButton, radius 10); `on` draws it latched (Shift). It sounds as a key, not as a button.
+	// A keyboard key: a glossy rounded-rectangle button (pillButton, radius 10); `on` draws it latched (Shift). Its press is silent: the
+	// caller plays the Key sound (not the buttons' Select), and leaves it out where the key is refused.
 	bool key(Ui& ui, Id id, Rect r, const std::string& label, bool on = false) {
 		ui.silenceNextActivation();
 		const bool pressed = pillButton(ui, id, r, label,
 		                  {.style = on ? Pill::Selected : Pill::Normal, .fontSize = textsize::pt(label.size() == 1 ? Role::Action : Role::Body), // a fixed grid: pillButton falls back to the Normal size where a label would be cut
 		                   .radius = 10});
-		if (pressed) audio::play(audio::Sfx::Key);
 		return pressed;
 	}
 

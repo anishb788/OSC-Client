@@ -21,6 +21,8 @@ using textsize::Role;
 namespace {
 using namespace settingsrows;
 
+constexpr float kArrowW = 36, kArrowH = 56; // the page arrows in the margins
+
 class MusicPickerScreen : public Screen {
 public:
 	void draw(App& app, Ui& ui) override {

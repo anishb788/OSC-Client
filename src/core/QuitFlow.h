@@ -61,6 +61,12 @@ inline Decision route(Source s, bool jobsActive, bool pending, bool questionOpen
 	return {Route::Ignore};
 }
 
+// An "Exit" button (the HOME menu's, the loading error screen's) asks the way a window close does. True: the press raises the stop
+// question, whose chime is then its only sound (no button Select).
+inline bool exitPressRaisesQuestion(bool jobsActive, bool pending) {
+	return route(Source::WindowClose, jobsActive, pending, false).route == Route::StopQuestion;
+}
+
 // How the app leaves once the wait is over (App::shutdown acts on it; pure so the decision is host-tested).
 //   Normal   (the install worker was joined): the whole teardown, then main() destroys the App (a logged step) and hands over
 //            (App::handOver(plan.end)): PowerOff -> platform::powerOff() and a wait (it returns on the Wii); otherwise handOver() returns and main()

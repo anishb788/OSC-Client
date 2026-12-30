@@ -398,18 +398,11 @@ SDL_Texture* Gfx::iconTexture(Icon kind, int size) {
 	float t = 0.085f * s;
 	switch (kind) {
 	case Icon::ChevronLeft:
-	case Icon::ChevronRight:
-	case Icon::ChevronUp:
-	case Icon::ChevronDown: {
+	case Icon::ChevronRight: {
 		V2 a = P(0.40f, 0.20f), m = P(0.66f, 0.50f), b = P(0.40f, 0.80f);
 		auto rot = [&](V2 v) -> V2 {
 			float x = v.x / s - 0.5f, y = v.y / s - 0.5f;
-			switch (kind) {
-			case Icon::ChevronLeft: return P(0.5f - x + 0.03f, 0.5f + y);
-			case Icon::ChevronUp: return P(0.5f + y, 0.5f - x + 0.03f);
-			case Icon::ChevronDown: return P(0.5f + y, 0.5f + x - 0.03f);
-			default: return P(0.5f + x - 0.03f, 0.5f + y);
-			}
+			return kind == Icon::ChevronLeft ? P(0.5f - x + 0.03f, 0.5f + y) : P(0.5f + x - 0.03f, 0.5f + y);
 		};
 		a = rot(a); m = rot(m); b = rot(b);
 		f = [=](float x, float y) { return std::min(segDist(x, y, a, m), segDist(x, y, m, b)) - t * 1.2f; };

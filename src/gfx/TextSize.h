@@ -63,7 +63,6 @@ inline int normalPt(int scaled) { return (int)std::lround((float)scaled / scale(
 inline int pt(Role r) { return (int)std::lround((float)basePt(r) * scale()); }
 
 // Sizes of the pictograms on buttons that carry no label (PillSpec::fontSize sizes the icon too, at 1.15 times). They are not text and do not scale.
-inline constexpr int kIconScroll = 13; // the small up / down arrows of Detail's description
 inline constexpr int kIconSmall = 16;  // icon capsules (Downloads' rows)
 inline constexpr int kIconArrow = 18;  // arrow buttons
 inline constexpr int kIconList = 22;   // the player's track list button

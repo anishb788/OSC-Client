@@ -2,8 +2,8 @@
 // The Settings screen (M4 Increment 4b), opened from the top bar's gear button (App::openSettings). The rows are plain data (ui/SettingsRows.h) laid
 // out by the pure layout code and drawn by settingRow, so a later setting (Help, Credits, the debug overlay, ...) is one more entry in rows_ and no
 // change to the drawing code. Today: Music (opens the player), Show apps on (applies at once), Check downloads (turning it off asks first), Text size
-// (applies on the next start), the two Catalog filters (applied on leaving), Debug overlay (applies at once), Reset to defaults (asks first), Help and Credits. Arrows in the right margin
-// scroll the list for a pointer. Leaving the screen
+// (applies on the next start), the two Catalog filters (applied on leaving), Debug overlay (applies at once), Reset to defaults (asks first), Help and Credits. A scroll bar in the right margin
+// (ui/ScrollPane.h) scrolls the list for a pointer. Leaving the screen
 // saves settings.ini through App::saveSettings(), which writes only when something changed.
 #include <algorithm>
 #include <cmath>
@@ -17,6 +17,7 @@
 #include "core/Version.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
+#include "ui/ScrollPane.h"
 #include "ui/SettingsRows.h"
 #include "ui/Widgets.h"
 
@@ -48,8 +49,9 @@ public:
 				// Applies at once: App::setAppsDevice() saves settings.ini and starts the re-scan (Home's My apps reads "Checking..." until it ends).
 				std::string why;
 				const auto r = app.setAppsDevice(to == AppsDev::Usb ? install::Device::Usb : install::Device::Sd, &why);
-				if (r == install::AppsDeviceSetting::SetResult::Refused) audio::play(audio::Sfx::Error);
+				audio::play(r == install::AppsDeviceSetting::SetResult::Refused ? audio::Sfx::Error : audio::Sfx::Select);
 			},
+			[] { audio::play(audio::Sfx::Error); },
 		}));
 		rows_.push_back(makeCheckDownloadsRow({
 			[&app] { return app.settings().checkDownloads; },
@@ -84,10 +86,10 @@ public:
 		// Rows, clipped to the band between the bars. With Large text a subtitle may take three lines, and its row is then taller.
 		if (textsize::large())
 			for (SettingRow& r : rows_) r.subtitleLines = settingRowSubtitleLines(ui, r, W - 2 * columnInset(W));
-		Layout lay = layout(rows_, W, H, shown_);
+		Layout lay = layout(rows_, W, H, scroll_.shown);
 		if (start_ == SettingsStart::End) { // dev screen "settingsend"
-			shown_ = target_ = lay.maxScroll;
-			lay = layout(rows_, W, H, shown_);
+			scroll_.shown = scroll_.target = lay.maxScroll;
+			lay = layout(rows_, W, H, scroll_.shown);
 			start_ = SettingsStart::Top;
 		}
 		const bool onTop = ui.onTop();
@@ -97,6 +99,12 @@ public:
 			if (returnTo_ && !ui.pointerMode()) ui.setFocus(returnTo_);
 			wasCovered_ = false;
 		}
+		// The scroll bar in the right margin. Its drag is taken before the rows are drawn, so they are under the pointer in the same frame.
+		const Id barId = makeId("settings:bar");
+		const Rect barCard = scrollBarCard(lay, W);
+		const float viewH = lay.viewBottom - lay.viewTop, before = scroll_.shown;
+		scroll_.barInput(ui, barId, barCard, viewH, lay.contentH, scrollPage(viewH));
+		if (scroll_.shown != before) lay = layout(rows_, W, H, scroll_.shown);
 		ui.g.pushClip({0, lay.viewTop, W, lay.viewBottom - lay.viewTop});
 		for (const Heading& h : lay.headings) sectionLabel(ui, h.x + 4, h.y + 4, sectionTitle(h.section));
 		const Rect band{0, lay.viewTop, W, lay.viewBottom - lay.viewTop}; // the pointer reaches a row only inside the band, not through a bar
@@ -111,27 +119,18 @@ public:
 			}
 		}
 		ui.g.popClip();
-		// The D-pad starts at the first row in view, so it never jumps back to the top after the arrows or the wheel moved the list.
+		scrollpane::drawBar(ui, barId, barCard, scroll_.shown, viewH, lay.contentH);
+		// The D-pad starts at the first row in view, so it never jumps back to the top after the bar or the wheel moved the list.
 		const int first = firstRowInView(lay);
 		if (first >= 0) ui.setDefaultFocus(makeId(rows_[first].id, kRowIdSalt));
 
-		// Scrolling: the arrows (pointer only) and the wheel move it; the D-pad keeps the focused row in view (never when the pointer moved the
+		// Scrolling: the bar (pointer only) and the wheel move it; the D-pad keeps the focused row in view (never when the pointer moved the
 		// focus, or the list would slide under a pointer at rest).
-		const ScrollArrows arrows = scrollArrows(W, H, target_, lay.maxScroll);
-		if (arrows.showUp) {
-			ui.pointerOnlyNext();
-			if (arrowButton(ui, makeId("settings:up"), arrows.up, Icon::ChevronUp)) target_ = arrowScroll(target_, -1, lay.maxScroll);
-		}
-		if (arrows.showDown) {
-			ui.pointerOnlyNext();
-			if (arrowButton(ui, makeId("settings:down"), arrows.down, Icon::ChevronDown)) target_ = arrowScroll(target_, 1, lay.maxScroll);
-		}
-		if (ui.wheel()) target_ = std::clamp(target_ - 60.0f * (float)ui.wheel(), 0.0f, lay.maxScroll);
+		if (ui.wheel()) scroll_.target = std::clamp(scroll_.target - 60.0f * (float)ui.wheel(), 0.0f, lay.maxScroll);
 		const bool dpad = onTop && (ui.in.repeat & BTN_DIRS);
-		if (focusedNow >= 0 && (focusedNow != focused_ || dpad) && !ui.pointerMode()) target_ = scrollToReveal(rows_, W, H, target_, focusedNow);
+		if (focusedNow >= 0 && (focusedNow != focused_ || dpad) && !ui.pointerMode()) scroll_.target = scrollToReveal(rows_, W, H, scroll_.target, focusedNow);
 		focused_ = focusedNow;
-		shown_ = approach(shown_, target_, theme::anim::kScrollRate, ui.dt);
-		if (std::abs(shown_ - target_) < 0.3f) shown_ = target_;
+		scroll_.ease(ui.dt);
 		if (start_ == SettingsStart::Reset && onTop) { // dev screen "settingsreset"
 			start_ = SettingsStart::Top;
 			askReset(app);
@@ -196,7 +195,7 @@ private:
 	Id returnTo_ = 0;                                                    // the row last focused, focused again when this screen is uncovered
 	bool wasCovered_ = false;
 	bool openedDialog_ = false;                                          // a row opened a dialog in this frame
-	float shown_ = 0, target_ = 0;
+	scrollpane::State scroll_;
 };
 } // namespace
 

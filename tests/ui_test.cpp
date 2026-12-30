@@ -8,6 +8,9 @@
 #include "Check.h"
 #include "audio/Audio.h"
 #include "ui/Anim.h"
+#include "ui/DetailFocus.h"
+#include "ui/DetailLayout.h"
+#include "ui/ScrollPane.h"
 #include "ui/Transition.h"
 #include "ui/Ui.h"
 
@@ -358,6 +361,155 @@ void testSquash() {
 	c.ui.clearPress();
 	CHECK(c.ui.squash(c.id[0]) == 0);
 }
+// M5 H5a: a grab (the scroll bar's thumb) keeps the focus while A is down, wherever the pointer goes, and ends on release, when the item is gone,
+// when input is off and when a dialog opens.
+void testGrab() {
+	Fixture f;
+	const Id bar = makeId("t:bar"), other = makeId("t:other");
+	const Rect barR{600, 100, 28, 300}, otherR{100, 100, 100, 40};
+	bool drawBarItem = true, clicked = false;
+	auto frame = [&](const Input& in) {
+		f.ui.beginFrame(in, 1.0f / 60);
+		clicked = f.ui.item(other, otherR);
+		if (drawBarItem) {
+			f.ui.pointerOnlyNext();
+			if (f.ui.item(bar, barR)) f.ui.grab(bar);
+		}
+	};
+	auto press = [&] {
+		frame(f.base(610, 150, true));
+		Input in = f.base(610, 150, false);
+		in.pressed = in.held = BTN_CONFIRM;
+		frame(in);
+		CHECK(f.ui.grabbed(bar) && f.ui.focused(bar) && !f.ui.grabbed(other));
+	};
+	auto held = [&](float x, float y) {
+		Input in = f.base(x, y, true);
+		in.held = BTN_CONFIRM;
+		return in;
+	};
+	press();
+	frame(held(150, 120)); // over the other item
+	CHECK(f.ui.grabbed(bar) && f.ui.focused(bar) && !clicked);
+	Input dpad = held(150, 120);
+	dpad.pressed = dpad.repeat = BTN_DOWN;
+	frame(dpad);
+	CHECK(f.ui.focused(bar) && f.ui.pointerMode() && f.ui.unhandledNav() == 0);
+	Input off = held(150, 120); // the pointer leaves the screen
+	off.pointerValid = off.pointerMoved = false;
+	frame(off);
+	CHECK(f.ui.grabbed(bar) && f.ui.focused(bar));
+	frame(f.base(150, 120, false)); // released, the pointer not moving: what is under it takes the focus at once
+	CHECK(!f.ui.grabbed(bar) && f.ui.focused(other));
+	Input click = f.base(150, 120, false);
+	click.pressed = click.held = BTN_CONFIRM;
+	frame(click);
+	CHECK(clicked);
+
+	press();
+	drawBarItem = false;
+	frame(held(610, 150)); // drawn last frame: still held
+	frame(held(610, 150));
+	CHECK(!f.ui.grabbed(bar));
+	drawBarItem = true;
+
+	press();
+	f.ui.inputEnabled = false;
+	frame(held(610, 150));
+	CHECK(!f.ui.grabbed(bar));
+	f.ui.inputEnabled = true;
+
+	press();
+	f.ui.setModalDepth(1);
+	frame(held(610, 150));
+	CHECK(!f.ui.grabbed(bar));
+	f.ui.setModalDepth(0);
+}
+
+// M5 H5b: the D-pad on Detail (ui/DetailFocus.h): Right from Download and from Delete, Left back to where it came from, and Up / Down leaving the
+// scrolled description only at an end and only on a fresh press.
+struct DetailFixture {
+	Fixture f;
+	detailfocus::Description focus;
+	const Id top = makeId("d:top"), dl = makeId("d:download"), del = makeId("d:delete"), panel = makeId("d:panel"), back = makeId("d:back");
+	bool hasDelete = true;
+	float scroll = 0, maxScroll = 100;
+	uint32_t nav = 0;
+	void frame(uint32_t pressed, uint32_t repeat) {
+		Input in;
+		in.pressed = pressed;
+		in.repeat = repeat;
+		f.ui.beginFrame(in, 1.0f / 60);
+		f.ui.item(top, {560, 8, 40, 40});
+		f.ui.item(dl, {24, 250, 200, 54});
+		if (hasDelete) f.ui.item(del, {24, 340, 200, 44});
+		f.ui.item(panel, {260, 260, 356, 140});
+		f.ui.item(back, {24, 430, 130, 40});
+		f.ui.setDefaultFocus(dl);
+		nav = f.ui.unhandledNav();
+		if ((nav & BTN_UP) && f.ui.focused(panel)) scroll = std::max(0.0f, scroll - 50);
+		if ((nav & BTN_DOWN) && f.ui.focused(panel)) scroll = std::min(maxScroll, scroll + 50);
+		focus.link(f.ui, panel, dl, hasDelete ? del : 0, scroll, maxScroll);
+	}
+	void press(uint32_t b) { frame(b, b); frame(0, 0); }
+	void hold(uint32_t b) { frame(0, b); frame(0, 0); } // an auto-repeat
+};
+
+void testDetailFocus() {
+	DetailFixture d;
+	d.frame(0, 0);
+	d.press(BTN_RIGHT); // the D-pad appears on Download
+	CHECK(d.f.ui.focused(d.dl));
+	d.press(BTN_RIGHT);
+	CHECK(d.f.ui.focused(d.panel));
+	d.press(BTN_LEFT);
+	CHECK(d.f.ui.focused(d.dl));
+	d.press(BTN_DOWN);
+	CHECK(d.f.ui.focused(d.del));
+	d.press(BTN_RIGHT);
+	CHECK(d.f.ui.focused(d.panel));
+	d.press(BTN_LEFT);
+	CHECK(d.f.ui.focused(d.del));
+	d.press(BTN_RIGHT);
+
+	// Down: a press scrolls, holding it reaches the end and stays; only a new press leaves.
+	d.press(BTN_DOWN);
+	CHECK(d.f.ui.focused(d.panel) && d.scroll == 50);
+	for (int i = 0; i < 5; i++) d.hold(BTN_DOWN);
+	CHECK(d.f.ui.focused(d.panel) && d.scroll == 100);
+	d.press(BTN_DOWN);
+	CHECK(!d.f.ui.focused(d.panel));
+	// Up, the same.
+	d.f.ui.setFocus(d.panel);
+	d.frame(0, 0);
+	d.press(BTN_UP);
+	for (int i = 0; i < 5; i++) d.hold(BTN_UP);
+	CHECK(d.f.ui.focused(d.panel) && d.scroll == 0);
+	d.press(BTN_UP);
+	CHECK(d.f.ui.focused(d.top));
+
+	// Without Delete, Left is Download even after the D-pad was on Delete.
+	d.hasDelete = false;
+	d.f.ui.setFocus(d.panel);
+	d.frame(0, 0);
+	d.press(BTN_LEFT);
+	CHECK(d.f.ui.focused(d.dl));
+}
+
+// M5 H5b: Large text's one-line description panel (52 px, lines 26 px apart) still scrolls, and no D-pad or wheel step jumps over a line.
+void testOneLinePanelScroll() {
+	const float viewH = 52, lineH = 26;
+	const float contentH = detaillayout::descriptionHeight(8, lineH, viewH), maxScroll = contentH - viewH;
+	CHECK(maxScroll > 0);
+	CHECK(scrollpane::moved(0, maxScroll, viewH, lineH, BTN_DOWN, 0, 0) == lineH);
+	CHECK(scrollpane::moved(lineH * 2, maxScroll, viewH, lineH, BTN_UP, 0, 0) == lineH);
+	CHECK(scrollpane::moved(0, maxScroll, viewH, lineH, 0, 0, -1) == lineH);
+	CHECK(scrollpane::moved(lineH * 3, maxScroll, viewH, lineH, 0, 0, 2) == lineH);
+	CHECK(scrollpane::moved(0, maxScroll, viewH, lineH, 0, BTN_PLUS, 0) == lineH);
+	// A tall panel keeps two and three lines.
+	CHECK(scrollpane::moved(0, 1000, 300, 20, BTN_DOWN, 0, 0) == 40 && scrollpane::moved(0, 1000, 300, 20, 0, 0, -1) == 60);
+}
+
 } // namespace
 
 int main() {
@@ -376,5 +528,8 @@ int main() {
 	testJitterKeepsDpadFocus();
 	testMoveJustPastDeadZone();
 	testNoPointerStillAnchorsFar();
+	testGrab();
+	testDetailFocus();
+	testOneLinePanelScroll();
 	return checkReport("ui_test");
 }

@@ -1495,6 +1495,7 @@ void App::openExitMenu() {
 		if (jobsActive()) askStopQuestion();
 		else beginQuit(quitflow::Kind::Quit);
 	};
+	d.ownSound = [this](int i) { return i == 1 && quitWouldAsk(); };
 	audio::play(audio::Sfx::Home);
 	showDialog(std::move(d));
 }
@@ -2309,6 +2310,7 @@ void App::drawDialog() {
 		Id id = makeId("dialog:button", (uint32_t)i + d.idBase);
 		Pill style = i == d.destructiveIndex ? Pill::Destructive : i == d.primaryIndex ? Pill::Primary : Pill::Normal;
 		const Rect br = stack ? Rect{bx, by + i * 56, bw, 46} : Rect{bx + i * (bw + 16), by, bw, 46};
+		if (d.ownSound && d.ownSound(i)) ui.silenceNextActivation();
 		if (pillButton(ui, id, br, d.buttons[i], {.style = style, .fontSize = at(textsize::pt(Role::Emphasis))})) chosen = i;
 		if (i != start) continue;
 		ui.setDefaultFocus(id);

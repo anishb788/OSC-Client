@@ -20,6 +20,7 @@
 #include "gfx/Theme.h"
 #include "net/NetSelfTest.h"
 #include "platform/Platform.h"
+#include "ui/ScrollPane.h"
 #include "ui/Widgets.h"
 
 using textsize::Role;
@@ -216,6 +217,12 @@ private:
 		if (ui.pressed(BTN_MINUS)) scroll_ += visible - 1; // older
 		if (ui.pressed(BTN_PLUS)) scroll_ -= visible - 1;  // newer
 		scroll_ = std::clamp(scroll_ - ui.wheel() * 3, 0, maxScroll);
+		// The scroll bar works in pixels from the top; the log is kept in lines back from the newest.
+		const float viewH = visible * lh, contentH = (visible + maxScroll) * lh;
+		const Id barId = makeId("nettest:bar");
+		bar_.shown = bar_.target = (maxScroll - scroll_) * lh;
+		bar_.barInput(ui, barId, box, viewH, contentH, scrollpane::pageStep(viewH, lh));
+		scroll_ = std::clamp(maxScroll - (int)std::lround(bar_.target / lh), 0, maxScroll);
 		const int first = std::max(0, (int)lines.size() - visible - scroll_);
 
 		ui.g.pushClip(box.inset(3));
@@ -228,6 +235,7 @@ private:
 			ui.t.drawIn(Font::Medium, fs, l, {box.x + 10, box.y + 6 + i * lh, box.w - 20, lh}, c);
 		}
 		ui.g.popClip();
+		scrollpane::drawBar(ui, barId, box, (maxScroll - scroll_) * lh, viewH, contentH);
 		if (scroll_ > 0)
 			ui.t.drawIn(Font::Bold, textsize::pt(Role::Micro), "(scrolled back: press + for newer)", {box.x, box.bottom() - 18, box.w - 12, 16},
 			            theme::accentDark, Align::Right);
@@ -238,6 +246,7 @@ private:
 	int running_ = -1;
 	bool quitting_ = false;
 	int scroll_ = 0;
+	scrollpane::State bar_; // the bar's grab
 	std::string logName_; // the current / last per-test log, shown in the status line
 };
 

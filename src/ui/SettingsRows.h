@@ -53,6 +53,7 @@ struct SettingRow {
 	int subtitleLines = 2;                   // the most lines the subtitle may take: 2, or 3 where Large text needs it (the screen sets it; rowHeight follows)
 	// Navigate:
 	std::function<void()> action;
+	bool ownPressSound = false;              // the press itself is silent: what `toggle` / `action` does makes the sound
 
 	// What A or a click does: a Switch toggles, a Cycler takes the next choice, a Navigate runs `action`; a Stepper does nothing (it has no "next").
 	// An empty std::function is skipped, never thrown. A disabled Cycler does not change (see adjust); call the others only when the row is enabled
@@ -127,17 +128,11 @@ Layout layout(const std::vector<SettingRow>& rows, float W, float H, float scrol
 // already is. Clamped. An index out of range returns the clamped `scroll`.
 float scrollToReveal(const std::vector<SettingRow>& rows, float W, float H, float scroll, int index);
 
-// The on-screen scroll arrows (M4 Increment 6), so a pointer alone reaches every row: capsules in the right margin, at the top and the bottom of
-// the band, each shown only while the list can scroll that way. One press scrolls three rows.
-inline constexpr float kArrowW = 36, kArrowH = 56, kArrowStep = 3 * (kRowH + kRowGap);
-inline float arrowStepPx() { return 3 * (textsize::box(kRowH, kRowLargeH) + kRowGap); }
-struct ScrollArrows {
-	Rect up, down;
-	bool showUp = false, showDown = false;
-};
-ScrollArrows scrollArrows(float W, float H, float scroll, float maxScroll);
-// `scroll` after a press of the up (dir < 0) or down (dir > 0) arrow, clamped.
-float arrowScroll(float scroll, int dir, float maxScroll);
+// The scroll bar of the Settings list (M5 H5b, ui/ScrollPane.h): the "card" it sits on the right edge of. The bar is as far from the screen's edge as on the
+// text cards, and further right only where the rows reach its hit area (4:3 with Large text).
+Rect scrollBarCard(const Layout& lay, float W);
+// One view towards a click on the bar's track: the view less one row.
+float scrollPage(float viewH);
 // The first row lying wholly inside the band (else the first row), or -1 with no rows: where the D-pad starts after the list was scrolled.
 int firstRowInView(const Layout& lay);
 
@@ -180,7 +175,8 @@ bool appsDeviceCanSwitch(const AppsDeviceView& v);
 std::string appsDeviceSubtitle(const AppsDeviceView& v);
 struct AppsDeviceHooks {
 	std::function<AppsDeviceView()> view;
-	std::function<void(AppsDev)> switchTo;   // called with the target; the caller reports a refusal
+	std::function<void(AppsDev)> switchTo;   // called with the target; the caller sounds the result (the row's press is silent)
+	std::function<void()> refused = {};      // the row was pressed but can no longer switch (a job started in the same moment)
 };
 SettingRow makeAppsDeviceRow(AppsDeviceHooks h);
 

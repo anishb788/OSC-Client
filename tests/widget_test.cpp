@@ -941,7 +941,7 @@ void testStepAndCycle() {
 		CHECK(!settingRow(env.ui, a, r1, step)); // never asks the screen to activate
 		CHECK(!settingRow(env.ui, b, r2, cyc));
 		env.ui.pointerOnlyNext();
-		if (arrowButton(env.ui, c, arrow, Icon::ChevronUp)) arrowHit = true;
+		if (arrowButton(env.ui, c, arrow, Icon::ChevronRight)) arrowHit = true;
 		env.ui.setDefaultFocus(a);
 		env.t.endFrame();
 	};
@@ -1260,6 +1260,214 @@ void testDetailDeleteFailures() {
 	std::vector<install::CaptionLine> caption{{"v0.0.1 installed"}};
 	detaillayout::addLabelLine(caption, "Update to v1.2.1", false);
 	CHECK(caption.size() == 2 && caption[0].text == "Update to v1.2.1");
+}
+
+// M5 H5a: the scroll bar's geometry at 640 and 854: thumb size and place, no bar when nothing scrolls, the hit area, drag and track click.
+void testScrollBarGeometry() {
+	using namespace scrollpane;
+	for (float W : {640.0f, 854.0f}) {
+		const Rect card{254, 76, W - 254 - theme::margin, 480 - 80 - 76};
+		const float viewH = card.h - 20, contentH = viewH * 4;
+		const Bar b = barGeom(card, 0, viewH, contentH);
+		CHECK(b.shows() && b.maxScroll == contentH - viewH);
+		CHECK(b.track.y == card.y + kTrackPad && b.track.h == card.h - 2 * kTrackPad && b.track.w == kBarW);
+		CHECK(std::abs(b.thumb.h - b.track.h / 4) < 0.01f && b.thumb.y == b.track.y);
+		CHECK(std::abs(barGeom(card, b.maxScroll, viewH, contentH).thumb.bottom() - b.track.bottom()) < 0.01f);
+		CHECK(std::abs(barGeom(card, b.maxScroll / 2, viewH, contentH).thumb.cy() - b.track.cy()) < 0.01f);
+		CHECK(barGeom(card, 0, viewH, viewH * 1000).thumb.h == kMinThumb);
+		// The hit area: wider than the widened bar, the same at both widths, clear of the text column and on the screen.
+		const Bar wide = barGeom(card, 0, viewH, contentH, kBarWideW);
+		CHECK(b.hit.w == kBarHitW && wide.hit.x == b.hit.x && wide.hit.h == b.hit.h);
+		CHECK(wide.thumb.x >= b.hit.x && wide.thumb.right() <= b.hit.right() && wide.thumb.right() <= card.right());
+		CHECK(b.hit.right() <= W && b.hit.x >= card.right() - 14 - 8 - 2);
+		CHECK(besideBar(card).right() == b.hit.x && besideBar(card).x == card.x);
+		// Nothing to scroll: no bar.
+		for (float content : {viewH, viewH - 40, 0.0f}) {
+			const Bar none = barGeom(card, 0, viewH, content);
+			CHECK(!none.shows() && none.hit.w == 0 && none.thumb.h == 0);
+		}
+		// Drag: the pointer's travel maps to the scroll, from where the thumb was taken, and clamps.
+		const float grab = 5, travel = b.track.h - b.thumb.h;
+		CHECK(dragScroll(b, b.track.y + grab, grab) == 0);
+		CHECK(std::abs(dragScroll(b, b.track.y + grab + travel / 2, grab) - b.maxScroll / 2) < 0.01f);
+		CHECK(dragScroll(b, 1e5f, grab) == b.maxScroll && dragScroll(b, -1e5f, grab) == 0);
+		// Track click: a page toward the click, clamped.
+		const Bar mid = barGeom(card, b.maxScroll / 2, viewH, contentH);
+		const float page = pageStep(viewH, 20);
+		CHECK(page == viewH - 30 && pageStep(40, 30) == 30);
+		CHECK(pageToward(mid, b.maxScroll / 2, mid.track.bottom() - 1, page) == b.maxScroll / 2 + page);
+		CHECK(pageToward(mid, b.maxScroll / 2, mid.track.y + 1, page) == b.maxScroll / 2 - page);
+		CHECK(pageToward(mid, 10, mid.track.y, page) == 0 && pageToward(mid, b.maxScroll - 10, mid.track.bottom(), page) == b.maxScroll);
+		CHECK(onThumb(mid, mid.thumb.y - kThumbSlack) && onThumb(mid, mid.thumb.bottom()) && !onThumb(mid, mid.thumb.y - kThumbSlack - 1));
+	}
+	// A very short card (Detail's one-line panel): the track keeps room to travel.
+	const Bar small = barGeom({300, 300, 300, 52}, 0, 52, 120);
+	CHECK(small.track.h - small.thumb.h >= 20);
+	// Detail's description: scrolls only when the lines do not fit, and a panel too short for a line still scrolls two.
+	CHECK(detaillayout::descriptionHeight(3, 20, 100) == 100 && detaillayout::descriptionHeight(10, 20, 100) == 220);
+	CHECK(detaillayout::descriptionHeight(1, 24, 40) == 40 && detaillayout::descriptionHeight(2, 24, 40) == 68);
+}
+
+// M5 H5a: the bar's input and drawing: press and drag, a track click, the widening, and nothing when nothing scrolls.
+void testScrollBarControl() {
+	using namespace scrollpane;
+	Env env;
+	State st;
+	const Rect card{254, 76, 362, 324};
+	const float viewH = 304;
+	float contentH = 1304;
+	const Id id = makeId("test:bar");
+	auto frame = [&](const Input& in) {
+		env.ui.beginFrame(in, 1.0f / 60);
+		SDL_SetRenderDrawColor(env.r, 255, 255, 255, 255);
+		SDL_RenderClear(env.r);
+		st.barInput(env.ui, id, card, viewH, contentH, pageStep(viewH, 20));
+		const float off = st.update(env.ui, contentH - viewH, viewH, 20, false);
+		drawBar(env.ui, id, card, off, viewH, contentH);
+		env.t.endFrame();
+	};
+	auto held = [&](float x, float y) {
+		Input in = env.pointerAt(x, y, true);
+		in.held = BTN_CONFIRM;
+		return in;
+	};
+	// How many pixels wide the bar is on a row across the track.
+	auto width = [&](int y) {
+		int n = 0;
+		for (int x = (int)card.right() - 24; x < (int)card.right(); x++) {
+			const Uint8* p = static_cast<const Uint8*>(env.s->pixels) + y * env.s->pitch + x * 4;
+			if (p[0] != 255 || p[1] != 255 || p[2] != 255) n++;
+		}
+		return n;
+	};
+	const Bar b = barGeom(card, 0, viewH, contentH);
+	const float cx = card.right() - kBarFromRight, ty = b.thumb.y + 10;
+	const int row = (int)b.track.cy();
+	for (int i = 0; i < 3; i++) frame(env.pointerAt(5, 5, i == 0));
+	CHECK(width(row) == (int)kBarW); // thin at rest
+	for (int i = 0; i < 60; i++) frame(env.pointerAt(cx - 12, 300, true)); // over the hit area, off the drawn bar
+	CHECK(width(row) == (int)kBarWideW);
+	for (int i = 0; i < 60; i++) frame(env.pointerAt(5, 5, true));
+	CHECK(width(row) == (int)kBarW);
+
+	// Press on the thumb and drag: the content follows at once, past the ends it clamps, and the bar stays wide off its hit area.
+	frame(env.pointerAt(cx, ty, true));
+	Input down = held(cx, ty);
+	down.pressed = BTN_CONFIRM;
+	frame(down);
+	CHECK(env.ui.grabbed(id) && st.target == 0);
+	const float travel = b.track.h - b.thumb.h;
+	frame(held(cx - 300, ty + travel / 2));
+	CHECK(std::abs(st.shown - b.maxScroll / 2) < 0.5f && st.shown == st.target);
+	for (int i = 0; i < 60; i++) frame(held(cx - 300, ty + travel / 2));
+	CHECK(width(row) >= (int)kBarWideW);
+	frame(held(cx, 2000));
+	CHECK(st.shown == b.maxScroll);
+	frame(held(cx, -2000));
+	CHECK(st.shown == 0);
+	frame(env.pointerAt(cx, 200, true)); // released: moving on does nothing
+	frame(env.pointerAt(cx, 300, true));
+	CHECK(!env.ui.grabbed(id) && st.target == 0);
+
+	// A click on the track below the thumb pages once, eased; holding it does not repeat.
+	Input click = held(cx, b.track.bottom() - 4);
+	click.pressed = BTN_CONFIRM;
+	frame(click);
+	const float page = pageStep(viewH, 20);
+	CHECK(st.target == page && st.shown > 0 && st.shown < page && !env.ui.grabbed(id));
+	for (int i = 0; i < 60; i++) frame(held(cx, b.track.bottom() - 4));
+	CHECK(st.target == page && st.shown == page);
+
+	// Nothing to scroll: nothing drawn, nothing to press.
+	contentH = viewH;
+	st.reset();
+	for (int i = 0; i < 3; i++) frame(env.pointerAt(cx, 200, true));
+	CHECK(width(row) == 0 && !env.ui.focused(id));
+}
+
+// M5 H5: one press, at most one sound. The Back pill, the page arrows and the scroll bar play nothing of their own: App::pop plays Back, the page
+// turn plays Page, and scrolling is silent. A button that opens or does something still plays Select.
+void testOneSoundPerPress() {
+	Env env;
+	scrollpane::State st;
+	const Id barId = makeId("test:bar");
+	const Rect card{254, 76, 362, 324}, arrow{4, 200, 40, 60}, arrow2{50, 200, 40, 60}, plain{100, 100, 160, 44};
+	bool activated = false;
+	auto frame = [&](const Input& in, int which) {
+		env.ui.beginFrame(in, 1.0f / 60);
+		bool a = false;
+		if (which == 0) a = backButton(env.ui);
+		if (which == 1) a = arrowButton(env.ui, makeId("test:prev"), arrow, Icon::ChevronLeft);
+		if (which == 2) a = arrowButton(env.ui, makeId("test:next"), arrow2, Icon::ChevronRight);
+		if (which == 3) st.barInput(env.ui, barId, card, 304, 1304, 270);
+		if (which == 4 || which == 5) a = pillButton(env.ui, makeId("test:plain"), plain, "Open", {});
+		if (which == 5) st.barInput(env.ui, barId, card, 304, 1304, 270);
+		activated = activated || a;
+		env.t.endFrame();
+	};
+	// The sounds of the press frame alone (moving onto a widget has its own tick, a frame or more before).
+	auto press = [&](int which, float x, float y) {
+		for (int i = 0; i < 3; i++) frame(env.pointerAt(x, y, i == 0), which);
+		Input in = env.pointerAt(x, y, false);
+		in.pressed = in.held = BTN_CONFIRM;
+		activated = false;
+		audio::gPlays = 0;
+		frame(in, which);
+		const int n = audio::gPlays;
+		for (int i = 0; i < 3; i++) frame(env.pointerAt(x, y, false), which); // released where it was pressed: nothing more
+		CHECK(audio::gPlays == n);
+		return n;
+	};
+	CHECK(press(0, theme::margin + 20, kH - theme::bottomBarH + 30) == 0 && activated);
+	CHECK(press(1, arrow.cx(), arrow.cy()) == 0 && activated);
+	CHECK(press(2, arrow2.cx(), arrow2.cy()) == 0 && activated);
+	const float cx = card.right() - scrollpane::kBarFromRight;
+	CHECK(press(3, cx, card.y + 30) == 0 && st.target == 0);    // the thumb
+	CHECK(press(3, cx, card.bottom() - 20) == 0 && st.target == 270); // the track
+	CHECK(press(4, plain.cx(), plain.cy()) == 1 && activated && audio::gLastSfx == audio::Sfx::Select);
+
+	// The thumb dragged off the bar and released over another item: one hover tick, as for any pointer move onto it.
+	{
+		st.reset();
+		for (int i = 0; i < 3; i++) frame(env.pointerAt(cx, card.y + 30, i == 0), 5);
+		Input in = env.pointerAt(cx, card.y + 30, false);
+		in.pressed = in.held = BTN_CONFIRM;
+		frame(in, 5);
+		CHECK(env.ui.grabbed(barId));
+		Input drag = env.pointerAt(plain.cx(), plain.cy(), true);
+		drag.held = BTN_CONFIRM;
+		frame(drag, 5);
+		audio::gPlays = 0;
+		for (int i = 0; i < 3; i++) frame(env.pointerAt(plain.cx(), plain.cy(), false), 5);
+		CHECK(!env.ui.grabbed(barId) && env.ui.focused(makeId("test:plain")) && audio::gPlays == 1 && audio::gLastSfx == audio::Sfx::Hover);
+	}
+
+	// "Show apps on" refused because a job started between the press and the switch: the Error sound alone. A switch that goes
+	// through sounds once too (here the hook plays Select, as SettingsScreen's does).
+	using namespace settingsrows;
+	bool busy = false, startJob = false;
+	const SettingRow apps = makeAppsDeviceRow({
+		[&] { AppsDeviceView v; v.resolved = AppsDev::Sd; v.sdMounted = v.usbMounted = true; v.busy = busy; return v; },
+		[](AppsDev) { audio::play(audio::Sfx::Select); },
+		[] { audio::play(audio::Sfx::Error); },
+	});
+	const Rect rowRect{120, 84, 400, 76};
+	auto rowPress = [&] {
+		for (int i = 0; i < 3; i++) { env.ui.beginFrame(env.pointerAt(rowRect.cx(), rowRect.cy(), i == 0), 1.0f / 60); settingRow(env.ui, makeId("test:apps"), rowRect, apps); env.t.endFrame(); }
+		Input in = env.pointerAt(rowRect.cx(), rowRect.cy(), false);
+		in.pressed = in.held = BTN_CONFIRM;
+		audio::gPlays = 0;
+		env.ui.beginFrame(in, 1.0f / 60);
+		const bool act = settingRow(env.ui, makeId("test:apps"), rowRect, apps);
+		if (startJob) busy = true;
+		if (act) apps.activate();
+		env.t.endFrame();
+		CHECK(act);
+		return audio::gPlays;
+	};
+	CHECK(rowPress() == 1 && audio::gLastSfx == audio::Sfx::Select);
+	startJob = true;
+	CHECK(rowPress() == 1 && audio::gLastSfx == audio::Sfx::Error);
 }
 
 void testDetailChips() {
@@ -1681,6 +1889,9 @@ int main() {
 	testReplaceLargeNeverRefusesMore();
 	testDetailFailures();
 	testDetailDeleteFailures();
+	testScrollBarGeometry();
+	testScrollBarControl();
+	testOneSoundPerPress();
 	testDetailChips();
 	testUpdateLabel();
 	testTextSizeRowHeight();

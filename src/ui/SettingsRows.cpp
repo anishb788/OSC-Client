@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ui/SettingsRows.h"
+#include "ui/ScrollPane.h"
 
 #include <algorithm>
 #include <cmath>
@@ -121,9 +122,11 @@ SettingRow makeAppsDeviceRow(AppsDeviceHooks h) {
 	r.switchLabel = [view] { return view().resolved == AppsDev::Usb ? trc("settings.apps.usb") : trc("settings.apps.sd"); };
 	r.labelW = textsize::box(kSwitchLabelWideW, 100);
 	r.enabled = [view] { return appsDeviceCanSwitch(view()); };
+	r.ownPressSound = true; // Select or Error, by what becomes of the switch
 	r.toggle = [h, view] {
 		const AppsDeviceView v = view();
-		if (appsDeviceCanSwitch(v) && h.switchTo) h.switchTo(appsDeviceTarget(v)); // busy or no other device: nothing is asked of App
+		if (!appsDeviceCanSwitch(v)) { if (h.refused) h.refused(); } // busy or no other device: nothing is asked of App
+		else if (h.switchTo) h.switchTo(appsDeviceTarget(v));
 	};
 	return r;
 }
@@ -228,19 +231,14 @@ int clickDelta(const SettingRow& row, const Rect& card, float px, float py) {
 	return 0;
 }
 
-ScrollArrows scrollArrows(float W, float H, float scroll, float maxScroll) {
-	ScrollArrows a;
-	const float x = std::round(W - columnInset(W) / 2 - kArrowW / 2);
-	a.up = {x, (float)theme::topBarH + 8, kArrowW, kArrowH};
-	a.down = {x, H - (float)theme::bottomBarH - 8 - kArrowH, kArrowW, kArrowH};
-	a.showUp = scroll > 0.5f;
-	a.showDown = scroll < maxScroll - 0.5f;
-	return a;
+Rect scrollBarCard(const Layout& lay, float W) {
+	const float cx = std::max(W - (float)theme::margin - scrollpane::kBarFromRight, lay.colX + lay.colW + scrollpane::kBarHitW / 2);
+	return {0, lay.viewTop, cx + scrollpane::kBarFromRight, lay.viewBottom - lay.viewTop};
 }
 
-float arrowScroll(float scroll, int dir, float maxScroll) {
-	const float step = arrowStepPx();
-	return std::clamp(scroll + (dir < 0 ? -step : step), 0.0f, std::max(0.0f, maxScroll));
+float scrollPage(float viewH) {
+	const float pitch = textsize::box(kRowH, kRowLargeH) + kRowGap;
+	return std::max(pitch, viewH - pitch);
 }
 
 int firstRowInView(const Layout& lay) {

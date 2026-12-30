@@ -23,7 +23,7 @@ const Ui::Item* Ui::findPrev(Id id) const {
 
 const Ui::Link* Ui::findLink(Id from, uint32_t dir) const {
 	for (const Link& l : prevLinks)
-		if (l.from == from && (dir & l.dir)) return &l;
+		if (l.from == from && (dir & l.dir) && !(l.repeatOnly && (in.pressed & dir))) return &l;
 	return nullptr;
 }
 
@@ -44,11 +44,22 @@ void Ui::beginFrame(const Input& input, float frameDt) {
 	// the other layer, and the layer that is now live sets its own while drawing this frame.
 	if (modal != activeLayer) { activeLayer = modal; clearFocus(); }
 
+	// Released: what is under the pointer takes the focus here, not later in item(), so that a release over the grabbed item keeps its focus
+	// without a second hover tick (lastFocus would have seen nothing for a frame), and one over another item ticks like any pointer move.
+	if (grabbed_ && !(in.held & BTN_CONFIRM)) {
+		grabbed_ = 0;
+		focus = 0;
+		if (usePointer && in.pointerValid)
+			for (auto it = prevItems.rbegin(); it != prevItems.rend(); ++it)
+				if (it->layer == activeLayer && it->hit.contains(in.px, in.py)) { focus = it->id; break; }
+	}
+	if (grabbed_ && (!inputEnabled || !findPrev(grabbed_))) grabbed_ = 0;
+
 	if (!inputEnabled) return;
 
 	// Pointer movement takes over focus (after a small dead zone, so IR jitter
 	// does not steal focus from the D-pad).
-	bool pointerTakesOver = in.pointerMoved &&
+	bool pointerTakesOver = !grabbed_ && in.pointerMoved &&
 		(usePointer || std::hypot(in.px - anchorX, in.py - anchorY) > 8.0f);
 	if (pointerTakesOver) {
 		usePointer = true;
@@ -56,12 +67,12 @@ void Ui::beginFrame(const Input& input, float frameDt) {
 		for (auto it = prevItems.rbegin(); it != prevItems.rend(); ++it) {
 			if (it->layer == activeLayer && it->hit.contains(in.px, in.py)) { focus = it->id; break; }
 		}
-	} else if (usePointer && !in.pointerValid && !(in.repeat & BTN_DIRS)) {
+	} else if (!grabbed_ && usePointer && !in.pointerValid && !(in.repeat & BTN_DIRS)) {
 		focus = 0;
 	}
 
 	// D-pad spatial navigation.
-	uint32_t dir = in.repeat & BTN_DIRS;
+	uint32_t dir = grabbed_ ? 0 : in.repeat & BTN_DIRS;
 	if (dir) {
 		usePointer = false;
 		anchorX = in.px;

@@ -93,7 +93,7 @@ public:
 		// The card is one focus target when its text scrolls. Its D-pad rect reaches the screen's bottom so Down does not slide to the Back pill.
 		if (scrolls) {
 			ui.silenceNextActivation();   // A on the card does nothing, so it makes no click
-			ui.item(contentId, Rect{card.x, card.y, card.w, H - card.y}, card);
+			ui.item(contentId, Rect{card.x, card.y, card.w, H - card.y}, scrollpane::besideBar(card));
 		}
 		if (wantContent_ && scrolls) { ui.setFocus(contentId); wantContent_ = false; }
 		if (!scrolls && flow_->done()) wantContent_ = false;
@@ -101,12 +101,14 @@ public:
 		if (!list) ui.setDefaultFocus(contentId);
 
 		// Scrolling: D-pad Up / Down only inside the card, + / - and the wheel anywhere.
+		const Id barId = makeId("licenses:bar");
+		scroll_.barInput(ui, barId, card, view.h, flow_->estimatedHeight(), scrollpane::pageStep(view.h, licenselayout::lineH()));
 		const float scroll = scroll_.update(ui, maxScroll, view.h, licenselayout::lineH(), inContent_);
 
 		// No highlight for a pointer resting on the card: it is not a button (the D-pad focus ring still shows).
 		drawCard(ui, card, scrolls && !ui.pointerMode() ? ui.hover(contentId) : 0.0f, 14, scrolls ? contentId : 0);
 		drawLines(ui, view, scroll);
-		scrollpane::drawBar(ui, card, scroll, view.h, flow_->estimatedHeight());
+		scrollpane::drawBar(ui, barId, card, scroll, view.h, flow_->estimatedHeight());
 
 		// Bottom bar. B inside the card goes back to the entries (D-pad use only: a pointer resting on the card focuses it, and B must still leave);
 		// anywhere else (and the Back pill) it leaves.

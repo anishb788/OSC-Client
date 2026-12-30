@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "Check.h"
+#include "ui/ScrollPane.h"
 #include "ui/SettingsRows.h"
 
 using namespace settingsrows;
@@ -291,7 +292,9 @@ AppsDeviceView view(AppsDev resolved, bool sd, bool usb, bool busy = false, bool
 void testAppsDeviceRow() {
 	AppsDeviceView v = view(AppsDev::Sd, true, true);
 	std::vector<AppsDev> calls;
-	const SettingRow r = makeAppsDeviceRow({[&] { return v; }, [&](AppsDev d) { calls.push_back(d); }});
+	int refused = 0;
+	const SettingRow r = makeAppsDeviceRow({[&] { return v; }, [&](AppsDev d) { calls.push_back(d); }, [&] { refused++; }});
+	CHECK(r.ownPressSound);
 	CHECK(r.id == "appsdevice" && r.title == "Show apps on" && r.kind == Kind::Switch && r.section == Section::Downloads && r.icon == Icon::Storage);
 	CHECK(r.labelW == kSwitchLabelWideW);
 	// Both mounted, on the SD card: enabled, off, "SD card", the normal subtitle; A asks for the USB drive.
@@ -323,6 +326,7 @@ void testAppsDeviceRow() {
 	v = view(AppsDev::Sd, true, false, true);
 	CHECK(r.subtitleText() == trc("settings.apps.busy"));
 	CHECK(calls.size() == 2); // activate() asks for nothing while busy
+	CHECK(refused == 3);      // ... and reports each refusal, the one with no USB drive above included
 	// The save failed: the switch worked for this session and the row says so; still switchable.
 	v = view(AppsDev::Usb, true, true, false, true);
 	CHECK(r.isEnabled() && r.isOn() && r.subtitleText() == trc("settings.apps.not_saved"));
@@ -535,7 +539,7 @@ std::vector<SettingRow> allRows() {
 	return rows;
 }
 
-void testFullOrderAndArrows() {
+void testFullOrderAndTrackClicks() {
 	const std::vector<SettingRow> rows = allRows();
 	for (float W : {640.0f, 854.0f}) {
 		const float H = 480;
@@ -543,7 +547,7 @@ void testFullOrderAndArrows() {
 		for (int i = 0; i < (int)rows.size(); i++) CHECK(top.order[i] == i);
 		CHECK(top.headings.size() == 3 && top.headings[0].section == Section::Catalog && top.headings[1].section == Section::Advanced &&
 		      top.headings[2].section == Section::Info); // no AUDIO heading: Music is the only audio row
-		// A pointer alone, pressing the down arrow, gets every row wholly into view; the up arrow leads back to the top.
+		// A pointer alone, clicking the bar's track (a view less a row each time), gets every row wholly into view (M5 H5b).
 		std::vector<bool> seen(rows.size(), false);
 		float s = 0;
 		int presses = 0;
@@ -551,24 +555,33 @@ void testFullOrderAndArrows() {
 			const Layout l = layout(rows, W, H, s);
 			for (size_t i = 0; i < rows.size(); i++)
 				if (l.rect[i].y >= l.viewTop && l.rect[i].bottom() <= l.viewBottom) seen[i] = true;
-			const ScrollArrows a = scrollArrows(W, H, s, l.maxScroll);
-			CHECK(a.showUp == (s > 0.5f));
-			// The arrows sit in the margin, clear of the rows and of the bars.
-			CHECK(a.up.x >= l.colX + l.colW && a.down.x >= l.colX + l.colW && a.down.right() <= W);
-			CHECK(a.up.y >= l.viewTop && a.down.bottom() <= l.viewBottom);
 			const int first = firstRowInView(l);
 			CHECK(first >= 0 && l.rect[first].y >= l.viewTop - 0.5f && l.rect[first].bottom() <= l.viewBottom + 0.5f);
-			if (!a.showDown) break;
-			s = arrowScroll(s, 1, l.maxScroll);
+			if (s >= l.maxScroll - 0.5f) break;
+			s = std::min(l.maxScroll, s + scrollPage(l.viewBottom - l.viewTop));
 		}
 		for (size_t i = 0; i < rows.size(); i++) CHECK(seen[i]);
 		CHECK(presses > 0 && presses < 8);
-		for (int k = 0; k < presses; k++) s = arrowScroll(s, -1, top.maxScroll);
-		CHECK(s == 0);
 	}
-	// A list that fits shows no arrows.
-	const ScrollArrows none = scrollArrows(640, 480, 0, 0);
-	CHECK(!none.showUp && !none.showDown);
+}
+
+// M5 H5b: the Settings bar sits in the right margin, inside the view, clear of the rows at both sizes and widths.
+void testScrollBarPlace() {
+	const std::vector<SettingRow> rows = allRows();
+	for (float scale : {1.0f, textsize::kLargeScale}) {
+		textsize::setScale(scale);
+		for (float W : {640.0f, 854.0f}) {
+			const Layout l = layout(rows, W, 480);
+			const Rect card = scrollBarCard(l, W);
+			const float viewH = l.viewBottom - l.viewTop;
+			const scrollpane::Bar b = scrollpane::barGeom(card, 0, viewH, l.contentH, scrollpane::kBarWideW);
+			CHECK(b.shows() && near(b.maxScroll, l.maxScroll));
+			CHECK(b.hit.x >= l.colX + l.colW && b.hit.right() <= W);
+			CHECK(b.track.y >= l.viewTop && b.track.bottom() <= l.viewBottom);
+			CHECK(scrollPage(viewH) > 0 && scrollPage(viewH) < viewH);
+		}
+	}
+	textsize::setScale(1.0f);
 }
 
 // M4 Increment 9: the Text size row shows the saved choice, says so while it differs from the running size, and sits under Check downloads.
@@ -610,8 +623,6 @@ void testLargeGeometry() {
 			CHECK(near(l.rect[3].y - l.rect[2].bottom(), kRowGap));
 			CHECK(near(l.rect[0].x, W < 800 ? (large ? 40 : 51) : 120));
 			CHECK(near(l.rect[0].h, large ? 90 : 76) && near(l.rect[3].h, large ? 112 : 76));
-			const ScrollArrows a = scrollArrows(W, 480, 100, l.maxScroll);
-			CHECK(a.up.x >= l.colX + l.colW && a.up.right() <= W);
 			// every row can be brought wholly into view
 			for (int i = 0; i < (int)rows.size(); i++) {
 				const Layout s = layout(rows, W, 480, scrollToReveal(rows, W, 480, 0, i));
@@ -648,7 +659,8 @@ int main() {
 	testStepper();
 	testCycler();
 	testResetRow();
-	testFullOrderAndArrows();
+	testFullOrderAndTrackClicks();
+	testScrollBarPlace();
 	testTextSizeRow();
 	testLargeGeometry();
 	testPicker();

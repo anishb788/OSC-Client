@@ -4,6 +4,7 @@
 //
 // Large text never shows less than Normal: whatever would be cut, or would reach too far down, is drawn at Normal size instead.
 #pragma once
+#include <algorithm>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -43,6 +44,13 @@ struct Block {
 };
 
 Block layoutBlock(const BlockInput& in, const Measure& m);
+
+// The height the description has to scroll through: the panel's own height while the lines fit (10 px above them and below), else every line plus
+// that padding. A panel too short for one line shows it and does not scroll a single line.
+inline float descriptionHeight(int lines, float lineH, float panelH) {
+	const int visible = std::max(1, (int)((panelH - 20) / lineH));
+	return lines > visible ? (float)lines * lineH + 20 : panelH;
+}
 
 // The flag chips flow left to right and wrap inside the right column, under the facts and above the description, which keeps at least
 // kMinDescription. `large` and `normal` are each chip's width at the two sizes (the same without Large text). With Large text the facts above

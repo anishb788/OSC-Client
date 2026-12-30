@@ -1,4 +1,4 @@
-// Host tests for the pure top-bar layout (no SDL): capsule rects, collapse order, titleRight, subtitle rule.
+// Host tests for the pure top-bar layout (no SDL): slot and square rects, hit rects, collapse order, titleRight, subtitle rule.
 #include <cmath>
 #include <cstdio>
 
@@ -107,7 +107,25 @@ static void testFit() {
 	CHECK(f.showSubtitle && near(f.titleMaxW, 529.48f));
 }
 
+// M5 H1a: the squares on their slots and their pointer rects.
+static void testSquares() {
+	for (float W : {640.0f, 854.0f}) {
+		const Layout l = layout(W, kMargin, {true, true, true});
+		for (int i = 0; i < 3; i++) {
+			const Box s = square(l.rect[i]), h = hit(l.rect[i]);
+			CHECK(near(s.w, kSquare) && near(s.h, kSquare));
+			CHECK(near(s.x + s.w / 2, l.rect[i].x + l.rect[i].w / 2) && near(s.y + s.h / 2, l.rect[i].y + l.rect[i].h / 2));
+			CHECK(s.x >= 0 && s.x + s.w <= W && s.y >= 0 && s.y + s.h <= 53); // above the bar's 3 px accent strip
+			// The pointer reaches all of the slot and all of the square.
+			CHECK(h.x <= l.rect[i].x && h.x + h.w >= l.rect[i].x + l.rect[i].w);
+			CHECK(h.y <= s.y && h.y + h.h >= s.y + s.h && h.y <= l.rect[i].y && h.y + h.h >= l.rect[i].y + l.rect[i].h);
+			if (i > 0) CHECK(square(l.rect[i - 1]).x + kSquare < s.x && hit(l.rect[i - 1]).x + kCapW <= h.x);
+		}
+	}
+}
+
 int main() {
+	testSquares();
 	testNoneVisible();
 	testRects();
 	testCollapse();

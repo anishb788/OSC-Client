@@ -36,7 +36,7 @@ public:
 		auto R = [](const homelayout::Box& b) { return Rect{b.x, b.y, b.w, b.h}; };
 
 		// Offline (a cache read because the network failed, or the offline option): the chip takes the subtitle's place
-		// in the top bar. That spot is clear of the capsules (the chip is kept left of where all three would sit), of
+		// in the top bar. That spot is clear of the top-bar buttons (the chip is kept left of where all three would sit), of
 		// the left column and of the bottom bar's hint and credit.
 		const bool offline = app.catalog.offline;
 		app.topBar(ui, kAppName, offline ? std::string_view() : tr("home.subtitle"));
@@ -56,7 +56,7 @@ public:
 			ui.setDefaultFocus(id);
 		}
 
-		// Without a featured app, Search is the D-pad's starting point (never a top-bar capsule).
+		// Without a featured app, Search is the D-pad's starting point (never a top-bar button).
 		if (!app.catalog.featured()) ui.setDefaultFocus(makeId("home:search"));
 		if (pillButton(ui, makeId("home:search"), R(L.search), tr("home.search"),
 		               {.style = Pill::Primary, .icon = Icon::Search, .fontSize = textsize::pt(Role::Prominent)}))
@@ -128,7 +128,7 @@ public:
 private:
 	static void drawOfflineChip(Ui& ui, float W, int64_t fetchedAt) {
 		const float x = theme::margin + ui.t.width(Font::Bold, textsize::pt(Role::ScreenTitle), kAppName) + 16;
-		// The room left of the top-bar capsules, counted for all three (M3 and M4 add Downloads and Settings).
+		// The room left of the top-bar buttons, counted for all three (M3 and M4 add Downloads and Settings).
 		const float right = W - theme::margin - 3 * topbar::kCapW - 2 * topbar::kGap - topbar::kTitleGap;
 		// The same local date and time as the "Couldn't refresh" message (fetchedAt is a moment, not a calendar day, so
 		// formatDate's UTC day would be wrong near midnight).

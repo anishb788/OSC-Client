@@ -14,6 +14,7 @@
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "ui/SettingsRows.h"
+#include "ui/TopBarLayout.h"
 #include "ui/Widgets.h"
 
 using textsize::Role;
@@ -49,10 +50,11 @@ public:
 
 	void draw(App& app, Ui& ui) override {
 		const float W = (float)ui.g.width(), H = (float)ui.g.height();
-		drawTopBar(ui, "Widgets preview", "dev only");
+		app.topBar(ui, "Widgets preview", "dev only"); // the live square buttons (--topbarall: with Downloads' faked states)
+		const float rowsH = H - kSpecimenH; // the band under the rows holds the square buttons' states
 
 		// Rows, clipped to the band between the bars, laid out by the pure layout code.
-		Layout lay = layout(rows_, W, H, shown_);
+		Layout lay = layout(rows_, W, rowsH, shown_);
 		ui.g.pushClip({0, lay.viewTop, W, lay.viewBottom - lay.viewTop});
 		for (const Heading& h : lay.headings) sectionLabel(ui, h.x + 4, h.y + 4, sectionTitle(h.section));
 		const Rect band{0, lay.viewTop, W, lay.viewBottom - lay.viewTop}; // the pointer reaches a row only inside the band, not through a bar
@@ -71,7 +73,7 @@ public:
 		// Scrolling: the wheel moves it; a focus moved by the D-pad reveals its row (the pattern for 4b:
 		// never when the pointer moved it, or the list would slide under a pointer at rest).
 		if (ui.wheel()) { target_ = std::clamp(target_ - 60.0f * (float)ui.wheel(), 0.0f, lay.maxScroll); touched_ = true; }
-		if (focusedNow >= 0 && focusedNow != focused_ && !ui.pointerMode()) target_ = scrollToReveal(rows_, W, H, target_, focusedNow);
+		if (focusedNow >= 0 && focusedNow != focused_ && !ui.pointerMode()) target_ = scrollToReveal(rows_, W, rowsH, target_, focusedNow);
 		if (ui.pressed(BTN_DIRS | BTN_CONFIRM)) touched_ = true;
 		focused_ = focusedNow;
 		if (!touched_) { // the self-playing demo
@@ -82,6 +84,7 @@ public:
 		shown_ = approach(shown_, target_, theme::anim::kScrollRate, ui.dt);
 		if (std::abs(shown_ - target_) < 0.3f) shown_ = target_;
 
+		drawSquareStates(ui, rowsH - theme::bottomBarH);
 		drawBottomBar(ui);
 		if (backButton(ui)) app.pop();
 		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), "Rows activated: " + std::to_string(activations_) + (lay.scrolls() ? "   (scrolls)" : "   (fits)"),
@@ -89,6 +92,40 @@ public:
 	}
 
 private:
+	static constexpr float kSpecimenH = 60;
+
+	// Every state of the square button, forced so that a capture needs no input. Left to right: normal (Refresh), hover / focus (Settings),
+	// pressed (Refresh), then Downloads: normal, active, with progress, with a sweeping strip, with a count badge, with a failure badge,
+	// everything at once.
+	static void drawSquareStates(Ui& ui, float top) {
+		constexpr int kStates = 10;
+		constexpr float kPitch = 60;
+		const float W = (float)ui.g.width();
+		ui.g.gradientV({0, top, W, kSpecimenH}, theme::white, Color{246, 249, 251});
+		const float x0 = std::round((W - (kStates - 1) * kPitch - topbar::kSquare) / 2), y = top + (kSpecimenH - topbar::kSquare) / 2;
+		auto at = [&](int i) { return Rect{x0 + i * kPitch, y, topbar::kSquare, topbar::kSquare}; };
+		SquareState st[kStates];
+		float hov[kStates] = {}, squash[kStates] = {};
+		Icon icons[kStates];
+		std::fill(icons, icons + kStates, Icon::Download);
+		icons[0] = icons[2] = Icon::SquareRefresh;
+		icons[1] = Icon::SquareSettings;
+		hov[1] = 1;
+		squash[2] = 1;
+		st[4].active = true;
+		st[5].progress = 0.65f;
+		st[6].progress = 0.0f;
+		st[6].progressSweeps = true;
+		st[7].badge = Badge{"2"};
+		st[8].badge = Badge{"!", true};
+		st[9].active = true;
+		st[9].progress = 0.42f;
+		st[9].badge = Badge{"12"};
+		for (int i = 0; i < kStates; i++) drawSquare(ui, at(i), icons[i], st[i], hov[i], squash[i]);
+		for (int i = 0; i < kStates; i++)
+			if (st[i].badge) drawSquareBadge(ui, at(i), *st[i].badge);
+	}
+
 	std::vector<SettingRow> rows_;
 	bool musicOn_ = true, disabledOn_ = true;
 	int activations_ = 0, focused_ = -1;

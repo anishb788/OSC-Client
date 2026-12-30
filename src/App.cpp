@@ -1759,7 +1759,7 @@ void App::topBar(Ui& ui, std::string_view title, std::string_view subtitle,
 	TopBarButtons buttons;
 	buttons[TopBarAction::Refresh].visible = true;
 	buttons[TopBarAction::Settings].visible = true;
-	// The Downloads capsule (Increment 13a): the plain icon when nothing is in line (it still opens the screen), otherwise the accent border, the
+	// The Downloads button (Increment 13a): the plain icon when nothing is in line (it still opens the screen), otherwise the accent border, the
 	// 4 px strip of the running job and the count; a failure the user has not seen yet makes the badge warn-coloured ("!" when nothing runs).
 	{
 		TopBarButton& d = buttons[TopBarAction::Downloads];

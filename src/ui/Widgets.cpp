@@ -48,7 +48,7 @@ const theme::Gloss& glossFor(Pill style) {
 }
 } // namespace
 
-// Every button in the UI is drawn here (pills, top-bar capsules, arrows, keyboard keys, dialog buttons), so the
+// Every button in the UI but the square ones (drawSquare) is drawn here (pills, arrows, keyboard keys, dialog buttons), so the
 // glossy look lives in one place: Gfx::glossyRoundRect with a preset from Theme.h.
 int pillLabelPt(Text& t, int size, std::string_view label, float width, bool icon, bool leftAlign) {
 	if (!textsize::large()) return size;
@@ -310,49 +310,66 @@ float drawChip(Ui& ui, float x, float y, std::string_view label, Color c, std::o
 }
 
 namespace {
-constexpr Icon kTopBarIcons[topbar::kCount] = {Icon::Download, Icon::Refresh, Icon::Gear};
+constexpr Icon kTopBarIcons[topbar::kCount] = {Icon::Download, Icon::SquareRefresh, Icon::SquareSettings};
 constexpr const char* kTopBarIds[topbar::kCount] = {"topbar:downloads", "topbar:refresh", "topbar:settings"};
+constexpr float kSquareRadius = 9;
+constexpr float kBadgeLeft = 32; // the badge's left edge, from the square's (its white rim starts 2 px before)
+Rect toRect(const topbar::Box& b) { return {b.x, b.y, b.w, b.h}; }
+} // namespace
 
-// One capsule of the top bar: the button itself is a pillButton (so the glossy restyle in Increment 4e reaches
-// it through pillButton), plus the capsule-only extras drawn here: active outline and progress strip. The badge
-// is drawn separately, after every capsule, so a neighbour's focus glow never covers it.
-bool topBarCapsule(Ui& ui, Id id, const topbar::Box& box, Icon icon, const TopBarButton& st) {
-	Rect r{box.x, box.y, box.w, box.h};
-	if (st.active) ui.g.fillRoundRect(r.inset(-2), r.h / 2 + 2, theme::accent); // peeks out around the pill's border
-	// With a progress strip the icon moves up 3 px so the strip has clear space below it.
-	bool clicked = pillButton(ui, id, r, {},
-	                          {.icon = icon, .fontSize = textsize::kIconSmall, .iconColor = theme::accentDark,
-	                           .contentDy = st.progress ? -3.0f : 0.0f});
+void drawSquare(Ui& ui, Rect r, Icon icon, const SquareState& st, float hov, float squash) {
+	const Rect g = r.inset(-2.0f * hov).inset(theme::anim::kPressSquashX * squash, theme::anim::kPressSquashY * squash);
+	ui.g.softShadow(g, kSquareRadius, 0.9f + hov * 0.6f);
+	if (hov > 0.01f) ui.g.fillRoundRect(g.inset(-4), kSquareRadius + 4, theme::accent.withAlpha(0.3f * hov));
+	if (st.active) ui.g.fillRoundRect(g.inset(-2), kSquareRadius + 2, theme::accent); // peeks out around the border
+	ui.g.glossyRoundRect(g, kSquareRadius, st.active ? theme::glossSquareActive : theme::glossSquare, hov);
+
+	// One size and colour for every glyph, active or not (the active state is the border's). With a progress strip the glyph moves up, so
+	// the strip has clear space below it.
+	constexpr float kGlyph = 28;
+	const Rect glyph{g.cx() - kGlyph / 2, g.cy() - kGlyph / 2 - (st.progress ? 4.0f : 0.0f), kGlyph, kGlyph};
+	ui.g.icon(icon, glyph.offset(0, 1), theme::white); // a white edge under the glyph, pressed into the body
+	ui.g.icon(icon, glyph, theme::squareGlyph);
 
 	if (st.progress) {
-		// 4 px strip 8 px above the bottom edge, between the icon (4.8 px clear above) and the capsule's lower edge.
-		Rect track{r.x + 10, r.bottom() - 8 - 4, r.w - 20, 4};
-		ui.g.fillRoundRect(track, 2, Color{215, 225, 233});
+		const Rect track{g.x + 7, g.bottom() - 6 - 4, g.w - 14, 4};
+		ui.g.fillRoundRect(track, 2, theme::squareTrack);
 		if (st.progressSweeps) {
 			const float segW = track.w * 0.36f;
 			const float t = 0.5f + 0.5f * std::sin((float)ui.time * theme::anim::kSweepSpeed);
-			ui.g.fillRoundRect({track.x + (track.w - segW) * t, track.y, segW, track.h}, 2, theme::accent);
+			ui.g.fillRoundRect({track.x + (track.w - segW) * t, track.y, segW, track.h}, 2, theme::accentDark);
 		} else {
-			float p = std::clamp(*st.progress, 0.0f, 1.0f);
-			if (p > 0.01f) ui.g.fillRoundRect({track.x, track.y, std::max(4.0f, track.w * p), track.h}, 2, theme::accent);
+			const float p = std::clamp(*st.progress, 0.0f, 1.0f);
+			if (p > 0.01f) ui.g.fillRoundRect({track.x, track.y, std::max(4.0f, track.w * p), track.h}, 2, theme::accentDark);
 		}
 	}
+}
+
+bool squareButton(Ui& ui, Id id, Rect nav, Rect hit, Rect face, Icon icon, const SquareState& st) {
+	const bool clicked = ui.item(id, nav, hit);
+	ui.noteRing(id, face, kSquareRadius);
+	drawSquare(ui, face, icon, st, ui.hover(id), ui.squash(id));
 	return clicked;
 }
 
-void topBarBadge(Ui& ui, const topbar::Box& box, const Badge& badge) {
-	if (badge.text.empty()) return;
-	// A glossy rounded square (one character) or capsule (more), never a circle: at least 24 px wide for 20 px tall, with a white rim that
-	// keeps it apart from the capsule under it.
+Rect squareBadgeRect(Ui& ui, Rect square, const Badge& badge) {
+	// At least 24 px wide for 20 px tall. It starts kBadgeLeft px into the square, right of the Download arrow, and overhangs the
+	// corner to the right; its rim's top is the screen's top edge. Two or more characters reach over the next square's left edge.
 	const float w = std::max(24.0f, (float)ui.t.width(Font::Bold, textsize::pt(Role::Micro), badge.text) + 14);
-	Rect b{box.x + box.w + 6 - w, box.y - 5, w, textsize::box(20, 23)};
+	return {square.x + kBadgeLeft, square.y - 3, w, textsize::box(20, 23)};
+}
+
+void drawSquareBadge(Ui& ui, Rect square, const Badge& badge) {
+	if (badge.text.empty()) return;
+	// A glossy rounded square (one character) or capsule (more), never a circle, with a white rim that keeps it apart from the
+	// square under it. It is placed clear of the Download arrow (widget_test counts the arrow's pixels).
+	const Rect b = squareBadgeRect(ui, square, badge);
 	ui.g.fillRoundRect(b.inset(-2), 9, theme::white);
 	const theme::Gloss& gloss = badge.warn ? theme::glossWarning : theme::glossPrimary;
 	ui.g.glossyRoundRect(b, 7, gloss, 0.0f);
 	if (gloss.textShadow.a) ui.t.drawIn(Font::Bold, textsize::pt(Role::Micro), badge.text, b.offset(0, 1), gloss.textShadow, Align::Center);
 	ui.t.drawIn(Font::Bold, textsize::pt(Role::Micro), badge.text, b, theme::white, Align::Center);
 }
-} // namespace
 
 bool anyTopBarFocused(const Ui& ui) {
 	for (const char* id : kTopBarIds) if (ui.focused(makeId(id))) return true;
@@ -399,11 +416,13 @@ std::optional<TopBarAction> drawTopBar(Ui& ui, std::string_view title, std::stri
 	std::optional<TopBarAction> activated;
 	for (int i = 0; i < topbar::kCount; i++) {
 		if (!lay.visible[i]) continue;
-		if (topBarCapsule(ui, makeId(kTopBarIds[i]), lay.rect[i], kTopBarIcons[i], buttons->b[i]))
+		const topbar::Box &slot = lay.rect[i], sq = topbar::square(slot), hit = topbar::hit(slot);
+		// The D-pad sees the slot; the square is what is drawn (and what the focus ring goes around).
+		if (squareButton(ui, makeId(kTopBarIds[i]), toRect(slot), toRect(hit), toRect(sq), kTopBarIcons[i], buttons->b[i]))
 			activated = (TopBarAction)i;
 	}
 	for (int i = 0; i < topbar::kCount; i++)
-		if (lay.visible[i] && buttons->b[i].badge) topBarBadge(ui, lay.rect[i], *buttons->b[i].badge);
+		if (lay.visible[i] && buttons->b[i].badge) drawSquareBadge(ui, toRect(topbar::square(lay.rect[i])), *buttons->b[i].badge);
 	return activated;
 }
 

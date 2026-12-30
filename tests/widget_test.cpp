@@ -19,6 +19,7 @@
 #include "Check.h"
 #include "audio/Audio.h"
 #include "core/I18n.h"
+#include "core/Version.h"
 #include "gfx/Gfx.h"
 #include "gfx/Text.h"
 #include "gfx/TextSize.h"
@@ -813,7 +814,8 @@ void testSettingRowInput() {
 
 // Both flat row icons draw something (a non-empty mask), and not the whole box (a real shape).
 void testRowIconsDraw() {
-	for (Icon icon : {Icon::Help, Icon::Heart, Icon::Storage, Icon::Checksum, Icon::Deprecated, Icon::Console}) {
+	for (Icon icon : {Icon::Help, Icon::Heart, Icon::Storage, Icon::Checksum, Icon::Deprecated, Icon::Console, Icon::SquareRefresh,
+	                  Icon::SquareSettings}) {
 		Env env;
 		SDL_FillRect(env.s, nullptr, 0);
 		env.g.icon(icon, {100, 100, 32, 32}, Color{255, 255, 255, 255});
@@ -1540,6 +1542,138 @@ void testNoTrimShrinks() {
 	CHECK(shrunk);
 }
 
+// M5 H1a: the top bar's square buttons. Every screen title that has them fits beside them at Normal and Large, the pointer reaches the
+// whole square, and A and the D-pad reach all three.
+void testTopBarSquares() {
+	TopBarButtons buttons;
+	for (auto& b : buttons.b) b.visible = true;
+	buttons[TopBarAction::Downloads].active = true;
+	buttons[TopBarAction::Downloads].progress = 0.42f;
+	buttons[TopBarAction::Downloads].badge = Badge{"2"};
+	const topbar::Layout lay = topbar::layout((float)kW, theme::margin, {true, true, true});
+	for (const float scale : {1.0f, textsize::kLargeScale}) {
+		textsize::setScale(scale);
+		Env env;
+		for (const float width : {640.0f, 854.0f}) {
+			const float room = topbar::layout(width, theme::margin, {true, true, true}).titleRight - theme::margin;
+			for (const std::string_view title : {std::string_view(kAppName), tr("search.title"), std::string_view("My apps"),
+			                                     std::string_view("Widgets preview"), std::string_view("Network test")})
+				CHECK(env.t.width(Font::Bold, textsize::pt(textsize::Role::ScreenTitle), title) <= (int)room);
+		}
+		textsize::setScale(1.0f);
+	}
+
+	Env env;
+	std::optional<TopBarAction> got;
+	auto step = [&](const Input& in) {
+		env.ui.beginFrame(in, 1.0f / 60);
+		got = drawTopBar(env.ui, kLong, "a subtitle", &buttons);
+		env.t.endFrame();
+	};
+	// The square's top and bottom rows of pixels, outside the slot, still click.
+	for (int i = 0; i < topbar::kCount; i++) {
+		const topbar::Box sq = topbar::square(lay.rect[i]);
+		for (const float y : {sq.y + 0.5f, sq.y + sq.h - 0.5f}) {
+			step(env.pointerAt(sq.x + sq.w / 2, y, true));
+			Input press = env.pointerAt(sq.x + sq.w / 2, y, false);
+			press.pressed = BTN_CONFIRM;
+			step(press);
+			CHECK(got && (int)*got == i);
+		}
+	}
+	// D-pad: left to Downloads, then right across the three, A on each.
+	Env pad;
+	auto key = [&](uint32_t b) {
+		Input in;
+		in.pressed = in.repeat = b;
+		pad.ui.beginFrame(in, 1.0f / 60);
+		got = drawTopBar(pad.ui, kAppName, {}, &buttons);
+		pad.t.endFrame();
+	};
+	key(0);
+	key(BTN_RIGHT);
+	key(BTN_LEFT);
+	key(BTN_LEFT);
+	for (int i = 0; i < topbar::kCount; i++) {
+		CHECK(anyTopBarFocused(pad.ui));
+		key(BTN_CONFIRM);
+		CHECK(got && (int)*got == i);
+		key(BTN_RIGHT);
+	}
+}
+
+// squareButton on its own: the pointer reaches `hit` (also where it is outside the D-pad rect and the face), A activates.
+void testSquareButton() {
+	const Rect nav{100, 108, 52, 38}, hit{100, 105, 52, 44}, face{104, 105, 44, 44};
+	const Id id = makeId("test:square");
+	Env env;
+	bool got = false;
+	auto step = [&](const Input& in) {
+		env.ui.beginFrame(in, 1.0f / 60);
+		got = squareButton(env.ui, id, nav, hit, face, Icon::Download);
+		env.t.endFrame();
+	};
+	for (const float y : {105.5f, 148.5f}) {
+		step(env.pointerAt(126, y, true));
+		Input press = env.pointerAt(126, y, false);
+		press.pressed = BTN_CONFIRM;
+		step(press);
+		CHECK(got);
+	}
+	Input away = env.pointerAt(126, 160, true);
+	away.pressed = BTN_CONFIRM;
+	step(away);
+	CHECK(!got);
+}
+
+// The badge leaves the Download arrow whole and stays on the bar, and a one-character badge stays off the Refresh square (a wider
+// one does not: no position clears both the arrow and Refresh, open with the user): at 640 and 854 (squeezed to 640 as on the
+// Wii), Normal and Large, with and without the progress strip.
+void testSquareBadgeClear() {
+	for (const float width : {640.0f, 854.0f})
+		for (const float scale : {1.0f, textsize::kLargeScale})
+			for (const bool progress : {false, true}) {
+				textsize::setScale(scale);
+				Env env;
+				const float sx = (float)kW / width;
+				env.g.attachForTest(env.r, (int)width, kH, sx);
+				const topbar::Layout lay = topbar::layout(width, theme::margin, {true, true, true});
+				const topbar::Box sq = topbar::square(lay.rect[0]), next = topbar::square(lay.rect[1]);
+				TopBarButtons buttons;
+				for (auto& b : buttons.b) b.visible = true;
+				if (progress) buttons[TopBarAction::Downloads].progress = 0.42f;
+				auto draw = [&](const std::string& badge) {
+					if (badge.empty()) buttons[TopBarAction::Downloads].badge.reset();
+					else buttons[TopBarAction::Downloads].badge = Badge{badge};
+					SDL_FillRect(env.s, nullptr, 0);
+					env.ui.beginFrame(Input{}, 1.0f / 60);
+					drawTopBar(env.ui, "x", {}, &buttons);
+					env.t.endFrame();
+					SDL_RenderFlush(env.r);
+					const uint8_t* p = static_cast<const uint8_t*>(env.s->pixels);
+					return std::vector<uint8_t>(p, p + (size_t)env.s->h * env.s->pitch);
+				};
+				const std::vector<uint8_t> bare = draw("");
+				for (const char* text : {"2", "!", "12"}) {
+					const std::vector<uint8_t> with = draw(text);
+					int arrow = 0, kept = 0;
+					for (int y = (int)sq.y; y < (int)(sq.y + sq.h); y++)
+						for (int x = (int)(sq.x * sx); x < (int)((sq.x + sq.w) * sx); x++) {
+							const size_t i = (size_t)y * env.s->pitch + x * 4;
+							const Color c = theme::squareGlyph;
+							if (std::abs(bare[i] - c.r) > 12 || std::abs(bare[i + 1] - c.g) > 12 || std::abs(bare[i + 2] - c.b) > 12) continue;
+							arrow++;
+							if (bare[i] == with[i] && bare[i + 1] == with[i + 1] && bare[i + 2] == with[i + 2]) kept++;
+						}
+					const Rect rim = squareBadgeRect(env.ui, {sq.x, sq.y, sq.w, sq.h}, Badge{text}).inset(-2);
+					CHECK(arrow > 50 && kept == arrow);
+					CHECK(rim.y >= 0 && rim.bottom() <= theme::topBarH);
+					if (std::string_view(text).size() == 1) CHECK(rim.right() < next.x);
+				}
+				textsize::setScale(1.0f);
+			}
+}
+
 int main() {
 	testTextSizeRoles();
 	testFitPt();
@@ -1595,5 +1729,8 @@ int main() {
 	testVolumeRow();
 	testPlayerGrid();
 	testPosedHitArea();
+	testTopBarSquares();
+	testSquareButton();
+	testSquareBadgeClear();
 	return checkReport("widget_test");
 }

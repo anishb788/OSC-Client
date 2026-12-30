@@ -56,7 +56,7 @@ MD5 the catalog gives; the MD5 detects a damaged or truncated download, it does 
   an archive that adds a top-level folder the shop did not list ("Add a new folder?"), a folder that belongs to a different app
   ("Replace the existing folder?"), and apps not made for your console ("Not made for this console" with a "Download anyway"
   button) each ask first, with Cancel as the default.
-- **Downloads screen** (the Downloads capsule in the top bar, with a progress strip, a count badge and a failure badge): NOW,
+- **Downloads screen** (the Downloads button in the top bar, with a progress strip, a count badge and a failure badge): NOW,
   UP NEXT and FINISHED. Cancel a running download, Remove one that is waiting, Retry a failed one, Clear finished. Open a
   failed row for the full reason.
 - **My apps** (Home tile, with an "N updates" badge): the *Updates* and *All installed* toggles, UP TO DATE rows, and a

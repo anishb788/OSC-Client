@@ -88,7 +88,7 @@ void stepButton(Ui& ui, Rect r, bool plus, bool live, bool over);
 // - / + move one step; a press on the slider takes hold of it until the pointer button is released (`drag` holds `self` meanwhile, else -1).
 // Values go through `model` (a Stepper row). A change by button or D-pad plays the select sound; `blipOnDrag` also plays it as the slider moves.
 void volumeRow(Ui& ui, Id id, const player::VolumeRects& r, const settingsrows::SettingRow& model, int& drag, int self, bool blipOnDrag);
-// A glossy 52x38 icon capsule (topbar::kCapW x kCapH, the top bar's size) for a row's one action: Downloads' Cancel and Remove. `enabled` false draws it
+// A glossy 52x38 icon capsule (topbar::kCapW x kCapH) for a row's one action: Downloads' Cancel and Remove. `enabled` false draws it
 // greyed (still focusable; with `reportInert` the press is reported so the caller can say why).
 bool iconCapsule(Ui& ui, Id id, Rect r, Icon icon, bool enabled = true, bool reportInert = false);
 // The Downloads screen's section heading: 13 px bold, letter-spaced, #006E99. Draws `text` as given (callers pass capitals) at (x, y) and
@@ -113,23 +113,38 @@ float chipWidth(Ui& ui, std::string_view label, bool hasIcon = false, bool norma
 // Small rounded label; returns its width.
 float drawChip(Ui& ui, float x, float y, std::string_view label, Color c, std::optional<Icon> icon = std::nullopt, bool normalSize = false);
 
-// Right-aligned action capsules in the top bar, in on-screen order (see ui/TopBarLayout.h).
+// Right-aligned square buttons in the top bar, in on-screen order (see ui/TopBarLayout.h).
 enum class TopBarAction { Downloads = 0, Refresh = 1, Settings = 2 };
 static_assert(topbar::kCount == 3, "TopBarAction, the icon and id tables in Widgets.cpp and the layout must agree");
 
-// Badge at a capsule's top-right corner: a count ("2") or a mark ("!"). Drawn whenever it is set. A glossy rounded square / capsule (never a
+// Badge at a square's top-right corner: a count ("2") or a mark ("!"). Drawn whenever it is set. A glossy rounded square / capsule (never a
 // circle): the accent blue, or the warning orange when `warn` (a failure the user has not seen yet, Increment 13a).
 struct Badge {
 	std::string text;
 	bool warn = false;
 };
 
-struct TopBarButton {
-	bool visible = false;               // hidden buttons collapse: the visible ones stay right-aligned
+// What a square button shows besides its glyph.
+struct SquareState {
 	bool active = false;                // accent outline (e.g. while a download runs)
-	std::optional<float> progress;      // 0..1 strip along the bottom of the capsule (4 px)
+	std::optional<float> progress;      // 0..1 strip along the bottom of the square (4 px)
 	bool progressSweeps = false;        // with `progress`: no measure (checking, committing), a segment sweeps along the strip instead of a fill
 	std::optional<Badge> badge;
+};
+
+// The square button (M5 H1a): a glossy pale blue rounded square with a light cyan border, a soft shadow and a bold cyan glyph, used by
+// the top bar and meant for the other screens' square buttons. `drawSquare` draws it at `hov` (0..1, hover / focus) and `squash`
+// (0..1, just pressed) without registering anything; `squareButton` registers the item (D-pad rect `nav`, pointer rect `hit`), draws the
+// square in `face` and returns true when activated. Neither draws the badge: call drawSquareBadge after every button of the row, so
+// that no neighbour's focus glow covers it.
+void drawSquare(Ui& ui, Rect r, Icon icon, const SquareState& st, float hov, float squash);
+bool squareButton(Ui& ui, Id id, Rect nav, Rect hit, Rect face, Icon icon, const SquareState& st = {});
+// The badge's body on the square at `square` (its white rim is 2 px larger all round).
+Rect squareBadgeRect(Ui& ui, Rect square, const Badge& badge);
+void drawSquareBadge(Ui& ui, Rect square, const Badge& badge);
+
+struct TopBarButton : SquareState {
+	bool visible = false;               // hidden buttons collapse: the visible ones stay right-aligned
 };
 
 struct TopBarButtons {
@@ -138,10 +153,10 @@ struct TopBarButtons {
 	const TopBarButton& operator[](TopBarAction a) const { return b[(size_t)a]; }
 };
 
-// Draws the bar. Returns the action activated this frame, if any (pointer click or A on a focused capsule).
+// Draws the bar. Returns the action activated this frame, if any (pointer click or A on a focused button).
 std::optional<TopBarAction> drawTopBar(Ui& ui, std::string_view title, std::string_view subtitle = {},
                                        const TopBarButtons* buttons = nullptr);
-// True when one of the top-bar capsules has focus (screens that give Enter another meaning check this first).
+// True when one of the top-bar buttons has focus (screens that give Enter another meaning check this first).
 bool anyTopBarFocused(const Ui& ui);
 void drawBottomBar(Ui& ui);
 inline constexpr float kBackButtonW = 132;   // the width of the Back pill (the bottom bar lays other things out after it)

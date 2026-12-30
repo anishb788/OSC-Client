@@ -6,7 +6,7 @@
 #include "core/Types.h"
 #include "gfx/Theme.h"
 
-enum class Icon { ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Search, Download, Warning, Note, Close, Refresh, Gear,
+enum class Icon { ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Search, Download, Warning, Note, Close, Refresh,
 	// Package is a stroke icon (My apps); the rest are filled category pictograms drawn in the accent blue on Home.
 	Package, Gamepad, Cartridge, Wrench, Play, Sparkle, Grid,
 	// Toast badges (M3 Increment 9a): white glyphs on a glossy rounded square.
@@ -27,7 +27,9 @@ enum class Icon { ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Search, Dow
 	// (an arrow, two crossing arrows, a loop around a "1"). Play (above) is the play button.
 	Prev, Next, Stop, List, Speaker, ModeOrder, ModeShuffle, ModeOne,
 	// Increment 9: the "Text size" row, a large and a small "T".
-	TextSize };
+	TextSize,
+	// M5 H1a, the bold glyphs of the square top-bar buttons: Refresh and Settings (Downloads keeps Download).
+	SquareRefresh, SquareSettings };
 
 class Gfx {
 public:

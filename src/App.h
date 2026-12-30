@@ -187,7 +187,7 @@ public:
 	uint32_t beginLoad(const Screen* from);
 	// 0 before the first install, then +1 for every accepted install.
 	uint32_t catalogGeneration() const { return loads.generation(); }
-	// The Refresh capsule's action: reloads the catalog through the LoadingScreen and lands on [Home] (no --screen
+	// The Refresh button's action: reloads the catalog through the LoadingScreen and lands on [Home] (no --screen
 	// target). Does nothing (and logs why) unless a catalog is installed, no transition is fading out and no dialog
 	// is open. A Refresh within kRefreshMinIntervalSec of the last successful fetch skips the network but takes the
 	// same route. Returns true if the refresh started.
@@ -281,13 +281,13 @@ public:
 
 	// The top bar every browsing screen draws instead of calling drawTopBar directly: fills in which action
 	// buttons are visible (none by default; `topbar=all` previews all three), draws, and dispatches a click.
-	// `hide` keeps a capsule off this screen (e.g. Downloads on the Downloads screen itself).
+	// `hide` keeps a button off this screen (e.g. Downloads on the Downloads screen itself).
 	void topBar(Ui& ui, std::string_view title, std::string_view subtitle = {},
 	            std::initializer_list<TopBarAction> hide = {});
-	// Where the top-bar buttons lead. The Downloads capsule opens the Downloads screen (Increment 13; ignored while a transition runs or when it
-	// is already open); The Settings capsule opens the Settings screen (openSettings; ignored while a transition runs or when it is already open). Refresh goes to refreshCatalog().
+	// Where the top-bar buttons lead. The Downloads button opens the Downloads screen (Increment 13; ignored while a transition runs or when it
+	// is already open); The Settings button opens the Settings screen (openSettings; ignored while a transition runs or when it is already open). Refresh goes to refreshCatalog().
 	void openDownloads();
-	// The Downloads screen calls this on every frame it draws: the failures in the history are now seen, so the capsule's warn badge clears (Increment 13a).
+	// The Downloads screen calls this on every frame it draws: the failures in the history are now seen, so the button's warn badge clears (Increment 13a).
 	// `upTo` = the newest Failed job id among the rows the screen DREW this frame (install::newestFailedInRange; 0 = none): failures on a page not drawn yet stay
 	// unseen (review L2). Rows are newest first, so everything newer than `upTo` was drawn on this page or an earlier one.
 	void markDownloadsSeen(install::JobId upTo) { downloadsSeenFailed_ = std::max(downloadsSeenFailed_, upTo); }
@@ -373,7 +373,7 @@ private:
 	bool queueDeleteJob(const std::string& slug, const std::string& name, const std::string& dir, install::DeleteScope scope, bool whole,
 	                    const std::vector<std::string>& everythingDirs, install::Device shown, std::string* why, install::JobId replaces = 0);
 	bool devDeleteDone_ = false;
-	install::JobId downloadsSeenFailed_ = 0; // the highest Failed job id Downloads has shown (the capsule's warn badge is for newer ones)
+	install::JobId downloadsSeenFailed_ = 0; // the highest Failed job id Downloads has shown (the button's warn badge is for newer ones)
 	bool deleteCancelled_ = false;
 	// A quiet re-scan after a finished Install / Update / Delete refreshes the index's per-app Delete facts (Increment 12).
 	bool refreshWanted_ = false;

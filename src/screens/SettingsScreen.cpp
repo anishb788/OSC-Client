@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The Settings screen (M4 Increment 4b), opened from the top bar's gear capsule (App::openSettings). The rows are plain data (ui/SettingsRows.h) laid
+// The Settings screen (M4 Increment 4b), opened from the top bar's gear button (App::openSettings). The rows are plain data (ui/SettingsRows.h) laid
 // out by the pure layout code and drawn by settingRow, so a later setting (Help, Credits, the debug overlay, ...) is one more entry in rows_ and no
 // change to the drawing code. Today: Music (opens the player), Show apps on (applies at once), Check downloads (turning it off asks first), Text size
 // (applies on the next start), the two Catalog filters (applied on leaving), Debug overlay (applies at once), Reset to defaults (asks first), Help and Credits. Arrows in the right margin
@@ -79,7 +79,7 @@ public:
 
 	void draw(App& app, Ui& ui) override {
 		const float W = (float)ui.g.width(), H = (float)ui.g.height();
-		drawTopBar(ui, tr("settings.title")); // no subtitle and no capsules
+		drawTopBar(ui, tr("settings.title")); // no subtitle and no buttons
 
 		// Rows, clipped to the band between the bars. With Large text a subtitle may take three lines, and its row is then taller.
 		if (textsize::large())

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// M5 H15a: what each UI sound is made of. audio::init renders these once at start. The sounds offered to replace them (M5 H15b, DEBUGTOOLS builds
-// only) are in audio/SfxCandidates.h. Pure.
+// M5 H15c: what each UI sound is made of: the set the user picked from the H15b candidates. audio::init renders these once at start. at the levels
+// the user chose on the TV. All are our own synthesis. Pure.
 #pragma once
 #include "audio/Audio.h"
 #include "audio/Synth.h"

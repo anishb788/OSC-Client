@@ -16,7 +16,6 @@
 #include <sys/stat.h>
 #endif
 
-#include "audio/SfxCandidates.h"
 #include "audio/SfxSet.h"
 #include "core/AudioInfo.h"
 #include "core/FileUtil.h"
@@ -69,6 +68,21 @@ constexpr size_t kReadSlice = 256 * 1024;   // a load checks for cancel (shutdow
 
 constexpr int kMusicVolume = MIX_MAX_VOLUME * 55 / 100;
 
+// M5 H15c: Select and HOME ring for almost a second, so fast presses hold many channels at once (Select at 10/s: 9).
+constexpr int kSfxChannels = 16;
+unsigned gSfxHalts = 0; // sounds cut short to make room for a new one
+
+// Starts `c` on a free channel; with none, the sound that has played longest is halted for it, so the new one is never the one lost.
+bool playChunk(Mix_Chunk* c) {
+	if (Mix_PlayChannel(-1, c, 0) >= 0) return true;
+	const int oldest = Mix_GroupOldest(-1);
+	if (oldest < 0) return false;
+	Mix_HaltChannel(oldest);
+	gSfxHalts++;
+	LOG("Audio: all %d sound channels busy: halted the oldest (channel %d) for a new sound, %u halted so far", Mix_AllocateChannels(-1), oldest, gSfxHalts);
+	return Mix_PlayChannel(oldest, c, 0) >= 0;
+}
+
 // Converts mono S16 at synth::kRate into the mixer's format.
 Mix_Chunk* makeChunk(const std::vector<int16_t>& pcm) {
 	int freq = 0, channels = 0;
@@ -91,17 +105,7 @@ Mix_Chunk* makeChunk(const std::vector<int16_t>& pcm) {
 }
 
 #ifdef OPENSHOP_DEBUGTOOLS
-// M5 H15a: the sound-test screen's chunks, and the md5 of each live one (logged at start, to compare two builds' sounds on the console).
-std::vector<Mix_Chunk*> gCandidates[(int)Sfx::Count];
-void applyCandidateVolume() {
-	for (auto& list : gCandidates)
-		for (Mix_Chunk* c : list)
-			if (c) Mix_VolumeChunk(c, musiclib::mixerVolume(gSfxStep, MIX_MAX_VOLUME));
-}
-Mix_Chunk* candidateChunk(Sfx s, int candidate) {
-	const auto& list = gCandidates[(int)s];
-	return gOpen && candidate >= 0 && candidate < (int)list.size() ? list[(size_t)candidate] : nullptr;
-}
+// The md5 of each chunk is logged at start, to compare two builds' sounds on the console.
 std::string chunkMd5(const Mix_Chunk& c) {
 	MD5_CTX ctx;
 	unsigned char digest[16];
@@ -530,7 +534,7 @@ void init(const std::string& dataDir, int bufferFrames, bool musicInRam, const C
 		return;
 	}
 	gOpen = true;
-	Mix_AllocateChannels(8);
+	Mix_AllocateChannels(kSfxChannels);
 #ifdef OPENSHOP_DEBUGTOOLS
 	{
 		int freq = 0, channels = 0;
@@ -556,35 +560,22 @@ void init(const std::string& dataDir, int bufferFrames, bool musicInRam, const C
 	// Every chunk is made once, here (never while music plays).
 	{
 		size_t bytes[(int)Sfx::Count] = {}, total = 0;
+		const uint32_t start = SDL_GetTicks();
 		for (int i = 0; i < (int)Sfx::Count; i++) {
 			gSfx[i] = makeChunk(synth::render(sfxset::patch((Sfx)i)));
 			total += bytes[i] = gSfx[i] ? gSfx[i]->alen : 0;
 		}
 		static_assert((int)Sfx::Count == 7, "the log line below names every sound");
-		LOG("Audio: sound chunks in bytes: hover %zu, select %zu, back %zu, page %zu, error %zu, home %zu, key %zu (total %zu)", bytes[0], bytes[1], bytes[2], bytes[3],
-		    bytes[4], bytes[5], bytes[6], total);
+		LOG("Audio: sound chunks in bytes: hover %zu, select %zu, back %zu, page %zu, error %zu, home %zu, key %zu (total %zu), made in %u ms; %d sound channels",
+		    bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], total, (unsigned)(SDL_GetTicks() - start), Mix_AllocateChannels(-1));
 	}
 #ifdef OPENSHOP_DEBUGTOOLS
-	size_t candidateTotal = 0;
-	int candidateCount = 0;
-	const uint32_t candidateStart = SDL_GetTicks();
-	for (int i = 0; i < (int)Sfx::Count; i++) {
+	for (int i = 0; i < (int)Sfx::Count; i++)
 		if (gSfx[i]) LOG("Audio: sound chunk %d md5 %s", i, chunkMd5(*gSfx[i]).c_str());
-		gCandidates[i] = {gSfx[i]}; // candidate 0 is the live chunk; the others are only for the sound-test screen
-		for (int c = 1; c < sfxcand::count((Sfx)i); c++) {
-			Mix_Chunk* chunk = makeChunk(synth::render(sfxcand::patch((Sfx)i, c)));
-			gCandidates[i].push_back(chunk);
-			if (chunk) candidateTotal += chunk->alen, candidateCount++;
-		}
-	}
-	LOG("Audio: %d candidate sounds for the sound test, %zu bytes, made in %u ms", candidateCount, candidateTotal, (unsigned)(SDL_GetTicks() - candidateStart));
 #endif
 
 	for (Mix_Chunk* c : gSfx)
 		if (c) Mix_VolumeChunk(c, musiclib::mixerVolume(gSfxStep, MIX_MAX_VOLUME));
-#ifdef OPENSHOP_DEBUGTOOLS
-	applyCandidateVolume();
-#endif
 	Mix_VolumeMusic(musiclib::mixerVolume(gMusicStep, kMusicVolume));
 	LOG("Audio: music volume %d/10, sound volume %d/10, play mode %s", gMusicStep, gSfxStep, musiclib::playModeName(config.playMode));
 	Mix_HookMusicFinished(onMusicFinished);
@@ -631,13 +622,6 @@ void shutdown() {
 	Mix_HookMusicFinished(nullptr);
 	gDeck.release();
 	gBox.reset({}, gBox.mode(), 0, gBox.selected());
-#ifdef OPENSHOP_DEBUGTOOLS
-	for (auto& list : gCandidates) {
-		for (size_t i = 1; i < list.size(); i++)
-			if (list[i]) Mix_FreeChunk(list[i]); // [0] is gSfx's
-		list.clear();
-	}
-#endif
 	for (auto*& c : gSfx) { if (c) Mix_FreeChunk(c); c = nullptr; }
 	Mix_CloseAudio();
 	Mix_Quit();
@@ -647,7 +631,7 @@ void shutdown() {
 void play(Sfx s) {
 	if (Mix_Chunk* c = gOpen ? gSfx[(int)s] : nullptr) {
 		perfphase::LockWait wait("Mix_PlayChannel call (audio lock + call)"); // Mix_PlayChannel takes the audio device lock (see applyMusicState)
-		Mix_PlayChannel(-1, c, 0);
+		playChunk(c);
 		wait.acquired();
 	}
 }
@@ -676,10 +660,7 @@ void setSfxVolume(int step) {
 	if (!gOpen) return;
 	for (Mix_Chunk* c : gSfx)
 		if (c) Mix_VolumeChunk(c, musiclib::mixerVolume(gSfxStep, MIX_MAX_VOLUME));
-#ifdef OPENSHOP_DEBUGTOOLS
-	applyCandidateVolume();
-#endif
-	LOG("Audio: sound volume %d/10", gSfxStep);
+	LOG("Audio: sound volume %d/10 (mixer %d of %d)", gSfxStep, musiclib::mixerVolume(gSfxStep, MIX_MAX_VOLUME), MIX_MAX_VOLUME);
 }
 
 int musicVolume() { return gMusicStep; }
@@ -801,15 +782,16 @@ void logDiag(const char* tag) {
 	}
 }
 
-bool playCandidate(Sfx s, int candidate) {
-	Mix_Chunk* c = candidateChunk(s, candidate);
-	return c && Mix_PlayChannel(-1, c, 0) >= 0; // -1: every channel is busy, the sound is not heard
+bool playChecked(Sfx s) {
+	Mix_Chunk* c = gOpen ? gSfx[(int)s] : nullptr;
+	return c && playChunk(c);
 }
+unsigned sfxHalted() { return gSfxHalts; }
 int sfxChannelsBusy() { return gOpen ? Mix_Playing(-1) : 0; }
 int sfxChannels() { return gOpen ? Mix_AllocateChannels(-1) : 0; }
 
-size_t candidateBytes(Sfx s, int candidate) {
-	const Mix_Chunk* c = candidateChunk(s, candidate);
+size_t soundBytes(Sfx s) {
+	const Mix_Chunk* c = gOpen ? gSfx[(int)s] : nullptr;
 	return c ? c->alen : 0;
 }
 

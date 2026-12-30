@@ -29,7 +29,7 @@ struct Config {
 // (App saves it only if hasMusic()). A stored track that is not in the list falls back to the first one.
 void init(const std::string& dataDir, int bufferFrames = 0, bool musicInRam = true, const Config& config = {});
 void shutdown();
-void play(Sfx s);
+void play(Sfx s); // when every sound channel is busy the oldest sound is halted for this one (M5 H15c)
 // Main thread, once per frame: starts the next track when one has ended and switches to a track the loader thread has finished loading.
 void update();
 
@@ -65,12 +65,13 @@ void setMusicSuspended(bool suspended);
 // the music file's reads took. `tag` says why now. Cheap; main thread only. A gap longer than 3 periods is an underrun suspect (the real slack on hardware turned out to be
 // smaller than the 72 ms expected: late gaps of a few ms to 24 ms already clicked, see the Increment 18 Part 3 hardware results).
 void logDiag(const char* tag);
-// M5 H15a, for the sound-test screen: plays one candidate of a sound (audio/SfxCandidates.h; false when it could not: no free channel) and gives its
-// chunk's size (0 when there is none). The channel counts are for the overlap log (M5 H15b).
-bool playCandidate(Sfx s, int candidate);
-size_t candidateBytes(Sfx s, int candidate);
+// For the sound-test screen: play() that says whether the sound could be started, and a sound's chunk size (0 when there is none). The channel and
+// halt counts are for the overlap log.
+bool playChecked(Sfx s);
+size_t soundBytes(Sfx s);
 int sfxChannelsBusy();
 int sfxChannels();
+unsigned sfxHalted(); // sounds halted to make room since the start
 // What the mixer is doing right now (logged once before the teardown by App::shutdown; DEBUGTOOLS builds only).
 struct ExitState { int sfxPlaying = 0; bool musicPlaying = false; bool musicPaused = false; };
 ExitState exitState(); // SFX channels playing, music playing / paused (a paused music still counts as playing)

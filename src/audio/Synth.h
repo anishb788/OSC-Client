@@ -2,18 +2,9 @@
 // M5 H15a: the UI sound synthesizer. Pure (no SDL, host-tested by tests/synth_test.cpp): a Patch describes one sound, render() makes it as mono
 // signed 16-bit samples at the mixer rate. Every sound is made here from numbers of our own; nothing is sampled.
 //
-// The arithmetic of render() is deliberately fixed: today's sounds must come out sample for sample as the two generators it replaced made them (on
-// the PC the test compares them; on the Wii the compiler fuses multiply-adds, so a reordered expression can move a sample by one step: check the
-// chunk md5s a DEBUGTOOLS build logs at start before changing the order of anything).
-//
-// The Wii reference: the chunks of version 0.5.0 (commit 6183467, the old generators), as audio::init converts them (48 kHz stereo S16). To get them,
-// run a DEBUGTOOLS build (e.g. `./dev run --sfxdemo`) and read its "Audio: sound chunk <n> md5 <hex>" lines, n in the order of audio::Sfx.
-//   0 hover   60f11f6748515c2702a5351b8e14af24
-//   1 select  65895caa52dbd75df4f129858088a1cd (also 6 key, which is Select's sound until H15c)
-//   2 back    eaf2b2f13e5e7fc3fe35e73d877d3d0d
-//   3 page    92ec30f39ba70c0644edfb940f936eef
-//   4 error   58fa40d6c4efd32380f861d76bd98890
-//   5 home    8615e2058aa86e1c680bae39e6fb3a71
+// The arithmetic of render() is deliberately fixed: the gains in audio/SfxSet.cpp and the levels synth_test pins were measured with it. On the Wii
+// the compiler fuses multiply-adds, so a reordered expression can move a sample by one step; a DEBUGTOOLS build logs each chunk's md5 at start
+// ("Audio: sound chunk <n> md5 <hex>", n in the order of audio::Sfx) to compare two builds' sounds on the console.
 #pragma once
 #include <cstdint>
 #include <vector>
@@ -67,13 +58,13 @@ struct Patch {
 };
 
 // The envelope at sample `k` of a tone or noise `len` samples long. `bySamples`: the attack is counted in samples (gliding tones and noise),
-// otherwise in seconds (steady tones): the two ways today's generators counted it.
+// otherwise in seconds (steady tones).
 float envelopeAt(const Envelope& e, int k, int len, bool bySamples);
 
 std::vector<int16_t> render(const Patch& p);
 
-// How loud a rendered sound is, over its audible part (from the first to the last sample above -60 dB of full scale), so that a new sound can be
-// matched to today's. Levels are in dB of full scale (0 = the largest sample); a silent buffer gives kSilentDb and 0 seconds.
+// How loud a rendered sound is, over its audible part (from the first to the last sample above -60 dB of full scale), so that one sound can be
+// compared with another. Levels are in dB of full scale (0 = the largest sample); a silent buffer gives kSilentDb and 0 seconds.
 inline constexpr float kSilentDb = -120;
 struct Loudness {
 	float rmsDb = kSilentDb;

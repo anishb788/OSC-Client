@@ -15,8 +15,7 @@ void span(float start, float seconds, int n, int& s0, int& len) {
 	len = seconds > 0 ? std::min(samples(seconds), n - s0) : n - s0;
 }
 
-// The weighted sum of the harmonics at phase x. The second is multiplied first and the fundamental added to it: the order today's samples were
-// made in (see the header).
+// The weighted sum of the harmonics at phase x. The second is multiplied first and the fundamental added to it (a fixed order: see the header).
 template <typename T>
 T harmonicSum(double x, const double (&w)[kHarmonics]) {
 	T s = (T)std::sin(x * 2.0) * (T)w[1];

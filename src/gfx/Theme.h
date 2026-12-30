@@ -94,6 +94,9 @@ inline constexpr float kPageNudge = 60.0f;      // this many px to the side
 inline constexpr float kIconFadeSec = 0.20f;    // an icon over its placeholder
 inline constexpr float kToastInSec = 0.25f;     // a toast's slide / fade in
 inline constexpr float kToastOutSec = 0.30f;    // and out
+// M5 H12: how long after a music-pausing dialog closes a toast's sound waits. It is the length of the closing sound (Back, 270 ms, on B),
+// capped at 300 ms (Select, on a button, rings quietly for 900 ms).
+inline constexpr float kToastSoundAfterDialogSec = 0.30f;
 inline constexpr float kSpinnerTurns = 1.4f;    // the spinner, turns a second
 inline constexpr float kSweepSpeed = 2.6f;      // the indeterminate progress segment, radians a second
 inline constexpr float kCaretSec = 1.0f;        // Search's caret: blink period,

@@ -17,6 +17,10 @@
 //     (it is drawn UNDER the dialog's dim, so it stays visible but dimmed).
 //   * Sound: exactly one event per toast that starts showing (Select for success, Error for failure, none for a notice). The
 //     caller takes it with takeSound() and plays it. Cancellations never get here: only Done and Failed jobs call addResult().
+//   * Sound after a music-pausing dialog (M5 H12; the exit question, later the HOME menu): update() is told while one is open. After it
+//     closes, takeSound() holds the sound back until kSoundAfterDialogSec have passed, so it does not land on the dialog's closing sound.
+//     The toasts that ARRIVED under the dialog share ONE sound, played by the first of them that has one: Error if any of them failed. The
+//     visual timing is not changed, and a toast that was already queued when the dialog opened, or arrived with none open, keeps its own sound.
 //   * A toast never takes focus or input; it has no widget id. That is the drawing code's job to keep.
 #include <cstddef>
 #include <cstdint>
@@ -37,6 +41,7 @@ inline constexpr size_t kMaxPending = 4;
 inline constexpr float kShowSec = 4.0f;   // timing-ok: how long a toast stays, not a motion
 inline constexpr float kInSec = theme::anim::kToastInSec;
 inline constexpr float kOutSec = theme::anim::kToastOutSec;
+inline constexpr float kSoundAfterDialogSec = theme::anim::kToastSoundAfterDialogSec;
 inline constexpr float kGapSec = 0.12f;   // timing-ok: the pause between two toasts, not a motion
 inline constexpr float kSettleSec = 0.30f; // timing-ok: from idle, wait this long after the LAST arrival, so a burst is summarised ...
 inline constexpr float kSettleMaxSec = 1.2f; // timing-ok: ... but never longer than this after the first
@@ -46,6 +51,9 @@ struct Toast {
 	Verb verb = Verb::Notice;
 	int ok = 0, failed = 0; // how many results it stands for (1 for a single result, more for a summary)
 	std::string title, detail;
+	bool early = false;  // was already queued when a music-pausing dialog opened (set by update): never becomes held by it
+	bool held = false;   // arrived under a music-pausing dialog (set by update)
+	bool silent = false; // its sound was already given to another toast of the same wait
 };
 
 // The toast for one finished user job. `device` is "sd" / "usb" ("" reads as "sd"). Install and the dev Sleep job say "installed" and
@@ -69,7 +77,8 @@ public:
 	// Marks a job as announced without showing anything (nothing queued, no sound): what App does for results that arrive while the Downloads screen,
 	// which lists them itself, is on top (Increment 13 review M3). False when it was announced already.
 	bool markSeen(install::JobId id) { return seen_.insert(id).second; }
-	void update(float dt, bool paused);
+	// `musicDialog`: the open dialog is one that pauses the music (see the sound rule above); it goes together with `paused`.
+	void update(float dt, bool paused, bool musicDialog = false);
 
 	bool showing() const { return phase_ == Phase::Showing; }
 	const Toast& current() const { return cur_; }
@@ -78,8 +87,12 @@ public:
 	float shownSec() const { return t_; }
 	size_t pending() const { return pending_.size(); }
 	bool idle() const { return phase_ != Phase::Showing && pending_.empty(); }
-	// The sound owed for the toast that started showing since the last call (None when nothing is owed). One per toast.
+	// The sound owed for the toast that started showing since the last call (None when nothing is owed, or while it is held back after a
+	// dialog). At most one per toast.
 	Sound takeSound();
+	// For the log: whether the toast now showing arrived under a music-pausing dialog, and the seconds since the last one closed.
+	bool currentWasHeld() const { return showing() && cur_.held; }
+	float sinceDialogSec() const { return sinceDialog_; }
 	uint32_t shownCount() const { return shown_; }
 	void clear(); // forget everything queued and showing (not the announced ids)
 
@@ -93,6 +106,8 @@ private:
 	std::deque<Toast> pending_;
 	std::set<install::JobId> seen_;
 	Sound sound_ = Sound::None;
+	bool musicDialog_ = false;                  // the last update had a music-pausing dialog
+	float sinceDialog_ = kSoundAfterDialogSec; // seconds since such a dialog closed (before the first one: at least the wait)
 	uint32_t shown_ = 0;
 };
 

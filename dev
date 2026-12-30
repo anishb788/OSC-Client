@@ -58,7 +58,8 @@
 #     --closeafter <ms>                           dev-only (Increment 16): the window's close button (SDL_QUIT) after <ms>: with a job in line it asks the same question (answered the same way), with none it exits at once. Works while a dialog is open
 #     --resetafter <ms>                           dev-only (Increment 16): the console's Reset button (the callback's flag): no question, the graceful exit starts at once and returns to the loader
 #     --poweroffafter <ms>                        dev-only (Increment 16): the console's Power button: no question; after the graceful exit the app calls SYS_ResetSystem(SYS_POWEROFF) (Dolphin: emulation stops, and Dolphin may close; on the PC it just exits)
-#     --triggerat <when>                          with the four above: start their timers when <when> first holds instead of at the start of the main loop: job (a user job is running), download, extract, commit (its commit phase), question (a job question is open), delete (a Delete job is running)
+#     --exitcancel <at>,<hold>                    dev-only (M5 H12, builds the DEBUGTOOLS variant by itself): opens the exit question (as HOME does) <at> ms after the main loop starts and chooses Cancel <hold> ms later, on a throwaway card under build/exitcancel (never ./sdcard) with the mock catalog; e.g. with --devjobs 2 --devjobms 1500 --exitcancel 500,4500 --quitafter 15000 both jobs finish under the question and their toasts share one delayed sound
+#     --triggerat <when>                          with --exitcancel, --quitafter, --closeafter, --resetafter or --poweroffafter: start their timers when <when> first holds instead of at the start of the main loop: job (a user job is running), download, extract, commit (its commit phase), question (a job question is open), delete (a Delete job is running)
 #     --commitdelayms <ms>                        dev-only (Increment 16, DEBUGTOOLS): a real Install / Update pauses this long inside its commit (after the commit journal is written, before the first rename), to quit during a real commit, e.g. --install TinyLoad --commitdelayms 6000 --triggerat commit --quitafter 1000
 #     --exitwatch 1|2                             dev-only (M3 Increment 18, builds the DEBUGTOOLS variant by itself, Wii only): exit watchdog. Brackets the reset functions with counters and runs a high-priority thread that writes sd:/apps/OpenShop/exitwatch.txt (fixed 32-byte records "t_ms stage passes", stage 0 none / 1 first reset function entered / 2 a pass finished / 3 final call) for 10 s after the handover starts. 1 = after the baseline it writes only when the stage is still 0 after 1 s or the reset is still running 1 s after the baseline, then every 500 ms tick (so a normal exit writes nothing more); 2 = writes every tick (can overlap the IOS shutdown)
 #     --exittest                                  dev-only (M3 Increment 18, builds the DEBUGTOOLS variant by itself): exit-test mode. Every launch is a numbered run: exittest/counter.txt, exittest/run-NNN-debuglog.txt, a small "Exit test - run N" label on every screen, and the screen-colour exit probe (Wii: blue / green / yellow / white / magenta, see Platform.h)
@@ -158,7 +159,7 @@ dkp() {
 # when DEBUGTOOLS changes, so the next plain ./dev run builds the normal variant again.
 probe_make_args() {
 	PROBE_ARGS=()
-	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_REPLACEANSWER" ]] || [[ "$OPT_INSTALL" == *,* ]] || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )) || (( OPT_ANIMDEMO )) || (( OPT_SFXDEMO )) || [[ "$START_SCREEN" == sfxtest || "$START_SCREEN" == widgets || "$START_SCREEN" == settingsend || "$START_SCREEN" == settingsreset ]] || [[ -n "$OPT_QUITAFTER$OPT_CLOSEAFTER$OPT_RESETAFTER$OPT_POWEROFFAFTER$OPT_TRIGGERAT$OPT_COMMITDELAYMS$OPT_COMMITWAITMS$OPT_EXITWATCH$OPT_EXITTEST$OPT_EXITPROBEHOLD$OPT_MUSICDEMO$OPT_TESTTEXT$OPT_LANG" ]]; then
+	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_REPLACEANSWER" ]] || [[ "$OPT_INSTALL" == *,* ]] || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )) || (( OPT_ANIMDEMO )) || (( OPT_SFXDEMO )) || [[ "$START_SCREEN" == sfxtest || "$START_SCREEN" == widgets || "$START_SCREEN" == settingsend || "$START_SCREEN" == settingsreset ]] || [[ -n "$OPT_QUITAFTER$OPT_CLOSEAFTER$OPT_RESETAFTER$OPT_POWEROFFAFTER$OPT_TRIGGERAT$OPT_EXITCANCEL$OPT_COMMITDELAYMS$OPT_COMMITWAITMS$OPT_EXITWATCH$OPT_EXITTEST$OPT_EXITPROBEHOLD$OPT_MUSICDEMO$OPT_TESTTEXT$OPT_LANG" ]]; then
 		case " $* " in *" DEBUGTOOLS="*) ;; *) PROBE_ARGS=(DEBUGTOOLS=1) ;; esac
 	fi
 }
@@ -405,6 +406,7 @@ devstart_text() {
 	[[ -n "$OPT_RESETAFTER" ]] && echo "resetafter=$OPT_RESETAFTER"
 	[[ -n "$OPT_POWEROFFAFTER" ]] && echo "poweroffafter=$OPT_POWEROFFAFTER"
 	[[ -n "$OPT_TRIGGERAT" ]] && echo "triggerat=$OPT_TRIGGERAT"
+	[[ -n "$OPT_EXITCANCEL" ]] && echo "exitcancel=$OPT_EXITCANCEL"
 	[[ -n "$OPT_COMMITDELAYMS" ]] && echo "commitdelayms=$OPT_COMMITDELAYMS"
 	[[ -n "$OPT_COMMITWAITMS" ]] && echo "commitwaitms=$OPT_COMMITWAITMS"
 	[[ -n "$OPT_STEPMS" ]] && echo "stepms=$OPT_STEPMS"
@@ -497,10 +499,22 @@ use_sfxdemo_card() {
 	mkdir -p "$APP_DIR"
 }
 
+# --exitcancel (M5 H12): a card of its own too, under build/exitcancel, empty but for the app.
+use_exitcancel_card() {
+	[[ -n "$OPT_EXITCANCEL" ]] || return 0
+	DOLPHIN_DIR="$ROOT/build/exitcancel"
+	DOLPHIN_SYNC_DIR="$DOLPHIN_DIR/sdcard"
+	SD_DIR="$DOLPHIN_SYNC_DIR"
+	APP_DIR="$SD_DIR/apps/$TARGET"
+	rm -rf "$DOLPHIN_DIR"
+	mkdir -p "$APP_DIR"
+}
+
 prepare_sd() {
 	use_animdemo_card
 	use_sfxdemo_card
-	(( OPT_ANIMDEMO || OPT_SFXDEMO )) || setup_sd_dirs
+	use_exitcancel_card
+	(( OPT_ANIMDEMO || OPT_SFXDEMO )) || [[ -n "$OPT_EXITCANCEL" ]] || setup_sd_dirs
 	check_sd_size
 	mkdir -p "$APP_DIR"
 	install_meta "$APP_DIR/meta.xml" || return 1
@@ -724,7 +738,7 @@ headers() {
 usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
 
 cmd="${1:-}"; shift || true
-START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_ANIMDEMO=0; OPT_SFXDEMO=0; OPT_TESTTEXT=""; OPT_LANG=""; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_CONSOLE=""; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_REPLACEANSWER=""; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0; OPT_QUITAFTER=""; OPT_CLOSEAFTER=""; OPT_RESETAFTER=""; OPT_POWEROFFAFTER=""; OPT_TRIGGERAT=""; OPT_COMMITDELAYMS=""; OPT_COMMITWAITMS=""; OPT_STEPMS=""; OPT_AUDIOBUF=""; OPT_MUSICRAM=""; OPT_MUSICDEMO=""; OPT_EXITWATCH=""; OPT_EXITPROBEHOLD=""; OPT_EXITTEST=""; OPT_SETTINGS=()
+START_SCREEN=""; OPT_DEVTOAST=""; OPT_MOCK=0; OPT_OFFLINE=0; OPT_REFRESH=0; OPT_FAIL=""; OPT_TOPBAR=""; OPT_AUTOREFRESHANY=0; OPT_MOCKDELAY=""; OPT_MOCKDROP=""; OPT_MOCKBUMP=""; OPT_RATELIMIT=""; OPT_CACHETTL=""; OPT_API=""; OPT_ICONS=""; OPT_AUTOREFRESH=""; OPT_PERF=0; OPT_ANIMDEMO=0; OPT_SFXDEMO=0; OPT_TESTTEXT=""; OPT_LANG=""; OPT_HEAPPROBE=0; OPT_STACKPROBE=0; OPT_COMMITPROBE=""; OPT_COMMITPROBE_FILES=""; OPT_COMMITPROBE_STACK=""; OPT_CLAIMPROBE=0; OPT_NETTEST=""; OPT_NETTESTBG=""; OPT_NETTESTQUIT=0; OPT_APPSDEVICE=""; OPT_APPSDEVICESWAP=0; OPT_CONSOLE=""; OPT_DEVJOBS=""; OPT_DEVJOBMS=""; OPT_DEVJOBFAIL=0; OPT_DEVJOBFAILFIRST=0; OPT_DEVJOBASK=0; OPT_REPLACEANSWER=""; OPT_DEVJOBCOMMIT=0; OPT_DEVJOBSLUG=""; OPT_DEVJOBFAILKIND=""; OPT_INSTALL=""; OPT_BADMD5=0; OPT_UNDECLARED=""; OPT_STALEMD5=""; OPT_DELETE=""; OPT_DELETESTEPMS=""; OPT_DELETEABORT=""; OPT_UPDATEALL=0; OPT_QUITAFTER=""; OPT_CLOSEAFTER=""; OPT_RESETAFTER=""; OPT_POWEROFFAFTER=""; OPT_TRIGGERAT=""; OPT_EXITCANCEL=""; OPT_COMMITDELAYMS=""; OPT_COMMITWAITMS=""; OPT_STEPMS=""; OPT_AUDIOBUF=""; OPT_MUSICRAM=""; OPT_MUSICDEMO=""; OPT_EXITWATCH=""; OPT_EXITPROBEHOLD=""; OPT_EXITTEST=""; OPT_SETTINGS=()
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--screen)
@@ -825,6 +839,9 @@ while [[ $# -gt 0 ]]; do
 				--poweroffafter) OPT_POWEROFFAFTER="$2" ;; --commitdelayms) OPT_COMMITDELAYMS="$2" ;; --commitwaitms) OPT_COMMITWAITMS="$2" ;;
 			esac
 			shift 2 ;;
+		--exitcancel)
+			[[ "${2:-}" =~ ^[0-9]{1,7},[0-9]{1,7}$ ]] || { err "--exitcancel: needs <at>,<hold> in milliseconds, e.g. --exitcancel 500,4500"; exit 1; }
+			OPT_EXITCANCEL="$2"; OPT_MOCK=1; shift 2 ;;
 		--triggerat)
 			OPT_TRIGGERAT="${2:-}"
 			[[ "$OPT_TRIGGERAT" =~ ^(job|download|extract|commit|question|delete)$ ]] || { err "--triggerat: job, download, extract, commit, question or delete"; exit 1; }
@@ -888,6 +905,10 @@ if (( OPT_SFXDEMO )); then
 	(( ! OPT_ANIMDEMO )) || { err "--sfxdemo and --animdemo are two different demos: give one"; exit 1; }
 	[[ -z "$START_SCREEN" || "$START_SCREEN" == sfxtest ]] || { err "--sfxdemo plays the sfxtest screen: leave --screen out"; exit 1; }
 	START_SCREEN=sfxtest; OPT_MOCK=1
+fi
+# --exitcancel has a card of its own too.
+if [[ -n "$OPT_EXITCANCEL" ]]; then
+	(( ! OPT_ANIMDEMO && ! OPT_SFXDEMO )) || { err "--exitcancel cannot be combined with --animdemo or --sfxdemo: give one"; exit 1; }
 fi
 case "$cmd" in
 	build)    build "$@" ;;

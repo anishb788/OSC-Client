@@ -2,6 +2,7 @@
 // Host tests for the pure toast model (M3 Increment 9a): wording, duration, one at a time, the cap of 4 and the collapse, the pause
 // under a dialog, no toast or sound for cancellations, one sound per shown toast. No SDL.
 #include <string>
+#include <vector>
 
 #include "Check.h"
 #include "ui/ToastFeed.h"
@@ -245,6 +246,129 @@ void testSoundAcrossGap() {
 	CHECK(u.showing() && u.current().verb == Verb::Notice && u.takeSound() == Sound::None);
 }
 
+// Like the App's frames with the exit question open: paused, and the dialog pauses the music.
+void underDialog(Toasts& t, float sec) {
+	for (float x = 0; x < sec; x += kStep) { t.update(kStep, true, true); CHECK(t.takeSound() == Sound::None); }
+}
+// Runs `sec` seconds after a close and records each sound with the time it came out.
+struct Heard { Sound s; float at; };
+std::vector<Heard> listen(Toasts& t, float sec) {
+	std::vector<Heard> out;
+	for (float x = kStep; x < sec; x += kStep) {
+		t.update(kStep, false);
+		if (const Sound s = t.takeSound(); s != Sound::None) out.push_back({s, x});
+	}
+	return out;
+}
+
+// M5 H12: sounds after a music-pausing dialog.
+void testSoundAfterDialog() {
+	const float wait = kSoundAfterDialogSec;
+	CHECK(wait > 0 && wait <= 0.30f);
+	{ // a toast that arrived during the dialog: one sound, after the closing sound
+		Toasts t;
+		underDialog(t, 0.5f);
+		t.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
+		underDialog(t, 2.0f);
+		CHECK(!t.showing());
+		const std::vector<Heard> h = listen(t, 12);
+		CHECK(h.size() == 1 && h[0].s == Sound::Select && h[0].at >= wait - 0.001f && h[0].at <= wait + 0.05f);
+	}
+	{ // a toast that would start sooner than the close sound ends (the one before it was nearly gone): shown at once, heard later
+		Toasts t;
+		t.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
+		untilShown(t);
+		CHECK(t.takeSound() == Sound::Select);
+		run(t, kShowSec - 0.02f);
+		underDialog(t, 0.2f);
+		t.addResult(2, JobKind::Install, true, "B", "", "sd", "b");
+		underDialog(t, 1.0f);
+		float shownAt = -1, soundAt = -1;
+		for (float x = kStep; x < 2; x += kStep) {
+			t.update(kStep, false);
+			if (shownAt < 0 && t.showing() && t.current().title == "B couldn't be installed") shownAt = x;
+			if (const Sound s = t.takeSound(); s != Sound::None) { CHECK(s == Sound::Error && soundAt < 0); soundAt = x; }
+		}
+		CHECK(shownAt > 0 && shownAt < wait - 0.05f); // the card is not held back
+		CHECK(soundAt >= wait - 0.001f && soundAt <= wait + 0.05f);
+		CHECK(t.currentWasHeld() && t.sinceDialogSec() >= wait);
+	}
+	{ // two during the dialog: two cards, one sound
+		Toasts t;
+		underDialog(t, 0.1f);
+		t.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
+		underDialog(t, 0.5f);
+		t.addResult(2, JobKind::Update, false, "B", "2", "sd", "b");
+		underDialog(t, 0.5f);
+		const std::vector<Heard> h = listen(t, 15);
+		CHECK(h.size() == 1 && h[0].s == Sound::Select && t.shownCount() == 2 && t.idle());
+	}
+	{ // a failure among them makes the one sound Error; a notice before them does not use it up
+		Toasts t;
+		underDialog(t, 0.1f);
+		t.push(noticeToast("N", "d"));
+		t.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
+		t.addResult(2, JobKind::Install, true, "B", "", "sd", "b");
+		underDialog(t, 0.5f);
+		const std::vector<Heard> h = listen(t, 20);
+		CHECK(h.size() == 1 && h[0].s == Sound::Error && t.shownCount() == 3);
+	}
+	{ // a second dialog before anything showed: still one sound, after the second one closes; a later toast sounds as usual
+		Toasts t;
+		underDialog(t, 0.1f);
+		t.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
+		underDialog(t, 0.1f);
+		CHECK(listen(t, 0.1f).empty());
+		underDialog(t, 0.1f);
+		t.addResult(2, JobKind::Install, false, "B", "", "sd", "b");
+		underDialog(t, 0.1f);
+		CHECK(listen(t, 15).size() == 1);
+		t.addResult(3, JobKind::Install, false, "C", "", "sd", "c");
+		CHECK(listen(t, 6).size() == 1 && !t.currentWasHeld());
+	}
+	{ // queued BEFORE the dialog opened (A showing, B and C waiting): each keeps its own sound
+		Toasts t;
+		t.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
+		t.addResult(2, JobKind::Install, false, "B", "", "sd", "b");
+		t.addResult(3, JobKind::Install, true, "C", "", "sd", "c");
+		untilShown(t);
+		CHECK(t.takeSound() == Sound::Select && t.pending() == 2);
+		underDialog(t, 1.0f);
+		const std::vector<Heard> h = listen(t, 20);
+		CHECK(h.size() == 2 && h[0].s == Sound::Select && h[1].s == Sound::Error);
+		CHECK(!t.currentWasHeld());
+	}
+	{ // one that arrived under the dialog speaks only for its own wait: a result after the close, queued behind it, sounds too
+		Toasts t;
+		underDialog(t, 0.1f);
+		t.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
+		underDialog(t, 0.1f);
+		t.update(kStep, false);
+		CHECK(!t.showing());
+		t.addResult(2, JobKind::Install, false, "B", "", "sd", "b");
+		CHECK(listen(t, 15).size() == 2);
+	}
+	{ // the time since the close keeps counting (it is what the log prints)
+		Toasts t;
+		underDialog(t, 0.1f);
+		run(t, 5.0f);
+		CHECK(t.sinceDialogSec() > 4.9f && t.sinceDialogSec() < 5.1f);
+	}
+	{ // a dialog that does not pause the music (a job question): as before, one sound per toast, with no wait added
+		Toasts t;
+		t.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
+		t.addResult(2, JobKind::Install, false, "B", "", "sd", "b");
+		run(t, 1.0f, true);
+		CHECK(listen(t, 15).size() == 2);
+	}
+	{ // no dialog at all: the sound is there on the very frame the toast starts
+		Toasts t;
+		t.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
+		untilShown(t);
+		CHECK(t.takeSound() == Sound::Select);
+	}
+}
+
 void testPresenceEdges() {
 	Toasts t;
 	t.addResult(1, JobKind::Install, false, "A", "", "sd", "a");
@@ -373,6 +497,7 @@ int main() {
 	testCapAndCollapse();
 	testPause();
 	testSoundAcrossGap();
+	testSoundAfterDialog();
 	testPresenceEdges();
 	testDedupe();
 	return checkReport("toasts_test");

@@ -190,6 +190,14 @@ static void testDevOptions() {
 		const DevOptions p = parse("poweroffafter=9999999\n");
 		CHECK(p.powerOffAfterMs == 3600000); // capped at an hour
 	}
+	{
+		// M5 H12: exitcancel=<at>,<hold>
+		const DevOptions o = parse("exitcancel=500,4500\n");
+		CHECK(o.exitCancelAtMs == 500 && o.exitCancelHoldMs == 4500);
+		CHECK(o.active().find("exitcancel=500,4500") != std::string::npos && o.describe().find("exitcancel=500,4500") != std::string::npos);
+		for (const char* bad : {"500", "x,1", "1,", ",1", "-1,5"}) CHECK(parse(std::string("exitcancel=") + bad + "\n").exitCancelAtMs == -1);
+		CHECK(DevOptions().exitCancelAtMs == -1);
+	}
 	for (const char* at : {"job", "download", "extract", "commit", "question", "delete"}) CHECK(parse(std::string("triggerat=") + at + "\n").triggerAt == at);
 	{
 		// M3 Increment 17: stepms (clamped) and audiobuf (a power of two from 256 to 8192, else the default)

@@ -201,8 +201,8 @@ bool App::init(int argc, char** argv) {
 	audio::init(opts.bgmPath.empty() ? platform::dataDir() : opts.bgmPath, opts.audioBuf, opts.musicRam,
 	            {settings_.musicOn, settings_.musicVolume, settings_.sfxVolume, settings_.musicTrack, settings_.playMode}); // after the dev options: audiobuf= (Increment 17)
 #ifndef OPENSHOP_DEBUGTOOLS
-	if (opts.quitAfterMs >= 0 || opts.closeAfterMs >= 0 || opts.resetAfterMs >= 0 || opts.powerOffAfterMs >= 0)
-		LOG("Dev options: quitafter=, closeafter=, resetafter= and poweroffafter= only work in the DEBUGTOOLS build (./dev builds it by itself); ignored");
+	if (opts.quitAfterMs >= 0 || opts.closeAfterMs >= 0 || opts.resetAfterMs >= 0 || opts.powerOffAfterMs >= 0 || opts.exitCancelAtMs >= 0)
+		LOG("Dev options: quitafter=, closeafter=, resetafter=, poweroffafter= and exitcancel= only work in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 	if (!opts.replaceAnswer.empty()) LOG("Dev options: replaceanswer= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 	if (!opts.logPath.empty()) LOG("Dev options: logpath= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 	if (opts.logMem) LOG("Dev options: logmem= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
@@ -1657,7 +1657,7 @@ void App::devAnswerTick() {
 // Dev exit triggers (quitafter= closeafter= resetafter= poweroffafter= triggerat=, DEBUGTOOLS builds only). Each performs the real path: HOME then Exit (with
 // the question while a job is in line; answered one frame later), the window's close event, the Reset flag, the Power flag.
 void App::devExitTick() {
-	if (opts.quitAfterMs < 0 && opts.closeAfterMs < 0 && opts.resetAfterMs < 0 && opts.powerOffAfterMs < 0) return;
+	if (opts.quitAfterMs < 0 && opts.closeAfterMs < 0 && opts.resetAfterMs < 0 && opts.powerOffAfterMs < 0 && opts.exitCancelAtMs < 0) return;
 #ifdef OPENSHOP_DEBUGTOOLS
 	const uint32_t now = SDL_GetTicks();
 	// Answer the question / menu the quit trigger opened, one frame after it was drawn.
@@ -1686,6 +1686,27 @@ void App::devExitTick() {
 		LOG("Dev exit: the timers start now%s%s", opts.triggerAt.empty() ? " (main loop start)" : " (triggerat=", opts.triggerAt.empty() ? "" : (opts.triggerAt + ")").c_str());
 	}
 	const uint32_t t = now - devExitBaseMs_;
+	// exitcancel=<at>,<hold>: HOME at <at> ms, then Cancel <hold> ms later, with the sound A on the Cancel button makes (M5 H12).
+	if (opts.exitCancelAtMs >= 0 && !devCancelOpened_ && t >= (uint32_t)opts.exitCancelAtMs && !dialog && fadeDir == 0 && !quit_.pending()) {
+		devCancelOpened_ = true;
+		devCancelOpenedMs_ = now;
+		LOG("Dev exit cancel: pressing HOME (%u ms)", t);
+		if (!stack.back()->handleHome(*this)) exitRequested(quitflow::Source::Home);
+		return;
+	}
+	if (devCancelOpened_ && !devCancelDone_ && now - devCancelOpenedMs_ >= (uint32_t)opts.exitCancelHoldMs) {
+		devCancelDone_ = true;
+		if (dialog && dialog->kind == Dialog::Kind::Message && dialog->pausesMusic) {
+			LOG("Dev exit cancel: answering '%s' with Cancel (%u ms)", dialog->title.c_str(), t);
+			audio::play(audio::Sfx::Select);
+			auto cb = std::move(dialog->onChoose);
+			const int cancel = dialog->cancelIndex;
+			dialog.reset();
+			if (cb) cb(cancel);
+			return;
+		}
+		LOG("Dev exit cancel: no exit question to cancel (%u ms)", t);
+	}
 	if (opts.resetAfterMs >= 0 && !devExitReset_ && t >= (uint32_t)opts.resetAfterMs) {
 		devExitReset_ = true;
 		LOG("Dev exit: simulating the Reset button (%u ms)", t);
@@ -1895,11 +1916,22 @@ void App::run() {
 		// Toasts: after the screen, UNDER the dialog (its dim covers the toast) and under the white screen fade (the toast washes out with
 		// the page it belongs to, rather than floating over a blank white frame). The timers stand still while a dialog is open, read
 		// AFTER this frame's input, so a toast cannot start in the very frame a dialog opens.
-		toasts_.update(dt, dialog.has_value() || quit_.pending()); // toasts wait behind a dialog, and while an exit is pending
-		switch (toasts_.takeSound()) { // one sound per toast that starts showing; none for a notice
-		case toasts::Sound::Select: audio::play(audio::Sfx::Select); break;
-		case toasts::Sound::Error: audio::play(audio::Sfx::Error); break;
-		case toasts::Sound::None: break;
+		// Toasts wait behind a dialog, and while an exit is pending. After a dialog that pauses the music, their sound waits a moment more (M5 H12).
+		toasts_.update(dt, dialog.has_value() || quit_.pending(), dialog && dialog->pausesMusic);
+#ifdef OPENSHOP_DEBUGTOOLS
+		if (static uint32_t logged = 0; toasts_.shownCount() != logged) { // when each card appears, to set against its sound's line
+			logged = toasts_.shownCount();
+			if (toasts_.currentWasHeld()) LOG("Toast: showing '%s', %.0f ms after the dialog closed", toasts_.current().title.c_str(), toasts_.sinceDialogSec() * 1000.0f); // timing-ok: s to ms
+			else LOG("Toast: showing '%s'", toasts_.current().title.c_str());
+		}
+#endif
+		if (const toasts::Sound s = toasts_.takeSound(); s != toasts::Sound::None) { // at most one per toast that starts showing; none for a notice
+			audio::play(s == toasts::Sound::Select ? audio::Sfx::Select : audio::Sfx::Error);
+#ifdef OPENSHOP_DEBUGTOOLS
+			const bool ok = s == toasts::Sound::Select;
+			if (toasts_.currentWasHeld()) LOG("Toast: %s sound, held for a dialog: %.0f ms after it closed", ok ? "Select" : "Error", toasts_.sinceDialogSec() * 1000.0f); // timing-ok: s to ms
+			else LOG("Toast: %s sound", ok ? "Select" : "Error");
+#endif
 		}
 		if (toasts_.showing()) drawToast(ui, toasts_.current(), toasts_.presence()); // no item, no layer: never takes focus or input
 		if (dialog) drawDialog();

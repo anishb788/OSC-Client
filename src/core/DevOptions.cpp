@@ -49,6 +49,15 @@ int parseTrigger(const std::string& v) {
 	return n < 0 ? -1 : std::min(n, 3600000);
 }
 
+// exitcancel=<at>,<hold>: two delays as parseTrigger takes them; anything else leaves both off.
+void parseExitCancel(const std::string& v, DevOptions& o) {
+	const size_t comma = v.find(',');
+	const int at = comma == std::string::npos ? -1 : parseTrigger(v.substr(0, comma));
+	const int hold = comma == std::string::npos ? -1 : parseTrigger(v.substr(comma + 1));
+	o.exitCancelAtMs = at >= 0 && hold >= 0 ? at : -1;
+	o.exitCancelHoldMs = at >= 0 && hold >= 0 ? hold : 0;
+}
+
 // The condition the exit triggers wait for: "" (the main loop start) for anything unknown.
 std::string parseTriggerAt(const std::string& v) {
 	for (const char* ok : {"job", "download", "extract", "commit", "question", "delete"})
@@ -150,6 +159,7 @@ void DevOptions::parseFile(const std::string& text, DevOptions& o) {
 		else if (key == "closeafter") o.closeAfterMs = parseTrigger(val);
 		else if (key == "resetafter") o.resetAfterMs = parseTrigger(val);
 		else if (key == "poweroffafter") o.powerOffAfterMs = parseTrigger(val);
+		else if (key == "exitcancel") parseExitCancel(val, o);
 		else if (key == "triggerat") o.triggerAt = parseTriggerAt(val);
 		else if (key == "commitdelayms") o.commitDelayMs = std::clamp(parseNonNegative(val), 0, 120000);
 		else if (key == "commitwaitms") o.commitWaitMs = std::clamp(parseNonNegative(val), 0, 120000);
@@ -270,6 +280,7 @@ std::string DevOptions::describe() const {
 	       (deleteAbortAfter > 0 ? " deleteabort=" + std::to_string(deleteAbortAfter) : std::string()) +
 	       (quitAfterMs >= 0 ? " quitafter=" + std::to_string(quitAfterMs) : std::string()) + (closeAfterMs >= 0 ? " closeafter=" + std::to_string(closeAfterMs) : std::string()) +
 	       (resetAfterMs >= 0 ? " resetafter=" + std::to_string(resetAfterMs) : std::string()) + (powerOffAfterMs >= 0 ? " poweroffafter=" + std::to_string(powerOffAfterMs) : std::string()) +
+	       (exitCancelAtMs >= 0 ? " exitcancel=" + std::to_string(exitCancelAtMs) + "," + std::to_string(exitCancelHoldMs) : std::string()) +
 	       (triggerAt.empty() ? std::string() : " triggerat=" + triggerAt) + (commitDelayMs > 0 ? " commitdelayms=" + std::to_string(commitDelayMs) : std::string()) + (commitWaitMs > 0 ? " commitwaitms=" + std::to_string(commitWaitMs) : std::string()) + (stepMs > 0 ? " stepms=" + std::to_string(stepMs) : std::string()) + (audioBuf > 0 ? " audiobuf=" + std::to_string(audioBuf) : std::string()) + (!musicRam ? " musicram=0" : "") + (musicDemo.empty() ? std::string() : " musicdemo=" + musicDemo) + (exitWatch > 0 ? " exitwatch=" + std::to_string(exitWatch) : std::string()) + (exitTest ? " exittest=1" : "") + (exitProbeHold > 0 ? " exitprobehold=" + std::to_string(exitProbeHold) : std::string()) +
 	       (nettest.empty() && nettestBg.empty() ? std::string() : " nettest=" + nettest + " nettestbg=" + nettestBg + " nettestquit=" + (nettestQuit ? "1" : "0"));
 }
@@ -328,6 +339,7 @@ std::string DevOptions::active() const {
 	if (closeAfterMs >= 0) add("closeafter=" + std::to_string(closeAfterMs));
 	if (resetAfterMs >= 0) add("resetafter=" + std::to_string(resetAfterMs));
 	if (powerOffAfterMs >= 0) add("poweroffafter=" + std::to_string(powerOffAfterMs));
+	if (exitCancelAtMs >= 0) add("exitcancel=" + std::to_string(exitCancelAtMs) + "," + std::to_string(exitCancelHoldMs));
 	if (!triggerAt.empty()) add("triggerat=" + triggerAt);
 	if (commitDelayMs > 0) add("commitdelayms=" + std::to_string(commitDelayMs));
 	if (commitWaitMs > 0) add("commitwaitms=" + std::to_string(commitWaitMs));

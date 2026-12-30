@@ -24,6 +24,8 @@ Verb verbFor(install::JobKind k) {
 	default: return Verb::Installed; // Install and the dev Sleep job
 	}
 }
+
+Sound soundFor(Tone t) { return t == Tone::Success ? Sound::Select : t == Tone::Failure ? Sound::Error : Sound::None; }
 } // namespace
 
 Toast resultToast(install::JobKind kind, bool failed, const std::string& name, const std::string& version, const std::string& device,
@@ -124,11 +126,30 @@ void Toasts::startNext() {
 	phase_ = Phase::Showing;
 	t_ = 0;
 	waited_ = 0;
-	sound_ = cur_.tone == Tone::Success ? Sound::Select : cur_.tone == Tone::Failure ? Sound::Error : Sound::None;
+	sound_ = cur_.silent ? Sound::None : soundFor(cur_.tone);
+	if (cur_.held && sound_ != Sound::None) {
+		// One sound for everything that arrived under the dialog: this one speaks for the rest (a failure among them wins).
+		for (Toast& p : pending_) {
+			if (!p.held) continue;
+			if (soundFor(p.tone) == Sound::Error) sound_ = Sound::Error;
+			p.silent = true;
+		}
+	}
 	shown_++;
 }
 
-void Toasts::update(float dt, bool paused) {
+void Toasts::update(float dt, bool paused, bool musicDialog) {
+	if (musicDialog) {
+		// What is queued on the frame it opens was there before it; only what turns up afterwards arrived under it.
+		for (Toast& p : pending_) {
+			if (!musicDialog_) p.early = true;
+			else if (!p.early) p.held = true;
+		}
+	} else {
+		if (musicDialog_) sinceDialog_ = 0; // it closed: its closing sound started on the last frame
+		if (dt > 0) sinceDialog_ += dt;
+	}
+	musicDialog_ = musicDialog;
 	if (paused || dt <= 0) return;
 	switch (phase_) {
 	case Phase::Idle:
@@ -157,6 +178,7 @@ float Toasts::presence() const {
 }
 
 Sound Toasts::takeSound() {
+	if (sinceDialog_ < kSoundAfterDialogSec) return Sound::None; // still owed
 	const Sound s = sound_;
 	sound_ = Sound::None;
 	return s;

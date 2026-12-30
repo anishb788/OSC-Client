@@ -148,6 +148,7 @@ reference):
 | `--console wii\|vwii\|wii_mini` | pretend to be that console (DEBUGTOOLS build): the "Not made for this console" warnings |
 | `--delete <slug>[:installed\|everything\|whole]`, `--updateall`, `--deletestepms`, `--deleteabort` | DEBUGTOOLS: queue what the Delete dialogs or "Update all" would, without clicking; pause after each removal step, or exit at once after step n like a power cut |
 | `--quitafter`, `--closeafter`, `--resetafter`, `--poweroffafter`, `--triggerat` | DEBUGTOOLS: press HOME / close / Reset / Power by itself, optionally when a job reaches a stage |
+| `--exitcancel <at>,<hold>` | DEBUGTOOLS: open the exit question by itself and Cancel it, on a throwaway card with the mock catalog |
 | `--stepms <ms>`, `--audiobuf <frames>` | how long the install worker extracts per slice (default 12) and SDL_mixer's buffer (default 1024): knobs for frame time and music while a big app is extracted |
 | `--heapprobe`, `--stackprobe`, `--commitprobe cap\|flush`, `--claimprobe` | one-off Wii measurements (heap layout, worker stack, a worst-case update commit, staging claims) |
 | `--nettest <script>`, `--nettestbg <url>`, `--nettestquit` | dev-only network self-test (syntax in `src/net/NetSelfTest.h`) |

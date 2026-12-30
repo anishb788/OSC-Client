@@ -215,6 +215,8 @@ struct DevOptions {
 	// The timers count from when the main loop starts, or, with triggerat=<when>, from the first frame the condition holds: job (a user job is running),
 	// download (it is downloading), extract, commit (its commit phase), question (a job question is open), delete (a Delete job is running).
 	int quitAfterMs = -1, closeAfterMs = -1, resetAfterMs = -1, powerOffAfterMs = -1;
+	// exitcancel=<at>,<hold> (DEBUGTOOLS): opens the exit question (as HOME does) at <at> ms and chooses Cancel <hold> ms later; -1 = off.
+	int exitCancelAtMs = -1, exitCancelHoldMs = 0;
 	std::string triggerAt;
 	// commitdelayms=<ms> (env OPENSHOP_COMMIT_DELAY_MS; DEBUGTOOLS builds only): a real Install / Update pauses this long inside its commit phase (after the commit
 	// journal is written, before the first rename), so an exit during the commit can be tried against a real install. 0 = off.

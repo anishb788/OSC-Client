@@ -342,6 +342,8 @@ private:
 	bool devExitStarted_ = false, devExitQuit_ = false, devExitClose_ = false, devExitReset_ = false, devExitPower_ = false, devExitHomeLogged_ = false;
 	quitflow::ExitPlan exitPlan_; // set by shutdown(); main() acts on it (destroy the App or not, then handOver(plan.end))
 	bool devExitAnswer_ = false; // quitafter: answer the question / menu with its Exit button one frame after it opened
+	bool devCancelOpened_ = false, devCancelDone_ = false; // exitcancel=: the question was opened / cancelled,
+	uint32_t devCancelOpenedMs_ = 0;                       // and when it was opened
 	uint32_t devExitBaseMs_ = 0; // 0 = the trigger condition has not held yet
 	// Closes the dialog without a button choice: a Progress dialog's onCancel is called; a Message dialog is dropped without
 	// calling onChoose.

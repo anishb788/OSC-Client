@@ -1,6 +1,7 @@
 #include "core/DevOptions.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -56,6 +57,14 @@ void parseExitCancel(const std::string& v, DevOptions& o) {
 	const int hold = comma == std::string::npos ? -1 : parseTrigger(v.substr(comma + 1));
 	o.exitCancelAtMs = at >= 0 && hold >= 0 ? at : -1;
 	o.exitCancelHoldMs = at >= 0 && hold >= 0 ? hold : 0;
+}
+
+// tilt=<degrees>: a finite number, -360..360; anything else leaves it off.
+void parseTilt(const std::string& v, DevOptions& o) {
+	char* end = nullptr;
+	const float deg = std::strtof(v.c_str(), &end);
+	o.tiltSet = !v.empty() && end == v.c_str() + v.size() && std::isfinite(deg) && std::fabs(deg) <= 360.0f;
+	o.tiltDeg = o.tiltSet ? deg : 0.0f;
 }
 
 // The condition the exit triggers wait for: "" (the main loop start) for anything unknown.
@@ -148,6 +157,7 @@ void DevOptions::parseFile(const std::string& text, DevOptions& o) {
 		else if (key == "devjobfailkind") o.devJobFailKind = val;
 		else if (key == "devtoast") o.devToast = val;
 		else if (key == "install") o.installSlug = val;
+		else if (key == "tilt") parseTilt(val, o);
 		else if (key == "badmd5") o.testBadMd5 = truthy(val);
 		else if (key == "undeclared") o.undeclared = val;
 		else if (key == "stalemd5") o.staleMd5 = val;
@@ -222,6 +232,7 @@ DevOptions DevOptions::load(const std::string& dataDir) {
 	if (const char* v = std::getenv("OPENSHOP_DEVJOBFAILKIND"); v && *v) o.devJobFailKind = trim(v);
 	if (const char* v = std::getenv("OPENSHOP_DEVTOAST"); v && *v) o.devToast = trim(v);
 	if (const char* v = std::getenv("OPENSHOP_DEV_INSTALL"); v && *v) o.installSlug = trim(v);
+	if (const char* v = std::getenv("OPENSHOP_TILT"); v && *v) parseTilt(trim(v), o);
 	if (const char* v = std::getenv("OPENSHOP_TEST_BAD_MD5"); v && *v) o.testBadMd5 = truthy(v);
 	if (const char* v = std::getenv("OPENSHOP_UNDECLARED"); v && *v) o.undeclared = trim(v);
 	if (const char* v = std::getenv("OPENSHOP_STALEMD5"); v && *v) o.staleMd5 = trim(v);
@@ -274,6 +285,7 @@ std::string DevOptions::describe() const {
 	       (replaceAnswer.empty() ? std::string() : " replaceanswer=" + replaceAnswer) +
 	       (devToast.empty() ? std::string() : " devtoast=" + devToast) +
 	       (testText.empty() ? std::string() : " testtext=" + testText) + (lang.empty() ? std::string() : " lang=" + lang) + (animDemo ? " animdemo=1" : "") + (sfxDemo ? " sfxdemo=1" : "") +
+	       (tiltSet ? " tilt=" + std::to_string((int)std::lround(tiltDeg)) : std::string()) +
 	       (installSlug.empty() ? std::string() : " install=" + installSlug) + (testBadMd5 ? " badmd5=1" : "") +
 	       (undeclared.empty() ? std::string() : " undeclared=" + undeclared) + (staleMd5.empty() ? std::string() : " stalemd5=" + staleMd5) + (deleteSlug.empty() ? std::string() : " delete=" + deleteSlug) + (updateAll ? " updateall=1" : "") +
 	       (deleteStepMs > 0 ? " deletestepms=" + std::to_string(deleteStepMs) : std::string()) +
@@ -309,6 +321,7 @@ std::string DevOptions::active() const {
 	if (animDemo) add("animdemo=1");
 	if (sfxDemo) add("sfxdemo=1");
 	if (perf) add("perf=1");
+	if (tiltSet) add("tilt=" + std::to_string((int)std::lround(tiltDeg)));
 	if (heapProbe) add("heapprobe=1");
 	if (stackProbe) add("stackprobe=1");
 	if (!commitProbe.empty()) add("commitprobe=" + commitProbe);

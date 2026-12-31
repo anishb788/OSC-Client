@@ -209,6 +209,7 @@ bool App::init(int argc, char** argv) {
 	if (!opts.musicDemo.empty()) LOG("Dev options: musicdemo= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 	if (opts.animDemo) LOG("Dev options: animdemo= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 	if (opts.sfxDemo) LOG("Dev options: sfxdemo= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
+	if (opts.tiltSet) LOG("Dev options: tilt= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 #endif
 	platform::initConsole(opts.console); // after the dev options: the console= override; logs what was detected
 	// The app stays usable without it, but submit() then returns 0 and nothing network-related can run.
@@ -1834,7 +1835,9 @@ void App::run() {
 		}
 #ifdef OPENSHOP_DEBUGTOOLS
 		if (opts.animDemo) animDemoTick(in);
+		if (opts.tiltSet) { in.roll = opts.tiltDeg; in.rollValid = true; } // dev tilt=: a forced roll, through the same smoothing
 #endif
+		tilt_.update(in.roll, in.rollValid, dt);
 		// The window's close button (PC) and the exit key chain: with a job in line this asks first; with none it leaves at once, as before.
 		if (in.quit) exitRequested(quitflow::Source::WindowClose);
 		{
@@ -1957,7 +1960,7 @@ void App::run() {
 			if (const auto off = ui.dragOffset())
 				if (const auto l = ui::scrollArrow(off->first, off->second))
 					gfx.arrow(at->first + l->tailX, at->second + l->tailY, at->first + l->tipX, at->second + l->tipY);
-			gfx.cursor(at->first, at->second, ui.dragging());
+			gfx.cursor(at->first, at->second, ui.dragging(), tilt_.angle());
 		}
 		drawScope.end();
 		Uint64 beforePresent = SDL_GetPerformanceCounter();
@@ -2057,6 +2060,8 @@ void App::run() {
 				    perfFrame / 120, perfMax, perfCpu / 120, perfPresent / 120, gfx.masksCreated(), perfFrames, is.textures,
 				    is.textureBytes / 1024, text.cacheCount(), text.cacheBytes() / 1024);
 				LOG("perf: %s", platform::heapSummary().c_str());
+				if (ui.in.rollValid) LOG("perf: tilt: roll %.1f, hand %.1f degrees", ui.in.roll, tilt_.angle());
+				else LOG("perf: tilt: no orientation, hand %.1f degrees", tilt_.angle());
 				if (phases) {
 					// Per-phase milliseconds per frame (average / worst frame) over these 120 frames, and which strings were turned into text textures (the cause when the count keeps rising on an idle screen).
 					LOG("%s", perfphase::clip(perfphase::blockPhasesLine(blockSums)).c_str());

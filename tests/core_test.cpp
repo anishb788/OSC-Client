@@ -1,4 +1,5 @@
 // Host tests for small pure pieces outside the catalog: dev option parsing, the catalog install guard and the Refresh rate limit.
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -9,6 +10,7 @@
 #include "core/DevOptions.h"
 #include "core/PathRoot.h"
 #include "core/StackProbe.h"
+#include "core/Tilt.h"
 #include "core/Version.h"
 
 static int failures = 0;
@@ -406,7 +408,125 @@ static void testVersionAndUserAgent() {
 	CHECK(header.find("#ifdef __wii__\n\treturn \"OpenShop/\" OPENSHOP_VERSION \" (Nintendo Wii; Open Shop Channel client)\";\n#else\n") != std::string::npos);
 }
 
+// M5 H7b: the hand's tilt (core/Tilt.h).
+static bool near(float a, float b, float tol = 0.01f) { return std::fabs(tilt::wrap(a - b)) <= tol; }
+
+static void testTiltFilter() {
+	const float dt = 1.0f / 60;
+	tilt::Filter f;
+	CHECK(f.angle() == 0.0f);
+	// Settles to a constant input, on the way there without overshoot.
+	float last = 0;
+	for (int i = 0; i < 60; i++) {
+		const float a = f.update(40, true, dt);
+		CHECK(a >= last && a <= 40.001f);
+		last = a;
+	}
+	CHECK(near(last, 40));
+	// The time constant: 1 - 1/e of the step after kTiltSec.
+	tilt::Filter tau;
+	CHECK(near(tau.update(100, true, theme::anim::kTiltSec), 63.212f));
+	// Frame-rate independent: a quarter second in 1, 6, 15 or 30 frames ends at the same angle.
+	float ends[4];
+	int at = 0;
+	for (const int frames : {1, 6, 15, 30}) {
+		tilt::Filter g;
+		for (int i = 0; i < frames; i++) g.update(70, true, 0.25f / (float)frames);
+		ends[at++] = g.angle();
+	}
+	CHECK(ends[0] < 69.0f && near(ends[1], ends[0]) && near(ends[2], ends[0]) && near(ends[3], ends[0]));
+	// Across +/-180 the short way: from 170 to -170 goes through 180, never back through 0.
+	tilt::Filter w;
+	for (int i = 0; i < 120; i++) w.update(170, true, dt);
+	CHECK(near(w.angle(), 170));
+	for (int i = 0; i < 120; i++) {
+		const float a = w.update(-170, true, dt);
+		CHECK(std::fabs(a) >= 169.99f && a >= -180.0f && a <= 180.0f);
+	}
+	CHECK(near(w.angle(), -170));
+	// An angle past 180 is the same roll.
+	tilt::Filter past;
+	for (int i = 0; i < 120; i++) past.update(270, true, dt);
+	CHECK(near(past.angle(), -90));
+}
+
+static void testTiltDeadBand() {
+	const float dt = 1.0f / 60;
+	tilt::Filter f;
+	for (int i = 0; i < 120; i++) f.update(30, true, dt);
+	const float held = f.angle();
+	// A still hand's noise, inside the dead band: not a hair of movement.
+	for (int i = 0; i < 120; i++) CHECK(f.update(30 + (i % 2 ? 1.0f : -1.0f) * (theme::anim::kTiltDeadBandDeg - 0.1f), true, dt) == held);
+	// Past the band it follows.
+	for (int i = 0; i < 120; i++) f.update(30 + theme::anim::kTiltDeadBandDeg + 0.5f, true, dt);
+	CHECK(near(f.angle(), 30 + theme::anim::kTiltDeadBandDeg + 0.5f));
+	// Near upright it is exactly upright (drawn 1:1): from rest, and coming back from a tilt.
+	tilt::Filter rest;
+	for (const float roll : {0.4f, -1.2f, 2.0f, -(theme::anim::kTiltUprightDeg - 0.1f)}) CHECK(rest.update(roll, true, dt) == 0.0f);
+	for (int i = 0; i < 120; i++) f.update(0.7f, true, dt);
+	CHECK(f.angle() == 0.0f);
+}
+
+static void testTiltInvalid() {
+	const float dt = 1.0f / 60;
+	// Never valid (the PC): upright for good, whatever the field holds.
+	tilt::Filter pc;
+	for (int i = 0; i < 60; i++) CHECK(pc.update(45, false, dt) == 0.0f);
+	// Lost mid-way: the angle is held; when it comes back the hand goes on from there.
+	tilt::Filter f;
+	for (int i = 0; i < 5; i++) f.update(60, true, dt);
+	const float held = f.angle();
+	CHECK(held > 0 && held < 60);
+	for (int i = 0; i < 60; i++) CHECK(f.update(0, false, dt) == held);
+	CHECK(f.update(60, true, dt) > held);
+	// A nonsense reading counts as none.
+	const float now = f.angle();
+	CHECK(f.update(std::nanf(""), true, dt) == now);
+}
+
+// The turned quad: the hotspot stays put at every angle, and the shape is the TV's: after the 16:9 stretch (1 / sx across) the sides keep their length and stay square.
+static void testTiltQuad() {
+	const int w = 30, h = 50, hx = 10, hy = 4;
+	const float px = 100, py = 60;
+	for (const float sx : {1.0f, 640.0f / 854.0f})
+		for (const float deg : {0.0f, 30.0f, -30.0f, 90.0f, -90.0f, 180.0f, 137.0f}) {
+			const auto q = tilt::quad(w, h, hx, hy, px, py, 0, 0, deg, sx);
+			// The point of the quad that samples the texture's hotspot.
+			const float u = (float)hx / w, v = (float)hy / h;
+			const float x = q[0].x + u * (q[1].x - q[0].x) + v * (q[3].x - q[0].x), y = q[0].y + u * (q[1].y - q[0].y) + v * (q[3].y - q[0].y);
+			CHECK(std::fabs(x - px * sx) < 0.001f && std::fabs(y - py) < 0.001f);
+			const float ax = (q[1].x - q[0].x) / sx, ay = q[1].y - q[0].y, bx = (q[3].x - q[0].x) / sx, by = q[3].y - q[0].y;
+			CHECK(std::fabs(std::hypot(ax, ay) - w) < 0.001f && std::fabs(std::hypot(bx, by) - h) < 0.001f);
+			CHECK(std::fabs(ax * bx + ay * by) < 0.01f);
+			// The shadow's offset is the same at every angle.
+			const auto s = tilt::quad(w, h, hx, hy, px, py, 1, 2, deg, sx);
+			for (int i = 0; i < 4; i++) CHECK(std::fabs(s[i].x - q[i].x - sx) < 0.001f && std::fabs(s[i].y - q[i].y - 2) < 0.001f);
+		}
+	// At 0 it is the plain rect; at 90 clockwise the top edge points down, on the right of where it was.
+	const float sx = 640.0f / 854.0f;
+	const auto q0 = tilt::quad(w, h, hx, hy, px, py, 0, 0, 0, sx);
+	CHECK(std::fabs(q0[0].x - (px - hx) * sx) < 0.001f && std::fabs(q0[0].y - (py - hy)) < 0.001f);
+	CHECK(std::fabs(q0[2].x - (px - hx + w) * sx) < 0.001f && std::fabs(q0[2].y - (py - hy + h)) < 0.001f);
+	const auto q9 = tilt::quad(w, h, hx, hy, px, py, 0, 0, 90, sx);
+	CHECK(std::fabs(q9[0].x - (px + hy) * sx) < 0.001f && std::fabs(q9[0].y - (py - hx)) < 0.001f);
+	CHECK(std::fabs(q9[1].x - q9[0].x) < 0.001f && std::fabs(q9[1].y - q9[0].y - w) < 0.001f);
+	CHECK(std::fabs(q9[2].x - (px - (h - hy)) * sx) < 0.001f);
+}
+
+static void testTiltOption() {
+	CHECK(!parse("").tiltSet);
+	CHECK(parse("tilt=-30\n").tiltSet && parse("tilt=-30\n").tiltDeg == -30.0f);
+	CHECK(parse("tilt=180\n").tiltDeg == 180.0f && parse("tilt=0\n").tiltSet);
+	for (const char* bad : {"tilt=\n", "tilt=x\n", "tilt=10x\n", "tilt=nan\n", "tilt=1000\n"}) CHECK(!parse(bad).tiltSet);
+	CHECK(parse("tilt=45\n").active() == "tilt=45");
+}
+
 int main() {
+	testTiltFilter();
+	testTiltDeadBand();
+	testTiltInvalid();
+	testTiltQuad();
+	testTiltOption();
 	testVersionAndUserAgent();
 	testProbeExclusive();
 	testRootOf();

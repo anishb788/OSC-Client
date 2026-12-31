@@ -6,6 +6,7 @@
 
 #include "core/Diag.h"
 #include "core/Log.h"
+#include "core/Tilt.h"
 #include "core/Version.h"
 #include "gfx/Theme.h"
 
@@ -811,8 +812,8 @@ void Gfx::loadCursors() {
 		}
 }
 
-// Native size in layout px, squeezed like the rest of the UI on the Wii's 16:9. The hotspot is the image's centre, which H7b turns about.
-void Gfx::cursor(float x, float y, bool scrolling) {
+// Native size in layout px, squeezed like the rest of the UI on the Wii's 16:9. The hotspot is the image's centre, which the hand turns about.
+void Gfx::cursor(float x, float y, bool scrolling, float deg) {
 	const Cursor* shape = cursors[scrolling ? 1 : 0];
 	// An image that failed to load must not leave the user without a pointer: the B button falls back to the hand, and the hand to a plain dot.
 	if (!shape[0].tex) shape = cursors[0];
@@ -824,7 +825,17 @@ void Gfx::cursor(float x, float y, bool scrolling) {
 	const auto at = [&](const Cursor& c, float dx, float dy) {
 		// The left edge on a whole output pixel, so that without the squeeze the image is copied 1:1.
 		const float left = std::round((x - (float)c.hotX) * sx) / sx, top = std::round(y) - (float)c.hotY;
-		drawTexture(c.tex, {left + dx, top + dy, (float)c.w, (float)c.h});
+		if (deg == 0.0f || scrolling) { // at rest, and the B button (a button glyph) always: a plain copy, pixel for pixel
+			drawTexture(c.tex, {left + dx, top + dy, (float)c.w, (float)c.h});
+			return;
+		}
+		// Turned: a quad about the same hotspot pixel as the copy above (SDL_RenderCopyEx would turn the already squeezed image and skew it).
+		const auto q = tilt::quad(c.w, c.h, c.hotX, c.hotY, left + (float)c.hotX, top + (float)c.hotY, dx, dy, deg, sx);
+		const Color tint = faded(Color{});
+		SDL_Vertex v[4];
+		for (int i = 0; i < 4; i++) v[i] = {{q[i].x + (float)offX(), q[i].y + (float)offY()}, {tint.r, tint.g, tint.b, tint.a}, {q[i].u, q[i].v}};
+		const int idx[6] = {0, 1, 2, 0, 2, 3};
+		SDL_RenderGeometry(r, c.tex, v, 4, idx, 6);
 	};
 	at(shape[1], 1, 2); // the shadow, under it
 	at(shape[0], 0, 0);

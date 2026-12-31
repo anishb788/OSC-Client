@@ -130,6 +130,12 @@ inline constexpr float kPressSquashY = 2.0f;
 // The focus ring's move between widgets (D-pad only); it fades out over the last kRingFadePart of the way.
 inline constexpr float kRingSec = 0.14f;
 inline constexpr float kRingFadePart = 0.3f;
+
+// M5 H7b: the pointer hand's tilt with the Remote's roll (core/Tilt.h). Not switched by kAnimations: it follows the hand.
+inline constexpr float kTiltSec = 0.08f;        // the low-pass time constant: 63% of a step after this long, 95% after three of them
+inline constexpr float kTiltDeadBandDeg = 1.5f; // the angle aimed at only moves once the Remote is further than this from it, so a still hand holds
+inline constexpr float kTiltUprightDeg = 3.0f;  // a new aim smaller than this is exactly upright, drawn 1:1 (crisp); an earlier aim holds within the dead band
+inline constexpr float kTiltRestDeg = 0.25f;    // on the way to upright, this close is upright
 } // namespace anim
 
 inline constexpr int topBarH = 56;

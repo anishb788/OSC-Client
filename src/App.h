@@ -16,6 +16,7 @@
 #include "core/I18n.h"
 #include "core/QuitFlow.h"
 #include "core/Settings.h"
+#include "core/Tilt.h"
 #include "gfx/Gfx.h"
 #include "gfx/IconCache.h"
 #include "gfx/Text.h"
@@ -116,6 +117,7 @@ public:
 	Gfx gfx;
 	Text text;
 	Ui ui{gfx, text};
+	tilt::Filter tilt_; // the hand's smoothed roll (M5 H7b)
 	// The catalog is read-only for everyone except installCatalog().
 	//
 	// INVARIANT: it is replaced only while the LoadingScreen App recorded for the current load is the only screen

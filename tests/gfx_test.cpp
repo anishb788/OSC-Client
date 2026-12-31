@@ -317,6 +317,68 @@ void testHandCursor(float sx) {
 	CHECK(!open.bg((int)std::lround(px * sx), (int)py));
 }
 
+// M5 H7b: the hand turns about its fingertip with the Remote's roll; upright it is the 1:1 copy, and the B button never turns.
+int differing(const Canvas& a, const Canvas& b) {
+	int n = 0;
+	for (int y = 0; y < kH; y++)
+		for (int x = 0; x < kW; x++) {
+			const Color p = a.at(x, y), q = b.at(x, y);
+			if (p.r != q.r || p.g != q.g || p.b != q.b) n++;
+		}
+	return n;
+}
+
+void testTiltedCursor(float sx) {
+	const float px = 100, py = 60;
+	Canvas plain(sx), zero(sx), upright(sx), button(sx), turned(sx);
+	for (Canvas* c : {&plain, &zero, &upright, &button, &turned}) c->g.loadCursors();
+	plain.g.cursor(px, py);
+	zero.g.cursor(px, py, false, 0.0f);
+	CHECK(differing(plain, zero) == 0);
+	upright.g.cursor(px, py, true);
+	button.g.cursor(px, py, true, 90.0f);
+	CHECK(differing(upright, button) == 0);
+	turned.g.cursor(px, py, false, 90.0f);
+	CHECK(differing(plain, turned) > 100);
+	CHECK(turned.g.cursorTextures() == 4 && turned.g.masksCreated() == 0);
+	// Turned 90 degrees clockwise the image's pixel (x, y) shows (47 - y) right of the fingertip and (x - 48) below it, squeezed across.
+	const Png point("generic_point");
+	if (!point.s) return;
+	int opaque = 0, missed = 0;
+	for (int y = 0; y < 96; y++)
+		for (int x = 0; x < 96; x++) {
+			// Only pixels inside a flat opaque patch, so that the filtering at its edges does not count.
+			const Uint8* p = point.at(x, y);
+			bool flat = p[3] == 255;
+			for (int j = -1; flat && j <= 1; j++)
+				for (int i = -1; flat && i <= 1; i++) {
+					const Uint8* n = point.at(std::min(95, std::max(0, x + i)), std::min(95, std::max(0, y + j)));
+					flat = n[3] == 255 && Canvas::same(Color{n[0], n[1], n[2]}, Color{p[0], p[1], p[2]});
+				}
+			if (!flat) continue;
+			opaque++;
+			const int tx = (int)std::floor((px + 47.5f - (float)y) * sx), ty = (int)py + x - 48;
+			if (!Canvas::same(turned.at(tx, ty), Color{p[0], p[1], p[2]})) missed++;
+		}
+	CHECK(opaque > 50 && missed == 0);
+	// The drawn fingertip stays put: the pixels right about the hotspot show the image at every angle.
+	for (const float deg : {30.0f, -30.0f, 90.0f, -90.0f, 180.0f}) {
+		Canvas c(sx);
+		c.g.loadCursors();
+		c.g.cursor(px, py, false, deg);
+		CHECK(!c.bg((int)std::lround(px * sx), (int)py));
+		// Both layers are drawn turned: with the shadow, more than the image's own pixels are covered.
+		int covered = 0, own = 0;
+		for (int y = 0; y < kH; y++)
+			for (int x = 0; x < kW; x++)
+				if (!c.bg(x, y)) covered++;
+		for (int y = 0; y < 96; y++)
+			for (int x = 0; x < 96; x++)
+				if (point.at(x, y)[3] > 128) own++;
+		CHECK(covered > (int)((float)own * sx) + 20);
+	}
+}
+
 // M5 H7a: a cursor image that failed to load leaves something to point with: the B button becomes the hand, and without the hand a dot.
 void testCursorFallback(float sx) {
 	const float px = 100, py = 50;
@@ -377,6 +439,7 @@ int main() {
 		testDrawMod(sx);
 		testRing(sx);
 		testHandCursor(sx);
+		testTiltedCursor(sx);
 		testCursorFallback(sx);
 		testArrow(sx);
 	}

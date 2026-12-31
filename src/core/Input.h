@@ -20,6 +20,8 @@ struct Input {
 	float px = -1, py = -1;     // pointer in layout coordinates
 	bool pointerValid = false;  // IR pointing at the screen / mouse inside window
 	bool pointerMoved = false;
+	float roll = 0;             // the pointing Remote's roll in degrees, positive = twisted right (core/Tilt.h); PC: never set
+	bool rollValid = false;
 	uint32_t held = 0;
 	uint32_t pressed = 0;       // went down this frame
 	uint32_t repeat = 0;        // pressed, plus auto-repeat while held (for navigation)

@@ -5,11 +5,11 @@
 //
 // Sources, highest priority first:
 //   1. Environment (PC build, set by `./dev`): OPENSHOP_START, OPENSHOP_MOCK, OPENSHOP_OFFLINE,
-//      OPENSHOP_REFRESH, OPENSHOP_FAIL, OPENSHOP_TOPBAR, OPENSHOP_MOCKDELAY, OPENSHOP_RATELIMIT, OPENSHOP_CACHETTL, OPENSHOP_API, OPENSHOP_ICONS, OPENSHOP_AUTOREFRESH, OPENSHOP_PERF, OPENSHOP_TEST_TEXT, OPENSHOP_HEAPPROBE, OPENSHOP_STACKPROBE, OPENSHOP_COMMITPROBE, OPENSHOP_COMMITPROBE_FILES, OPENSHOP_COMMITPROBE_STACK, OPENSHOP_CLAIMPROBE, OPENSHOP_NETTEST, OPENSHOP_NETTESTBG, OPENSHOP_NETTESTQUIT, OPENSHOP_APPS_DEVICE, OPENSHOP_APPS_DEVICE_SWAP, OPENSHOP_CONSOLE, OPENSHOP_DEVJOBS, OPENSHOP_DEVJOBMS, OPENSHOP_DEVJOBFAIL, OPENSHOP_DEVJOBCOMMIT, OPENSHOP_DEVJOBSLUG, OPENSHOP_DEVJOBFAILKIND, OPENSHOP_REPLACE_ANSWER, OPENSHOP_DEV_INSTALL, OPENSHOP_TEST_BAD_MD5, OPENSHOP_UNDECLARED. An empty variable is ignored. On/off flags
+//      OPENSHOP_REFRESH, OPENSHOP_FAIL, OPENSHOP_TOPBAR, OPENSHOP_MOCKDELAY, OPENSHOP_RATELIMIT, OPENSHOP_CACHETTL, OPENSHOP_API, OPENSHOP_ICONS, OPENSHOP_AUTOREFRESH, OPENSHOP_PERF, OPENSHOP_TEST_TEXT, OPENSHOP_HEAPPROBE, OPENSHOP_STACKPROBE, OPENSHOP_COMMITPROBE, OPENSHOP_COMMITPROBE_FILES, OPENSHOP_COMMITPROBE_STACK, OPENSHOP_CLAIMPROBE, OPENSHOP_NETTEST, OPENSHOP_NETTESTBG, OPENSHOP_NETTESTQUIT, OPENSHOP_APPS_DEVICE, OPENSHOP_APPS_DEVICE_SWAP, OPENSHOP_CONSOLE, OPENSHOP_DEVJOBS, OPENSHOP_DEVJOBMS, OPENSHOP_DEVJOBFAIL, OPENSHOP_DEVJOBCOMMIT, OPENSHOP_DEVJOBSLUG, OPENSHOP_DEVJOBFAILKIND, OPENSHOP_REPLACE_ANSWER, OPENSHOP_DEV_INSTALL, OPENSHOP_TEST_BAD_MD5, OPENSHOP_UNDECLARED, OPENSHOP_TILT. An empty variable is ignored. On/off flags
 //      (mock, offline, refresh) are on unless the value is "0", "false", "no" or "off"; fail, topbar, mockdelay
 //      and ratelimit take the values described next to their fields.
 //   2. <dataDir>/devstart (Wii, written by `./dev`; env vars don't reach Dolphin): one key=value
-//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, mockdrop, mockbump, ratelimit, cachettl, api, icons, autorefresh, autorefreshany, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, testtext, lang, appsdevice, appsdeviceswap, console, devjobs, devjobms, devjobfail, devjobask, devjobcommit, devjobslug, devjobfailkind, replaceanswer, devtoast, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort, quitafter, closeafter, resetafter, poweroffafter, triggerat, commitdelayms, commitwaitms, stepms, audiobuf, musicdemo, logmem, exitwatch, exittest, exitprobehold. A line without '=' is a bare screen name
+//      per line with keys screen, mock, offline, refresh, fail, topbar, mockdelay, mockdrop, mockbump, ratelimit, cachettl, api, icons, autorefresh, autorefreshany, perf, heapprobe, stackprobe, commitprobe, commitprobe_files, commitprobe_stack, claimprobe, nettest, nettestbg, nettestquit, testtext, lang, appsdevice, appsdeviceswap, console, devjobs, devjobms, devjobfail, devjobask, devjobcommit, devjobslug, devjobfailkind, replaceanswer, devtoast, tilt, install, badmd5, undeclared, stalemd5, delete, deletestepms, deleteabort, quitafter, closeafter, resetafter, poweroffafter, triggerat, commitdelayms, commitwaitms, stepms, audiobuf, musicdemo, logmem, exitwatch, exittest, exitprobehold. A line without '=' is a bare screen name
 //      (the old one-line format).
 struct DevOptions {
 	std::string screen; // "" = normal start; "detail:<slug>" opens that app's Detail screen (plain "detail" opens the featured app)
@@ -171,6 +171,11 @@ struct DevOptions {
 	// optional ":Name" (underscores read as spaces). They are shown one at a time, as the previous one goes.
 	// Delete jobs do not exist before Increment 12, so this is how the "deleted" toast is seen.
 	std::string devToast;
+
+	// tilt=<degrees> (env OPENSHOP_TILT; M5 H7b, DEBUGTOOLS builds only: ./dev builds that variant by itself): the pointing Remote's roll reads as this angle
+	// (positive = clockwise), on the PC too, so the tilted hand can be seen without a Remote. It goes through the same smoothing (core/Tilt.h).
+	bool tiltSet = false;
+	float tiltDeg = 0;
 
 	// install=<slug> (env OPENSHOP_DEV_INSTALL; M3 Increment 8): once the first catalog is installed, queue an Install job for that app
 	// exactly as the UI will (a JobSpec copied from the catalog entry, target = the apps device's root; use appsdevice=usb to target

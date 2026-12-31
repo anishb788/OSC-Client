@@ -76,8 +76,9 @@ public:
 	// every button is a capsule or a rounded rectangle (pillButton / arrowButton), so do not add circular buttons.
 	void circle(float cx, float cy, float radius, Color c);
 	void icon(Icon kind, Rect rc, Color c);
-	// The pointing hand (assets/cursors) with its fingertip at (x, y); while `scrolling`, the B button centred there instead.
-	void cursor(float x, float y, bool scrolling = false);
+	// The pointing hand (assets/cursors) with its fingertip at (x, y), turned `deg` degrees clockwise about it (core/Tilt.h); while `scrolling`, the B button
+	// centred there instead, always upright.
+	void cursor(float x, float y, bool scrolling = false, float deg = 0.0f);
 	// An arrow with an open V head from (x0, y0) to its tip (x1, y1): a dark stroke with a white rim, soft edges. Two SDL_RenderGeometry calls from
 	// arrays on the stack: no texture, no allocation.
 	void arrow(float x0, float y0, float x1, float y1);

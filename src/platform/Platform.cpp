@@ -1281,6 +1281,11 @@ void poll(Input& in, float dt, int layoutW) {
 		in.px = d->ir.x * layoutW / 640.0f;
 		in.py = d->ir.y;
 	}
+	// The roll libogc works out from the accelerometer (SDL2main asks every channel for it: WPAD_FMT_BTNS_ACC_IR). Channel 0 drives the pointer.
+	if (d && d->err == WPAD_ERR_NONE && (d->data_present & WPAD_DATA_ACCEL)) {
+		in.roll = d->orient.roll;
+		in.rollValid = true;
+	}
 	finishFrame(in, held, dt);
 }
 

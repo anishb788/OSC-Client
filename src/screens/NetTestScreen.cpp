@@ -214,13 +214,14 @@ private:
 			for (size_t k = 0; k < w.size(); k++) lines.push_back(k ? "    " + w[k] : w[k]);
 		}
 		const int maxScroll = std::max(0, (int)lines.size() - visible);
-		if (ui.pressed(BTN_MINUS)) scroll_ += visible - 1; // older
-		if (ui.pressed(BTN_PLUS)) scroll_ -= visible - 1;  // newer
-		scroll_ = std::clamp(scroll_ - ui.wheel() * 3, 0, maxScroll);
+		if (!ui.dragging() && ui.pressed(BTN_MINUS)) scroll_ += visible - 1; // older
+		if (!ui.dragging() && ui.pressed(BTN_PLUS)) scroll_ -= visible - 1;  // newer
+		scroll_ = std::clamp(scroll_ - (ui.dragging() ? 0 : ui.wheel() * 3), 0, maxScroll);
 		// The scroll bar works in pixels from the top; the log is kept in lines back from the newest.
 		const float viewH = visible * lh, contentH = (visible + maxScroll) * lh;
 		const Id barId = makeId("nettest:bar");
-		bar_.shown = bar_.target = (maxScroll - scroll_) * lh;
+		// (M5 H5c: not during a B scroll, whose small steps would be lost in the rounding to whole lines.)
+		if (!ui.dragging()) bar_.shown = bar_.target = (maxScroll - scroll_) * lh;
 		bar_.barInput(ui, barId, box, viewH, contentH, scrollpane::pageStep(viewH, lh));
 		scroll_ = std::clamp(maxScroll - (int)std::lround(bar_.target / lh), 0, maxScroll);
 		const int first = std::max(0, (int)lines.size() - visible - scroll_);

@@ -247,6 +247,8 @@ const Entry kEnglish[] = {
 	{"help.ctrl.select", "Select"},
 	{"help.ctrl.move", "Move between items"},
 	{"help.ctrl.back", "Back"},
+	{"help.ctrl.hold_b_drag", "Hold B and drag Pointer"},
+	{"help.ctrl.scroll", "Scroll"},
 	{"help.ctrl.next", "Next page, or scroll down"},
 	{"help.ctrl.previous", "Previous page, or scroll up"},
 	{"help.ctrl.music", "Play or stop music"},

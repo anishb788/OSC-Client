@@ -110,14 +110,15 @@ void testControlsTable() {
 	using V = std::vector<std::string>;
 	// What platform::poll maps on the Wii (Platform.cpp): A and Classic A confirm, B back, D-pads, + / - and Classic FULL_R / FULL_L = + / -, 1 = music
 	// (no Classic music button), HOME and Classic HOME = the exit menu.
-	CHECK(r.size() == 7);
+	CHECK(r.size() == 8);
 	CHECK(r[0].wii == V{"Point + A"} && r[0].classic == V{"A"} && r[0].action == "Select");
 	CHECK(r[1].wii == V{"D-pad"} && r[1].classic == V{"D-pad"});
 	CHECK(r[2].wii == V{"B"} && r[2].classic == V{"B"} && r[2].action == "Back");
-	CHECK(r[3].wii == V{"+"} && r[3].classic == (V{"+", "R"}));
-	CHECK(r[4].wii == V{"-"} && r[4].classic == (V{"-", "L"}));
-	CHECK(r[5].wii == V{"1"} && r[5].classic.empty());
-	CHECK(r[6].wii == V{"HOME"} && r[6].classic == V{"HOME"});
+	CHECK(r[3].wii == V{"Hold B and drag Pointer"} && r[3].classic.empty() && r[3].action == "Scroll"); // M5 H5c: no pointer on the Classic
+	CHECK(r[4].wii == V{"+"} && r[4].classic == (V{"+", "R"}));
+	CHECK(r[5].wii == V{"-"} && r[5].classic == (V{"-", "L"}));
+	CHECK(r[6].wii == V{"1"} && r[6].classic.empty());
+	CHECK(r[7].wii == V{"HOME"} && r[7].classic == V{"HOME"});
 }
 
 bool overlap(float a0, float a1, float b0, float b1) { return a0 < b1 - 0.01f && b0 < a1 - 0.01f; }
@@ -172,12 +173,30 @@ void testLayout(float width) {
 	}
 }
 
+// A cap whose text wraps is taller; whatever follows it in the same cell, beside it or below, and the next row, stay clear of it.
+void testWrappedCapStacking(float width) {
+	const std::string longCap = "Hold B and drag Pointer until the list reaches the very end";
+	for (const std::vector<std::string>& cell : {std::vector<std::string>{longCap, "A"}, {longCap, longCap}, {"A", longCap, "B", "HOME"}}) {
+		const helplayout::Doc d = helplayout::build(topicBlocks(Topic::Controls), {{cell, {}, "Scroll"}, {{"A"}, {}, "Select"}}, width, fakeWidth);
+		CHECK(d.caps.size() == cell.size() + 1);
+		bool wrapped = false;
+		for (const Rect& c : d.caps) wrapped |= c.h > helplayout::capH();
+		CHECK(wrapped);
+		for (size_t a = 0; a < d.caps.size(); a++)
+			for (size_t b = a + 1; b < d.caps.size(); b++) {
+				const Rect &p = d.caps[a], &q = d.caps[b];
+				CHECK(!(overlap(p.x, p.right(), q.x, q.right()) && overlap(p.y, p.bottom(), q.y, q.bottom())));
+			}
+		for (size_t a = 0; a < cell.size(); a++) CHECK(d.caps[a].bottom() <= d.caps.back().y && d.caps[a].bottom() <= d.rules[1].y);
+	}
+}
+
 void testScrollAndTable() {
 	const float w640 = 640 - 254 - 24 - 28 - scrollpane::kScrollGap;   // the card's text width at 640
 	const helplayout::Doc c = helplayout::build(topicBlocks(Topic::Controls), controlRows(), w640, fakeWidth);
 	CHECK(c.caps.size() >= 11);               // every button name has a key cap
-	CHECK(c.rules.size() == 8);               // under the header and under each of the 7 rows
-	CHECK(c.height < 400);                    // the table topic is about a screenful at 640x480 (it may scroll a little)
+	CHECK(c.rules.size() == 9);               // under the header and under each of the 8 rows
+	CHECK(c.height < 440);                    // the table topic is not much more than a screenful at 640x480 (it scrolls a little)
 	const helplayout::Doc t = helplayout::build(topicBlocks(Topic::Troubleshooting), controlRows(), w640, fakeWidth);
 	const helplayout::Doc i = helplayout::build(topicBlocks(Topic::Installing), controlRows(), w640, fakeWidth);
 	CHECK(t.height > 304 && i.height > 304);  // these two scroll
@@ -202,10 +221,14 @@ int main() {
 	testLayout(362 - 28 - scrollpane::kScrollGap);
 	testLayout(576 - 28 - scrollpane::kScrollGap);
 	testScrollAndTable();
+	testWrappedCapStacking(362 - 28 - scrollpane::kScrollGap);
+	testWrappedCapStacking(576 - 28 - scrollpane::kScrollGap);
 	// M4 Increment 9: the same layout rules with Large text.
 	textsize::setScale(textsize::kLargeScale);
 	testLayout(362 - 28 - scrollpane::kScrollGap);
 	testLayout(576 - 28 - scrollpane::kScrollGap);
+	testWrappedCapStacking(362 - 28 - scrollpane::kScrollGap);
+	testWrappedCapStacking(576 - 28 - scrollpane::kScrollGap);
 	textsize::setScale(1.0f);
 	return checkReport("help_test");
 }

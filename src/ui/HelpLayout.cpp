@@ -69,30 +69,39 @@ void table(Doc& d, float& y, const std::vector<helpcontent::ControlRow>& rows, f
 	rule(y);
 	y += 6;
 
-	// Key caps flow left to right inside their column and wrap to a new line when the next one would not fit.
+	// Key caps flow left to right inside their column and wrap to a new line when the next one would not fit. A cap wider than the column by itself
+	// (a whole gesture, "Hold B and drag Pointer") wraps its text and grows taller.
 	auto caps = [&](const std::vector<std::string>& list, float x0, float w, float top) {
 		if (list.empty()) {
 			const float lh = lineHeight(Style::Muted);
 			d.runs.push_back({x0, top + (capH() - lh) / 2, Style::Muted, std::string(tr("help.table.none"))});
 			return capH();
 		}
-		float x = 0, yy = top;
+		float x = 0, yy = top, rowH = capH(); // rowH: the tallest cap on the current line
 		for (size_t i = 0; i < list.size(); i++) {
-			const float cwid = (float)m(Style::Cap, list[i]) + 2 * kCapPadX;
+			std::vector<std::string> text{list[i]};
+			float cwid = (float)m(Style::Cap, list[i]) + 2 * kCapPadX;
+			if (cwid > w) {
+				text = wrapped(m, Style::Cap, list[i], w - 2 * kCapPadX);
+				cwid = 0;
+				for (const std::string& ln : text) cwid = std::max(cwid, (float)m(Style::Cap, ln) + 2 * kCapPadX);
+			}
 			float orW = 0;
 			if (i) orW = (float)m(Style::Muted, tr("help.table.or")) + 2 * kCapGap;
-			if (i && x + orW + cwid > w) { x = 0; yy += capH() + 4; orW = 0; }
+			if (i && x + orW + cwid > w) { x = 0; yy += rowH + 4; rowH = capH(); orW = 0; }
 			else if (i) {
 				const float lh = lineHeight(Style::Muted);
 				d.runs.push_back({x0 + x + kCapGap, yy + (capH() - lh) / 2, Style::Muted, std::string(tr("help.table.or"))});
 				x += orW;
 			}
-			d.caps.push_back({x0 + x, yy, cwid, capH()});
 			const float lh = lineHeight(Style::Cap);
-			d.runs.push_back({x0 + x + kCapPadX, yy + (capH() - lh) / 2, Style::Cap, list[i]});
+			const float h = capH() + lh * (float)(text.size() - 1);
+			rowH = std::max(rowH, h);
+			d.caps.push_back({x0 + x, yy, cwid, h});
+			for (size_t k = 0; k < text.size(); k++) d.runs.push_back({x0 + x + kCapPadX, yy + (capH() - lh) / 2 + lh * (float)k, Style::Cap, text[k]});
 			x += cwid;
 		}
-		return yy + capH() - top;
+		return yy + rowH - top;
 	};
 
 	for (const helpcontent::ControlRow& r : rows) {

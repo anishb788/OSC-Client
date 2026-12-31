@@ -126,7 +126,7 @@ public:
 
 		// Scrolling: the bar (pointer only) and the wheel move it; the D-pad keeps the focused row in view (never when the pointer moved the
 		// focus, or the list would slide under a pointer at rest).
-		if (ui.wheel()) scroll_.target = std::clamp(scroll_.target - 60.0f * (float)ui.wheel(), 0.0f, lay.maxScroll);
+		if (ui.wheel() && !ui.dragging()) scroll_.target = std::clamp(scroll_.target - 60.0f * (float)ui.wheel(), 0.0f, lay.maxScroll);
 		const bool dpad = onTop && (ui.in.repeat & BTN_DIRS);
 		if (focusedNow >= 0 && (focusedNow != focused_ || dpad) && !ui.pointerMode()) scroll_.target = scrollToReveal(rows_, W, H, scroll_.target, focusedNow);
 		focused_ = focusedNow;

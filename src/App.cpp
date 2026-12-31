@@ -1952,7 +1952,7 @@ void App::run() {
 #endif
 		if (settings_.debugOverlay) drawDebugOverlay(frameMs); // above dialogs, toasts and the fade
 		else overlay_.reset();
-		if (in.pointerValid) gfx.cursor(in.px, in.py);
+		if (const auto at = ui.cursorPos()) gfx.cursor(at->first, at->second);
 		drawScope.end();
 		Uint64 beforePresent = SDL_GetPerformanceCounter();
 		{

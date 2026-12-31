@@ -21,6 +21,68 @@ const Ui::Item* Ui::findPrev(Id id) const {
 	return nullptr;
 }
 
+const Ui::Item* Ui::itemUnderPointer() const {
+	for (auto it = prevItems.rbegin(); it != prevItems.rend(); ++it)
+		if (it->layer == activeLayer && it->hit.contains(in.px, in.py)) return &*it;
+	return nullptr;
+}
+
+// The B press's state for this frame: takes BTN_BACK out of the input while the press is held on a drag area, and puts it back on the
+// release frame of a press that never became a drag.
+void Ui::updateBDrag() {
+	const auto drawn = [this] {
+		for (const Area& a : prevAreas)
+			if (a.id == bArea_ && a.layer == activeLayer) return true;
+		return false;
+	};
+	if (bArea_ && (!inputEnabled || !drawn())) endBDrag();
+	if (!inputEnabled) return;
+
+	if (!bArea_) {
+		// Not while A holds the scroll bar, nor on the same frame as A: B is then what it is everywhere else.
+		if (!(in.pressed & BTN_BACK) || (in.pressed & BTN_CONFIRM) || grabbed_ || !in.pointerValid) return;
+		for (auto it = prevAreas.rbegin(); it != prevAreas.rend(); ++it)
+			if (it->layer == activeLayer && it->r.contains(in.px, in.py)) {
+				bArea_ = it->id;
+				bDownX = in.px;
+				bDownY = in.py;
+				bOffset = 0;
+				break;
+			}
+		if (!bArea_) return;
+	} else if (!bDragging_ && (in.pressed & BTN_CONFIRM)) {
+		endBDrag();
+		return;
+	}
+	in.pressed &= ~(uint32_t)BTN_BACK;
+	in.repeat &= ~(uint32_t)BTN_BACK;
+
+	bPointerValid_ = in.pointerValid;
+	if (in.pointerValid) {
+		if (!bDragging_ && std::fabs(in.py - bDownY) > ui::kAutoScrollDeadZone) bDragging_ = true;
+		bOffset = in.py - bDownY;
+	}
+	if (bDragging_) {
+		usePointer = true;
+		focus = 0;
+	}
+	if (in.held & BTN_BACK) return;
+	// Released. The frame that ends a drag focuses what is under the pointer silently: a drag makes no sound.
+	if (bDragging_) {
+		const Item* under = in.pointerValid ? itemUnderPointer() : nullptr;
+		focus = lastFocus = under ? under->id : 0;
+	} else if (backOnPlainB) {
+		in.pressed |= BTN_BACK;
+	}
+	endBDrag();
+}
+
+std::optional<float> Ui::dragArea(Id id, const Rect& r) {
+	areas.push_back({id, r, layer});
+	if (!bDragging_ || bArea_ != id || layer != activeLayer || !inputEnabled) return std::nullopt;
+	return bPointerValid_ ? ui::autoScrollSpeed(bOffset) * dt : 0.0f;
+}
+
 const Ui::Link* Ui::findLink(Id from, uint32_t dir) const {
 	for (const Link& l : prevLinks)
 		if (l.from == from && (dir & l.dir) && !(l.repeatOnly && (in.pressed & dir))) return &l;
@@ -39,6 +101,8 @@ void Ui::beginFrame(const Input& input, float frameDt) {
 	items.clear();
 	prevLinks.swap(links);
 	links.clear();
+	prevAreas.swap(areas);
+	areas.clear();
 	// A dialog opening or closing changes the live layer. Drop the (now stale) focus, so a resting pointer
 	// re-focuses the item under it in item() this very frame. The D-pad default is cleared too: it belonged to
 	// the other layer, and the layer that is now live sets its own while drawing this frame.
@@ -50,29 +114,27 @@ void Ui::beginFrame(const Input& input, float frameDt) {
 		grabbed_ = 0;
 		focus = 0;
 		if (usePointer && in.pointerValid)
-			for (auto it = prevItems.rbegin(); it != prevItems.rend(); ++it)
-				if (it->layer == activeLayer && it->hit.contains(in.px, in.py)) { focus = it->id; break; }
+			if (const Item* under = itemUnderPointer()) focus = under->id;
 	}
 	if (grabbed_ && (!inputEnabled || !findPrev(grabbed_))) grabbed_ = 0;
 
+	updateBDrag();
 	if (!inputEnabled) return;
 
 	// Pointer movement takes over focus (after a small dead zone, so IR jitter
 	// does not steal focus from the D-pad).
-	bool pointerTakesOver = !grabbed_ && in.pointerMoved &&
+	bool pointerTakesOver = !grabbed_ && !bDragging_ && in.pointerMoved &&
 		(usePointer || std::hypot(in.px - anchorX, in.py - anchorY) > 8.0f);
 	if (pointerTakesOver) {
 		usePointer = true;
 		focus = 0;
-		for (auto it = prevItems.rbegin(); it != prevItems.rend(); ++it) {
-			if (it->layer == activeLayer && it->hit.contains(in.px, in.py)) { focus = it->id; break; }
-		}
+		if (const Item* under = itemUnderPointer()) focus = under->id;
 	} else if (!grabbed_ && usePointer && !in.pointerValid && !(in.repeat & BTN_DIRS)) {
 		focus = 0;
 	}
 
 	// D-pad spatial navigation.
-	uint32_t dir = grabbed_ ? 0 : in.repeat & BTN_DIRS;
+	uint32_t dir = grabbed_ || bDragging_ ? 0 : in.repeat & BTN_DIRS;
 	if (dir) {
 		usePointer = false;
 		anchorX = in.px;
@@ -130,7 +192,7 @@ bool Ui::item(Id id, Rect r, Rect hit) {
 	bool interactive = inputEnabled && layer == activeLayer;
 
 	// Items that appear under a resting pointer pick up focus too.
-	if (interactive && usePointer && in.pointerValid && focus == 0 && hit.contains(in.px, in.py)) focus = id;
+	if (interactive && !bDragging_ && usePointer && in.pointerValid && focus == 0 && hit.contains(in.px, in.py)) focus = id;
 
 	float& a = anim[id];
 	a = approach(a, (interactive && focus == id) ? 1.0f : 0.0f, theme::anim::kHoverRate, dt);

@@ -17,7 +17,7 @@ const char* topicTitle(Topic t) {
 
 const std::vector<ControlRow>& controlRows() {
 	// CONTENT PASS: Increments 10-12 (GameCube controller, Nunchuk and Classic sticks, the controller-family prompts) change this table.
-	// The key caps are the buttons' own names and are not translated, except "Point + A".
+	// The key caps are the buttons' own names and are not translated, except "Point + A" and "Hold B and drag Pointer".
 	static std::vector<ControlRow> rows;
 	static unsigned made = 0;
 	if (made != i18n::generation()) {
@@ -26,6 +26,7 @@ const std::vector<ControlRow>& controlRows() {
 			{{std::string(tr("help.ctrl.point_a"))}, {"A"}, std::string(tr("help.ctrl.select"))},
 			{{"D-pad"}, {"D-pad"}, std::string(tr("help.ctrl.move"))},
 			{{"B"}, {"B"}, std::string(tr("help.ctrl.back"))},
+			{{std::string(tr("help.ctrl.hold_b_drag"))}, {}, std::string(tr("help.ctrl.scroll"))}, // M5 H5c; the Classic has no pointer
 			{{"+"}, {"+", "R"}, std::string(tr("help.ctrl.next"))},
 			{{"-"}, {"-", "L"}, std::string(tr("help.ctrl.previous"))},
 			{{"1"}, {}, std::string(tr("help.ctrl.music"))},

@@ -3,7 +3,7 @@
 // moved by D-pad Up / Down (two lines), + / - (a page less one and a half lines) and the wheel (three lines; neither step is more than a page), clamped,
 // eased toward, and a scroll bar. Settings uses only State's barInput() and ease(), and drawBar(): its rows have their own D-pad and wheel steps.
 // M5 H5a: the bar is a control. It is thin until the pointer is over it, then widens; A held on the thumb drags it, and A on the track pages one view towards
-// the click. The pure parts (`moved`, `barGeom`, `dragScroll`, `pageToward`) are host-tested.
+// the click. M5 H5c: B held on the card and moved scrolls it until release (Ui::dragArea). The pure parts (`moved`, `barGeom`, `dragScroll`, `pageToward`) are host-tested.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -83,10 +83,12 @@ inline float pageToward(const Bar& b, float target, float py, float page) {
 struct State {
 	float shown = 0, target = 0;
 	float grabDy = 0; // while the thumb is held
-	// The bar's input, for a frame: call before update() (which clamps to what has been laid out). `contentH` and `viewH` as for drawBar.
+	// The bar's input, and the card's B scroll (Ui::dragArea), for a frame: call before update() (which clamps to what has been laid out). `contentH` and `viewH` as for drawBar.
 	void barInput(Ui& ui, Id id, const Rect& card, float viewH, float contentH, float page) {
 		const Bar b = barGeom(card, shown, viewH, contentH);
 		if (!b.shows()) return;
+		// B scroll (M5 H5c): B held anywhere on the card scrolls it, faster the further the pointer is from the press point.
+		if (const std::optional<float> by = ui.dragArea(id, card)) shown = target = std::clamp(shown + *by, 0.0f, b.maxScroll);
 		ui.pointerOnlyNext();       // the D-pad scrolls without it
 		ui.silenceNextActivation(); // scrolling is silent, as with the wheel, + / - and the D-pad
 		if (ui.item(id, b.hit) && ui.pointerMode() && ui.in.pointerValid) {
@@ -104,11 +106,13 @@ struct State {
 		shown = approach(shown, target, theme::anim::kScrollRate, dt);
 		if (std::abs(shown - target) < 0.3f) shown = target;
 	}
-	// One frame: moves the target by this frame's input and eases `shown` toward it. Returns the whole-pixel offset to draw at.
+	// One frame: moves the target by this frame's input and eases `shown` toward it. Returns the whole-pixel offset to draw at. + / - and the wheel
+	// do nothing during a B scroll, which alone moves the content.
 	float update(Ui& ui, float maxScroll, float viewH, float lineH, bool dpad = true) {
 		const float limit = std::max(0.0f, maxScroll);
+		const bool free = !ui.dragging();
 		target = moved(std::clamp(target, 0.0f, limit), maxScroll, viewH, lineH, ui.unhandledNav(),
-		               (ui.pressed(BTN_PLUS) ? BTN_PLUS : 0u) | (ui.pressed(BTN_MINUS) ? BTN_MINUS : 0u), ui.wheel(), dpad);
+		               (free && ui.pressed(BTN_PLUS) ? BTN_PLUS : 0u) | (free && ui.pressed(BTN_MINUS) ? BTN_MINUS : 0u), free ? ui.wheel() : 0, dpad);
 		shown = std::clamp(shown, 0.0f, limit);
 		ease(ui.dt);
 		return std::round(shown);
@@ -121,7 +125,7 @@ inline void drawBar(Ui& ui, Id id, const Rect& card, float scroll, float viewH, 
 	const Bar rest = barGeom(card, scroll, viewH, contentH);
 	if (!rest.shows()) return;
 	const bool held = ui.grabbed(id);
-	const bool over = held || (ui.onTop() && ui.pointerMode() && ui.in.pointerValid && rest.hit.contains(ui.in.px, ui.in.py));
+	const bool over = held || (!ui.dragging() && ui.onTop() && ui.pointerMode() && ui.in.pointerValid && rest.hit.contains(ui.in.px, ui.in.py));
 	const float wide = ui.ease(id, over ? 1.0f : 0.0f, theme::anim::kScrollBarRate);
 	const Bar b = barGeom(card, scroll, viewH, contentH, kBarW + (kBarWideW - kBarW) * wide);
 	ui.g.fillRoundRect(b.track, b.track.w / 2, theme::border.withAlpha(0.6f));

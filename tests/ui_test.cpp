@@ -14,8 +14,12 @@
 #include "ui/Transition.h"
 #include "ui/Ui.h"
 
+namespace {
+int g_sounds = 0; // every sound Ui played (testBDrag)
+} // namespace
+
 namespace audio {
-void play(Sfx) {}
+void play(Sfx) { g_sounds++; }
 } // namespace audio
 
 namespace {
@@ -426,6 +430,363 @@ void testGrab() {
 	f.ui.setModalDepth(0);
 }
 
+// M5 H5c: B scroll. A card that scrolls, a button on it and one beside it.
+struct DragFixture {
+	Fixture f;
+	const Id area = makeId("b:area"), row = makeId("b:row"), pill = makeId("b:pill"), bar = makeId("b:bar");
+	const Rect areaR{200, 100, 300, 300}, rowR{220, 200, 260, 60}, pillR{20, 100, 120, 40};
+	scrollpane::State scroll;
+	float contentH = 900, x = 300, y = 300;
+	bool back = false, clicked = false, drawArea = true, update = false; // update: also run State::update (+ / -, the wheel)
+	int wheel = 0;
+	float dt = 1.0f / 60;
+	void frame(uint32_t pressed, uint32_t held, bool valid = true) {
+		Input in = f.base(x, y, valid);
+		in.pointerValid = valid;
+		in.pointerMoved = valid;
+		in.pressed = in.repeat = pressed;
+		in.held = held;
+		in.wheel = wheel;
+		f.ui.beginFrame(in, dt);
+		clicked = f.ui.item(pill, pillR);
+		if (drawArea) scroll.barInput(f.ui, bar, areaR, areaR.h, contentH, 100);
+		if (update) scroll.update(f.ui, contentH - areaR.h, areaR.h, 20);
+		clicked = f.ui.item(row, rowR) || clicked;
+		back = f.ui.pressed(BTN_BACK);
+	}
+	void at(float px, float py) { x = px; y = py; }
+	void hover() { frame(0, 0); frame(0, 0); }
+	void press() { frame(BTN_BACK, BTN_BACK); }
+	void hold() { frame(0, BTN_BACK); }
+	void release() { frame(0, 0); }
+};
+
+// The pointer is drawn at (x, y).
+bool cursorAt(const DragFixture& d, float x, float y) {
+	const auto at = d.f.ui.cursorPos();
+	return at && at->first == x && at->second == y;
+}
+
+// The middle of the scroll bar of the fixture's card.
+float areaRight(const DragFixture& d) { return d.areaR.right() - scrollpane::kBarFromRight; }
+
+void testBDrag() {
+	// A plain press: held back while B is down, delivered once on release.
+	{
+		DragFixture d;
+		d.hover();
+		d.press();
+		CHECK(!d.back && !d.f.ui.dragging());
+		d.at(300, 300 - ui::kAutoScrollDeadZone); // at the threshold, not past it
+		d.hold();
+		CHECK(!d.back && !d.f.ui.dragging() && d.scroll.shown == 0);
+		d.release();
+		CHECK(d.back);
+		d.release();
+		CHECK(!d.back);
+	}
+	// Only height counts: a sideways slip or a small vertical one is still Back; past the dead zone it is a gesture.
+	{
+		const struct { float dx, dy; bool gesture; } cases[] = {{50, 0, false}, {-50, 0, false}, {50, 10, false}, {0, 10, false}, {0, -10, false},
+		                                                       {0, 13, true}, {0, -13, true}};
+		for (const auto& c : cases) {
+			DragFixture d;
+			d.hover();
+			d.press();
+			d.at(300 + c.dx, 300 + c.dy);
+			d.hold();
+			CHECK(d.f.ui.dragging() == c.gesture);
+			CHECK(cursorAt(d, c.gesture ? 300 : 300 + c.dx, c.gesture ? 300 : 300 + c.dy));
+			d.release();
+			CHECK(d.back == !c.gesture);
+		}
+	}
+	// The speed curve: nothing in the dead zone, then growing with the offset up to the cap, the same both ways.
+	{
+		using ui::autoScrollSpeed;
+		CHECK(autoScrollSpeed(0) == 0 && autoScrollSpeed(ui::kAutoScrollDeadZone) == 0 && autoScrollSpeed(-ui::kAutoScrollDeadZone) == 0);
+		CHECK(autoScrollSpeed(ui::kAutoScrollDeadZone + 1) == ui::kAutoScrollGain);
+		CHECK(autoScrollSpeed(100) > autoScrollSpeed(50) && autoScrollSpeed(-100) == -autoScrollSpeed(100));
+		CHECK(autoScrollSpeed(10000) == ui::kAutoScrollMax && autoScrollSpeed(-10000) == -ui::kAutoScrollMax);
+	}
+	// A gesture: below the press point scrolls toward the end and keeps going while the pointer rests; nothing is focused or sounds, and the
+	// release is not Back.
+	{
+		DragFixture d;
+		d.contentH = 30000;
+		const auto step = [](float dy) { return ui::autoScrollSpeed(dy) / 60; };
+		const auto near = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+		d.at(300, 250);
+		d.hover();
+		g_sounds = 0;
+		d.press();
+		d.at(300, 250 + ui::kAutoScrollDeadZone); // at the edge of the dead zone: no gesture yet
+		d.hold();
+		CHECK(!d.f.ui.dragging() && d.scroll.shown == 0);
+		d.at(300, 310);
+		d.hold();
+		CHECK(near(d.scroll.shown, step(60)) && d.scroll.target == d.scroll.shown);
+		for (int i = 0; i < 9; i++) d.hold(); // the pointer rests
+		CHECK(near(d.scroll.shown, 10 * step(60)));
+		d.frame(BTN_CONFIRM, BTN_BACK | BTN_CONFIRM); // A during the gesture does nothing
+		CHECK(!d.clicked && !d.f.ui.grabbed(d.bar) && d.f.ui.dragging() && !d.f.ui.focused(d.row));
+		d.frame(BTN_DOWN, BTN_BACK); // the D-pad does nothing
+		CHECK(d.f.ui.pointerMode() && d.f.ui.unhandledNav() == 0);
+		float at = d.scroll.shown;
+		d.at(60, 400); // off the area, over nothing: still going, at the offset's speed
+		d.hold();
+		CHECK(near(d.scroll.shown - at, step(150)) && !d.f.ui.focused(d.pill));
+		at = d.scroll.shown;
+		d.frame(0, BTN_BACK, false); // the pointer leaves the screen: it pauses
+		d.frame(0, BTN_BACK, false);
+		CHECK(d.f.ui.dragging() && d.scroll.shown == at);
+		d.at(300, 310); // and goes on from the same anchor
+		d.hold();
+		CHECK(near(d.scroll.shown - at, step(60)));
+		at = d.scroll.shown;
+		d.at(300, 190); // above the press point: toward the top
+		d.hold();
+		CHECK(near(d.scroll.shown - at, -step(60)));
+		at = d.scroll.shown;
+		d.at(500, 250); // sideways only: no scroll
+		d.hold();
+		CHECK(d.scroll.shown == at);
+		d.release();
+		CHECK(!d.back && !d.f.ui.dragging() && d.scroll.shown == at);
+		d.release();
+		CHECK(!d.back && d.scroll.shown == at && g_sounds == 0);
+	}
+	// The pointer is drawn where it is until the gesture starts, at the press point during it, and where it is again after the release.
+	{
+		DragFixture d;
+		d.at(300, 250);
+		d.hover();
+		d.press();
+		d.at(340, 253); // inside the dead zone, however far sideways
+		d.hold();
+		CHECK(!d.f.ui.dragging() && cursorAt(d, 340, 253));
+		d.at(320, 330);
+		d.hold();
+		CHECK(cursorAt(d, 300, 250));
+		d.at(20, 40);
+		d.hold();
+		CHECK(cursorAt(d, 300, 250));
+		d.frame(0, BTN_BACK, false); // off the screen: still drawn
+		CHECK(cursorAt(d, 300, 250));
+		d.at(400, 120);
+		d.release();
+		CHECK(cursorAt(d, 400, 120));
+		d.frame(0, 0, false);
+		CHECK(!d.f.ui.cursorPos());
+	}
+	// Both ends clamp, and the focus after the release is what is under the pointer, silently.
+	{
+		DragFixture d;
+		d.at(300, 230);
+		d.hover();
+		d.press();
+		d.at(300, 30);
+		d.hold();
+		CHECK(d.scroll.shown == 0);
+		d.at(300, 2000);
+		for (int i = 0; i < 120; i++) d.hold();
+		CHECK(d.scroll.shown == 600);
+		g_sounds = 0;
+		d.at(300, 230);
+		d.release();
+		d.release();
+		CHECK(d.f.ui.focused(d.row) && g_sounds == 0);
+	}
+	// Returning to the press point after a gesture is still a gesture.
+	{
+		DragFixture d;
+		d.hover();
+		d.press();
+		d.at(300, 330);
+		d.hold();
+		CHECK(d.f.ui.dragging());
+		d.at(300, 300);
+		d.release();
+		CHECK(!d.back);
+	}
+	// Outside the area, with no pointer, or with nothing to scroll: B is Back on the press.
+	{
+		DragFixture d;
+		d.at(60, 120);
+		d.hover();
+		d.press();
+		CHECK(d.back);
+		d.at(300, 300); // moving into the area with B held starts no drag
+		d.hold();
+		d.at(300, 200);
+		d.hold();
+		CHECK(!d.f.ui.dragging() && d.scroll.shown == 0);
+		d.release();
+		CHECK(!d.back);
+		d.frame(BTN_BACK, BTN_BACK, false);
+		CHECK(d.back);
+		d.release();
+		d.contentH = 200; // fits the card: no area
+		d.hover();
+		d.press();
+		CHECK(d.back);
+	}
+	// A press and release within one frame.
+	{
+		DragFixture d;
+		d.hover();
+		d.frame(BTN_BACK, 0);
+		CHECK(d.back);
+	}
+	// A before the drag starts takes over, and the B release is then nothing; while A holds the thumb, B is as ever.
+	{
+		DragFixture d;
+		d.at(300, 230); // on the row
+		d.hover();
+		d.press();
+		d.frame(BTN_CONFIRM, BTN_BACK | BTN_CONFIRM);
+		CHECK(d.clicked);
+		d.release();
+		CHECK(!d.back);
+		d.at(areaRight(d), 130);
+		d.hover();
+		d.frame(BTN_CONFIRM, BTN_CONFIRM);
+		CHECK(d.f.ui.grabbed(d.bar));
+		d.frame(BTN_BACK, BTN_BACK | BTN_CONFIRM);
+		CHECK(d.back && d.f.ui.grabbed(d.bar) && !d.f.ui.dragging());
+	}
+	// A dialog, input going off or the area no longer being drawn drops the press: no Back on release.
+	for (int why = 0; why < 4; why++) {
+		DragFixture d;
+		d.hover();
+		d.press();
+		if (why == 0) d.f.ui.setModalDepth(1);
+		if (why == 1) d.f.ui.inputEnabled = false;
+		if (why == 2) d.drawArea = false;
+		if (why == 3) d.f.ui.resetFocusMemory();
+		d.hold();
+		d.hold();
+		d.release();
+		CHECK(!d.back && !d.f.ui.dragging());
+	}
+	// The same once a gesture is on, as App does each: a dialog, a fade (input off), another screen. The gesture ends, the pointer is drawn where it
+	// is, the content stays put, and the B release is nothing.
+	for (int why = 0; why < 3; why++) {
+		DragFixture d;
+		d.contentH = 30000;
+		d.hover();
+		d.press();
+		d.at(300, 360);
+		d.hold();
+		CHECK(d.f.ui.dragging() && d.scroll.shown > 0 && cursorAt(d, 300, 300));
+		const float at = d.scroll.shown;
+		if (why == 0) { d.f.ui.clearFocus(); d.f.ui.setModalDepth(1); }
+		if (why == 1) d.f.ui.inputEnabled = false;
+		if (why == 2) d.f.ui.resetFocusMemory();
+		d.at(320, 380);
+		d.hold();
+		CHECK(!d.f.ui.dragging() && cursorAt(d, 320, 380) && d.scroll.shown == at);
+		d.f.ui.setModalDepth(0); // and it does not come back with B still held
+		d.f.ui.inputEnabled = true;
+		d.hold();
+		d.hold();
+		CHECK(!d.f.ui.dragging() && cursorAt(d, 320, 380) && d.scroll.shown == at);
+		g_sounds = 0;
+		d.release();
+		CHECK(!d.back && !d.clicked && !d.f.ui.dragging() && d.scroll.shown == at && g_sounds == 0);
+	}
+	// The distance follows the time held, not the frame rate: one second at 60 fps, at 30 fps, and at 60 fps with a 0.1 s hitch.
+	{
+		const auto run = [](float dt, int frames, int hitchAt) {
+			DragFixture d;
+			d.contentH = 30000;
+			d.hover();
+			d.press();
+			d.at(300, 360);
+			for (int i = 0; i < frames; i++) {
+				d.dt = i == hitchAt ? 0.1f : dt;
+				d.hold();
+			}
+			return d.scroll.shown;
+		};
+		const float want = ui::autoScrollSpeed(60);
+		CHECK(std::fabs(run(1.0f / 60, 60, -1) - want) < 0.1f);
+		CHECK(std::fabs(run(1.0f / 30, 30, -1) - want) < 0.1f);
+		CHECK(std::fabs(run(1.0f / 60, 55, 30) - want) < 0.1f); // 54 frames of 1/60 and one of 0.1
+	}
+	// A and B in the same frame: both are what they are everywhere else, on the thumb and on a row.
+	{
+		DragFixture d;
+		d.at(areaRight(d), 130);
+		d.hover();
+		d.frame(BTN_CONFIRM | BTN_BACK, BTN_CONFIRM | BTN_BACK);
+		CHECK(d.back && d.f.ui.grabbed(d.bar) && !d.f.ui.dragging());
+		d.release();
+		CHECK(!d.back);
+		d.at(300, 230);
+		d.hover();
+		d.frame(BTN_CONFIRM | BTN_BACK, BTN_CONFIRM | BTN_BACK);
+		CHECK(d.back && d.clicked);
+		d.release();
+		CHECK(!d.back);
+	}
+	// The pointer lost before the threshold, then B released: still Back.
+	{
+		DragFixture d;
+		d.hover();
+		d.press();
+		d.frame(0, BTN_BACK, false);
+		CHECK(!d.back && !d.f.ui.dragging());
+		d.frame(0, 0, false);
+		CHECK(d.back);
+	}
+	// + / - and the wheel do nothing during a gesture, and work again after it.
+	{
+		DragFixture d;
+		d.update = true;
+		d.hover();
+		d.press();
+		d.at(300, 330); // a gesture, then back into the dead zone: the content rests
+		d.hold();
+		d.at(300, 300);
+		d.scroll.shown = d.scroll.target = 0;
+		d.hold();
+		CHECK(d.f.ui.dragging() && d.scroll.shown == 0);
+		d.wheel = -1;
+		d.frame(BTN_PLUS, BTN_BACK | BTN_PLUS);
+		CHECK(d.scroll.shown == 0 && d.scroll.target == 0);
+		d.frame(BTN_MINUS, BTN_BACK | BTN_MINUS);
+		CHECK(d.scroll.shown == 0 && d.scroll.target == 0);
+		d.wheel = 0;
+		d.release();
+		d.frame(BTN_PLUS, BTN_PLUS);
+		CHECK(d.scroll.target > 0);
+	}
+	// The constant flipped: over the area B only scrolls; elsewhere it is still Back.
+	{
+		DragFixture d;
+		CHECK(ui::kBackOnPlainB && d.f.ui.backOnPlainB);
+		d.f.ui.backOnPlainB = false;
+		d.hover();
+		d.press();
+		CHECK(!d.back);
+		d.release();
+		CHECK(!d.back);
+		d.frame(BTN_BACK, 0); // within one frame too
+		CHECK(!d.back);
+		d.press();
+		d.at(300, 350);
+		d.hold();
+		CHECK(d.scroll.shown > 0);
+		d.release();
+		CHECK(!d.back);
+		d.at(60, 120);
+		d.hover();
+		d.press();
+		CHECK(d.back);
+	}
+}
+
 // M5 H5b: the D-pad on Detail (ui/DetailFocus.h): Right from Download and from Delete, Left back to where it came from, and Up / Down leaving the
 // scrolled description only at an end and only on a fresh press.
 struct DetailFixture {
@@ -529,6 +890,7 @@ int main() {
 	testMoveJustPastDeadZone();
 	testNoPointerStillAnchorsFar();
 	testGrab();
+	testBDrag();
 	testDetailFocus();
 	testOneLinePanelScroll();
 	return checkReport("ui_test");

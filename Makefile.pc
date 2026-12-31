@@ -82,7 +82,8 @@ $(BUILD)/%.o: %.c $(STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS_C) -c $< -o $@
 
-$(BUILD)/src/assets.o: src/assets.S $(wildcard assets/fonts/*.ttf) assets/fonts/OFL.txt LICENSE THIRD_PARTY_NOTICES.txt
+$(BUILD)/src/assets.o: src/assets.S $(wildcard assets/fonts/*.ttf) assets/fonts/OFL.txt LICENSE THIRD_PARTY_NOTICES.txt \
+	$(wildcard assets/cursors/*.png)
 	@mkdir -p $(dir $@)
 	$(CXX) $(ASFLAGS) -c $< -o $@
 
@@ -171,7 +172,7 @@ SRCS_httpget             := src/net/Worker.cpp $(NETSRCS)
 LIBS_httpget             := $(SDLLIBS)
 # The one test that draws: the button helpers into a software renderer (no window, no display).
 SRCS_gfx_test            := src/gfx/Gfx.cpp
-LIBS_gfx_test            := $(SDLLIBS) -lm
+LIBS_gfx_test            := $(SDLLIBS) $(shell pkg-config --libs SDL2_image) -lm
 # Real icons: PNG validation, the SD icon store, the IconCache against a real worker and a loopback server.
 SRCS_icon_test           := $(ICONSRCS)
 LIBS_icon_test           := $(SDLLIBS) $(shell pkg-config --libs SDL2_image) -lz
@@ -222,6 +223,7 @@ endef
 $(foreach t,$(TESTS),$(eval $(call TESTRULE,$(t))))
 $(BUILD)/tests/widget_test: $(BUILD)/src/assets.o
 $(BUILD)/tests/license_test: $(BUILD)/src/assets.o
+$(BUILD)/tests/gfx_test: $(BUILD)/src/assets.o
 # DebugLog.cpp and its test see the debug-build switch; every other test object is built without it.
 $(BUILD)/tobj/src/core/DebugLog.o $(BUILD)/tobj/tests/debuglog_test.o: TESTCXX += -DOPENSHOP_DEBUGTOOLS
 # A target-specific variable is inherited by prerequisites: without this the stamp (a prerequisite of those two objects) would be written

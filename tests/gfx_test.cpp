@@ -1,11 +1,14 @@
 // Pixel tests for the rounded-rect helpers behind every button (Gfx::glossyRoundRect, fillRoundRect,
-// gradientRoundRect). Draws into an SDL software renderer, so it runs headless on the host; the 16:9 squeeze of the
+// gradientRoundRect), the row icons and the hand cursor. Draws into an SDL software renderer, so it runs headless on the host; the 16:9 squeeze of the
 // Wii (sx = 640 / 854) is tested through Gfx::attachForTest.
 #include <SDL.h>
+#include <SDL_image.h>
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
+#include <utility>
 
 #include "gfx/Gfx.h"
 #include "gfx/Theme.h"
@@ -242,6 +245,122 @@ void testRing(float sx) {
 	CHECK(c.strays((int)std::lround(r.x * sx) - 1, 29, (int)std::lround(r.right() * sx) + 1, 91) == 0);
 }
 
+// M5 H7a: the cursors (assets/cursors). The centre of each 96x96 image is the hotspot; the images are drawn at their own size (squeezed across on the
+// Wii's 16:9), the B button only while scrolling, and drawing makes no texture.
+struct Png {
+	SDL_Surface* s;
+	explicit Png(const char* name) {
+		SDL_Surface* raw = IMG_Load((std::string("assets/cursors/") + name + ".png").c_str());
+		s = raw ? SDL_ConvertSurfaceFormat(raw, SDL_PIXELFORMAT_RGBA32, 0) : nullptr;
+		SDL_FreeSurface(raw);
+	}
+	~Png() { SDL_FreeSurface(s); }
+	const Uint8* at(int x, int y) const { return (const Uint8*)s->pixels + y * s->pitch + x * 4; }
+};
+
+// How many of the image's opaque pixels do not show on the canvas where a hotspot at (px, py) puts them.
+int misses(const Canvas& c, const Png& img, int px, int py, int& opaque) {
+	int n = 0;
+	opaque = 0;
+	for (int y = 0; y < img.s->h; y++)
+		for (int x = 0; x < img.s->w; x++) {
+			const Uint8* p = img.at(x, y);
+			if (p[3] != 255) continue;
+			opaque++;
+			if (!Canvas::same(c.at(px + x - 48, py + y - 48), Color{p[0], p[1], p[2]})) n++;
+		}
+	return n;
+}
+
+void testHandCursor(float sx) {
+	const float px = 100, py = 50;
+	const Png point("generic_point"), button("generic_b-button");
+	CHECK(point.s && button.s && point.s->w == 96 && point.s->h == 96 && button.s->w == 96 && button.s->h == 96);
+	if (!point.s || !button.s) return;
+	Canvas open(sx), scroll(sx);
+	for (Canvas* c : {&open, &scroll}) {
+		c->g.loadCursors();
+		CHECK(c->g.cursorTextures() == 4);
+		c->g.cursor(px, py, c == &scroll);
+		c->g.cursor(px, py, c == &scroll);
+		CHECK(c->g.cursorTextures() == 4 && c->g.masksCreated() == 0);
+	}
+	if (sx == 1.0f) {
+		// 1:1, the centre on the pointer.
+		int n = 0;
+		CHECK(misses(open, point, (int)px, (int)py, n) == 0 && n > 200);
+		CHECK(misses(scroll, button, (int)px, (int)py, n) == 0 && n > 200);
+		CHECK(misses(open, button, (int)px, (int)py, n) > 50 && misses(scroll, point, (int)px, (int)py, n) > 50);
+	}
+	// Squeezed or not: the drawing starts as far above the pointer as the image's ink starts above its centre, and the fingertip is over the pointer.
+	for (const auto& [c, img] : {std::pair<const Canvas*, const Png*>{&open, &point}, {&scroll, &button}}) {
+		int inkTop = 96, inkLeft = 96;
+		for (int y = 0; y < 96; y++)
+			for (int x = 0; x < 96; x++)
+				if (img->at(x, y)[3] > 64) { inkTop = std::min(inkTop, y); inkLeft = std::min(inkLeft, x); }
+		int top = kH, left = kW;
+		for (int y = 0; y < kH; y++)
+			for (int x = 0; x < kW; x++)
+				if (!c->bg(x, y)) { top = std::min(top, y); left = std::min(left, x); }
+		CHECK(std::abs(top - ((int)py + inkTop - 48)) <= 1);
+		CHECK(std::abs(left - (int)std::lround((px + (float)inkLeft - 48) * sx)) <= 1);
+		// The shadow: on the first row under the image's own ink only the shadow can draw (nothing filters downward).
+		int inkEnd = 0;
+		for (int y = 0; y < 96; y++)
+			for (int x = 0; x < 96; x++)
+				if (img->at(x, y)[3] > 0) inkEnd = std::max(inkEnd, y + 1);
+		int shaded = 0;
+		for (int x = 0; x < kW; x++)
+			if (!c->bg(x, (int)py + inkEnd - 48)) shaded++;
+		CHECK(shaded > 5);
+	}
+	CHECK(!open.bg((int)std::lround(px * sx), (int)py));
+}
+
+// M5 H7a: a cursor image that failed to load leaves something to point with: the B button becomes the hand, and without the hand a dot.
+void testCursorFallback(float sx) {
+	const float px = 100, py = 50;
+	const int hx = (int)std::lround(px * sx), hy = (int)py;
+	Canvas open(sx), noButton(sx), none(sx);
+	for (Canvas* c : {&open, &noButton, &none}) c->g.loadCursors();
+	noButton.g.dropCursorForTest(1);
+	open.g.cursor(px, py);
+	noButton.g.cursor(px, py, true);
+	int differ = 0;
+	for (int y = 0; y < kH; y++)
+		for (int x = 0; x < kW; x++)
+			if (!Canvas::same(open.at(x, y), noButton.at(x, y))) differ++;
+	CHECK(differ == 0);
+	none.g.dropCursorForTest(0);
+	none.g.dropCursorForTest(1);
+	for (const bool scrolling : {false, true}) {
+		none.clear();
+		none.g.cursor(px, py, scrolling);
+		CHECK(Canvas::same(none.at(hx, hy), theme::white) && !none.bg(hx, hy - 7) && !none.bg(hx, hy + 6));
+		CHECK(none.strays(hx - 9, hy - 9, hx + 9, hy + 9) == 0);
+	}
+}
+
+// M5 H7a: the B scroll arrow: a dark stroke with a white rim from tail to tip with the barbs behind the tip, in layout px (squeezed with the rest), no texture.
+void testArrow(float sx) {
+	const auto px = [sx](float x) { return (int)std::lround(x * sx); };
+	for (const float way : {1.0f, -1.0f}) {
+		Canvas c(sx);
+		const float x0 = 100, x1 = x0 + way * 60, y = 80;
+		c.g.arrow(x0, y, x1, y);
+		CHECK(Canvas::same(c.at(px(x0 + way * 20), (int)y), theme::text));
+		CHECK(Canvas::same(c.at(px(x0 + way * 20), (int)y - 4), theme::white) && Canvas::same(c.at(px(x0 + way * 20), (int)y + 2), theme::white));
+		CHECK(c.bg(px(x0 + way * 20), (int)y - 6) && c.bg(px(x0 + way * 20), (int)y + 6));
+		// The barbs: 11 px long at 40 degrees, so ink above and below near the tip, nothing beyond the rim past it.
+		CHECK(Canvas::same(c.at(px(x1 - way * 6), (int)y - 5), theme::text) && Canvas::same(c.at(px(x1 - way * 6), (int)y + 5), theme::text));
+		CHECK(c.bg(px(x1 + way * 7), (int)y) && c.bg(px(x0 - way * 7), (int)y));
+		CHECK(c.g.masksCreated() == 0);
+	}
+	Canvas down(sx);
+	down.g.arrow(100, 40, 100, 100);
+	CHECK(Canvas::same(down.at(px(100), 60), theme::text) && down.bg(px(92), 60) && down.bg(px(108), 60));
+}
+
 int main() {
 	setenv("SDL_VIDEODRIVER", "dummy", 0);
 	if (SDL_Init(SDL_INIT_VIDEO) != 0) {
@@ -257,6 +376,9 @@ int main() {
 		testNestedClip(sx);
 		testDrawMod(sx);
 		testRing(sx);
+		testHandCursor(sx);
+		testCursorFallback(sx);
+		testArrow(sx);
 	}
 	SDL_Quit();
 	if (failures) {

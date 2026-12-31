@@ -1952,7 +1952,13 @@ void App::run() {
 #endif
 		if (settings_.debugOverlay) drawDebugOverlay(frameMs); // above dialogs, toasts and the fade
 		else overlay_.reset();
-		if (const auto at = ui.cursorPos()) gfx.cursor(at->first, at->second);
+		if (const auto at = ui.cursorPos()) {
+			// During a B scroll, the arrow toward the live pointer goes under the frozen B button (none while the pointer is off the screen).
+			if (const auto off = ui.dragOffset())
+				if (const auto l = ui::scrollArrow(off->first, off->second))
+					gfx.arrow(at->first + l->tailX, at->second + l->tailY, at->first + l->tipX, at->second + l->tipY);
+			gfx.cursor(at->first, at->second, ui.dragging());
+		}
 		drawScope.end();
 		Uint64 beforePresent = SDL_GetPerformanceCounter();
 		{

@@ -23,6 +23,7 @@ const std::vector<creditslayout::Block>& blocks() {
 			{text("credits.apps.label"), text("credits.apps.text")},
 			{text("credits.font.label"), text("credits.font.text")},
 			{text("credits.built.label"), text("credits.built.text")},
+			{text("credits.cursors.label"), text("credits.cursors.text")},
 		};
 	}
 	return b;

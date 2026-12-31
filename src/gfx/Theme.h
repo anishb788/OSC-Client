@@ -2,7 +2,8 @@
 #include "core/Types.h"
 
 // Visual language: bright white surfaces, soft shadows, light-blue accents,
-// rounded pill buttons. All shapes are drawn procedurally (no ripped assets).
+// rounded pill buttons. The UI's shapes are drawn procedurally (no ripped assets); the
+// pointer images are the exception (assets/cursors).
 namespace theme {
 inline constexpr Color bgTop{255, 255, 255};
 inline constexpr Color bgBottom{226, 233, 239};

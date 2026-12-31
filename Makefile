@@ -169,7 +169,8 @@ BuildInfo.o: BuildInfo.cpp $(filter-out BuildInfo.o,$(OFILES)) $(FLAGS_STAMP) .b
 	$(SILENTCMD)$(CXX) -MMD -MP -MF $(DEPSDIR)/BuildInfo.d $(CXXFLAGS) -DOPENSHOP_BUILD_TIME=$(BUILD_TIME) -c $< -o $@
 
 # .incbin'd assets are not seen by the compiler's dependency tracking.
-assets.o : $(wildcard $(ROOTDIR)/assets/fonts/*.ttf) $(ROOTDIR)/assets/fonts/OFL.txt $(ROOTDIR)/LICENSE $(ROOTDIR)/THIRD_PARTY_NOTICES.txt
+assets.o : $(wildcard $(ROOTDIR)/assets/fonts/*.ttf) $(ROOTDIR)/assets/fonts/OFL.txt $(ROOTDIR)/LICENSE $(ROOTDIR)/THIRD_PARTY_NOTICES.txt \
+	$(wildcard $(ROOTDIR)/assets/cursors/*.png)
 
 #---------------------------------------------------------------------------------
 # This rule links in binary data with the .jpg extension

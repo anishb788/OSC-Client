@@ -470,6 +470,50 @@ bool cursorAt(const DragFixture& d, float x, float y) {
 // The middle of the scroll bar of the fixture's card.
 float areaRight(const DragFixture& d) { return d.areaR.right() - scrollpane::kBarFromRight; }
 
+// M5 H7a: the arrow of a B scroll. None near the press point; it starts clear of the B button, points at the pointer, and grows up to a cap.
+void testScrollArrow() {
+	using ui::scrollArrow;
+	CHECK(!scrollArrow(0, 0) && !scrollArrow(0, ui::kAutoScrollDeadZone) && !scrollArrow(-ui::kAutoScrollDeadZone, 0) && !scrollArrow(8, 8));
+	CHECK(scrollArrow(0, ui::kAutoScrollDeadZone + 1) && scrollArrow(9, 9));
+	const auto len = [](const ui::ArrowLine& a) { return std::hypot(a.tipX - a.tailX, a.tipY - a.tailY); };
+	const float dirs[][2] = {{0, 1}, {0, -1}, {1, 0}, {-1, 0}, {0.8f, 0.6f}, {-0.6f, -0.8f}, {0.6f, -0.8f}};
+	for (const auto& d : dirs) {
+		float before = 0;
+		for (float dist : {13.0f, 40.0f, 100.0f, ui::kArrowFullAt, 600.0f}) {
+			const auto a = scrollArrow(d[0] * dist, d[1] * dist);
+			CHECK(a.has_value());
+			if (!a) continue;
+			// Tail to tip runs the pointer's way, along the line from the button's centre.
+			const float vx = a->tipX - a->tailX, vy = a->tipY - a->tailY;
+			CHECK(std::fabs(vx * d[1] - vy * d[0]) < 0.01f && vx * d[0] + vy * d[1] > 0);
+			CHECK(std::fabs((a->tailX - ui::kArrowBoxX) * d[1] - a->tailY * d[0]) < 0.01f);
+			// The tail is outside the button's box.
+			CHECK(std::fabs(a->tailX - ui::kArrowBoxX) > ui::kArrowBoxHalfW + 1 || std::fabs(a->tailY) > ui::kArrowBoxHalfH + 1);
+			CHECK(len(*a) >= ui::kArrowMinLen - 0.01f && len(*a) <= ui::kArrowMaxLen + 0.01f);
+			if (dist < 600) CHECK(len(*a) > before);
+			else CHECK(std::fabs(len(*a) - ui::kArrowMaxLen) < 0.01f && std::fabs(before - ui::kArrowMaxLen) < 0.01f);
+			before = len(*a);
+		}
+	}
+	// The offset it is fed: only during a gesture with the pointer on the screen.
+	DragFixture d;
+	d.at(300, 250);
+	d.hover();
+	CHECK(!d.f.ui.dragOffset());
+	d.press();
+	d.at(340, 253);
+	d.hold();
+	CHECK(!d.f.ui.dragOffset()); // held, not yet a gesture
+	d.at(360, 290);
+	d.hold();
+	CHECK(d.f.ui.dragOffset() && d.f.ui.dragOffset()->first == 60 && d.f.ui.dragOffset()->second == 40);
+	d.frame(0, BTN_BACK, false);
+	CHECK(d.f.ui.dragging() && !d.f.ui.dragOffset());
+	d.hold();
+	d.release();
+	CHECK(!d.f.ui.dragOffset());
+}
+
 void testBDrag() {
 	// A plain press: held back while B is down, delivered once on release.
 	{
@@ -891,6 +935,7 @@ int main() {
 	testNoPointerStillAnchorsFar();
 	testGrab();
 	testBDrag();
+	testScrollArrow();
 	testDetailFocus();
 	testOneLinePanelScroll();
 	return checkReport("ui_test");

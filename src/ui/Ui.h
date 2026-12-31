@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <cmath>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
@@ -32,6 +34,26 @@ inline constexpr float autoScrollSpeed(float dy) {
 	const float past = (dy < 0 ? -dy : dy) - kAutoScrollDeadZone;
 	const float speed = past <= 0 ? 0.0f : past * kAutoScrollGain < kAutoScrollMax ? past * kAutoScrollGain : kAutoScrollMax;
 	return dy < 0 ? -speed : speed;
+}
+
+// The arrow drawn beside the frozen B button during a B scroll (M5 H7a): from the button's edge toward where the pointer really is, longer the
+// further that is from the press point, up to the distance at which a straight up or down drag reaches the top speed. Offsets in layout px from the
+// press point. Aim and length follow the whole offset, sideways too, though only its height scrolls.
+struct ArrowLine { float tailX, tailY, tipX, tipY; };
+// The B button's art around the press point (centre and half sizes), and the clear space between it and the arrow's tail.
+inline constexpr float kArrowBoxX = -1.0f, kArrowBoxHalfW = 18.0f, kArrowBoxHalfH = 25.0f, kArrowGap = 5.0f;
+inline constexpr float kArrowMinLen = 14.0f, kArrowMaxLen = 52.0f;
+inline constexpr float kArrowFullAt = kAutoScrollDeadZone + kAutoScrollMax / kAutoScrollGain;
+// None within the dead zone of the press point.
+inline std::optional<ArrowLine> scrollArrow(float dx, float dy) {
+	const float dist = std::hypot(dx, dy);
+	if (dist <= kAutoScrollDeadZone) return std::nullopt;
+	const float ux = dx / dist, uy = dy / dist;
+	// Where the direction leaves the button's box.
+	const float edge = std::min((kArrowBoxHalfW + kArrowGap) / std::max(std::fabs(ux), 1e-6f), (kArrowBoxHalfH + kArrowGap) / std::max(std::fabs(uy), 1e-6f));
+	const float grown = std::min((dist - kAutoScrollDeadZone) / (kArrowFullAt - kAutoScrollDeadZone), 1.0f);
+	const float end = edge + kArrowMinLen + (kArrowMaxLen - kArrowMinLen) * grown;
+	return ArrowLine{kArrowBoxX + ux * edge, uy * edge, kArrowBoxX + ux * end, uy * end};
 }
 } // namespace ui
 
@@ -79,6 +101,11 @@ public:
 	std::optional<float> dragArea(Id id, const Rect& r);
 	// A B scroll gesture is on (past the threshold, B still held).
 	bool dragging() const { return bDragging_; }
+	// How far the live pointer is from the press point during a B scroll gesture, if it is on the screen (the arrow, ui::scrollArrow).
+	std::optional<std::pair<float, float>> dragOffset() const {
+		if (bDragging_ && in.pointerValid) return std::pair{in.px - bDownX, in.py - bDownY};
+		return std::nullopt;
+	}
 	// Where to draw the pointer, if at all: during a B scroll gesture it stays at the press point (also while the Remote points off the
 	// screen), else it is the pointer. Drawing only: hit tests use `in`.
 	std::optional<std::pair<float, float>> cursorPos() const {

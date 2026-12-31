@@ -55,7 +55,7 @@ void testEntries() {
 	CHECK(entry(1).text.find("SIL OPEN FONT LICENSE Version 1.1") != std::string_view::npos);
 	// The notices file covers M3's libraries (and the FreeType acknowledgement).
 	const std::string_view n = entry(2).text;
-	for (const char* k : {"libzip (BSD 3-clause)", "bzip2", "MD5", "FreeType", "Portions of this software are copyright (c) The FreeType Project"})
+	for (const char* k : {"libzip (BSD 3-clause)", "bzip2", "MD5", "FreeType", "Wii Homebrew Cursors", "drmr", "public domain", "Portions of this software are copyright (c) The FreeType Project"})
 		CHECK(n.find(k) != std::string_view::npos);
 	// Pill labels are short (a pill never trims them) and distinct; subtitles are non-empty; the wording rules hold for what we wrote.
 	for (int i = 0; i < count(); i++) {

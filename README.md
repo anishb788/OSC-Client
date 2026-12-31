@@ -17,8 +17,8 @@ MD5 the catalog gives; the MD5 detects a damaged or truncated download, it does 
 ## Features so far
 
 - Shop-style UI: white surfaces, light-blue accents, rounded pill buttons, fade-through-white
-  transitions, hover sounds, Wii Remote pointer cursor. All artwork and sounds are drawn or
-  synthesized in code. No Nintendo assets are used.
+  transitions, hover sounds, Wii Remote pointer cursor. Sounds are synthesized in code; artwork is drawn in code except
+  the pointer images, which are from Wii Homebrew Cursors by drmr (see Credits). No Nintendo assets are used.
 - **Live catalog** at startup, cached on the SD card (1 hour before it is fetched again). Without
   network, the cached catalog is shown with an "Offline" indicator and its date; without a cache either,
   an error screen offers Retry and Exit.
@@ -227,7 +227,7 @@ Everything lives in `sd:/apps/OpenShop/` (`sdcard/apps/OpenShop/` in Dolphin and
 
 ```
 boot.dol, meta.xml             the Homebrew Channel package (./dev package); an icon.png is optional and not yet provided
-LICENCES/                      OpenShop-GPL-3.0-or-later.txt, OFL-1.1.txt (the font), THIRD_PARTY_NOTICES.txt (the linked libraries)
+LICENCES/                      OpenShop-GPL-3.0-or-later.txt, OFL-1.1.txt (the font), THIRD_PARTY_NOTICES.txt (the linked libraries and the cursors)
 fonts/fallback.ttf             M PLUS Rounded 1c Medium (SIL OFL 1.1): Japanese and other characters the built-in font lacks
 SOURCE.txt                     where the source of this boot.dol is
 settings.ini                   the saved choices: version, musicOn (play or stop; 1 / F2 does the same), musicVolume and sfxVolume (0 to 10, default 10), musicTrack (the chosen track), playMode (one, inorder or shuffle), checkDownloads, showDeprecated, showUnsupported and appsDevice ("Show apps on": sd or usb, present once chosen); appsDevice is saved as soon as the row flips, the rest when you leave; never written on a launch that changes nothing
@@ -299,6 +299,9 @@ nor carries ads or a price.
 Font: M PLUS Rounded 1c by the M+ FONTS Project (SIL Open Font License 1.1, `assets/fonts/OFL.txt`). The release package also has its whole
 Medium weight as `fonts/fallback.ttf`.
 
+Cursors: Wii Homebrew Cursors 1.1a by drmr, https://www.wiibrew.org/wiki/Wii_Homebrew_Cursors (public domain, see
+`assets/cursors/README.txt`).
+
 OpenShop isn't affiliated with or endorsed by the Open Shop Channel. The Wii build statically links SDL2,
 SDL2_ttf, SDL2_image, SDL2_mixer, FreeType, HarfBuzz, libpng, zlib, bzip2, Brotli, libogg, Opus, opusfile,
 libmodplug, jansson, libzip, a vendored public-domain MD5, and from devkitPro libogc, libfat, wiiuse, bte (lwBT), libwiikeyboard, aesnd, newlib,
@@ -323,4 +326,5 @@ warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Gen
 You should have received a copy of the GNU General Public License along with this program (the file `LICENSE`). If not,
 see <https://www.gnu.org/licenses/>.
 
-The libraries it links keep their own licences (`THIRD_PARTY_NOTICES.txt`); the fonts are under the SIL OFL 1.1.
+The libraries it links keep their own licences (`THIRD_PARTY_NOTICES.txt`); the fonts are under the SIL OFL 1.1 and the cursor
+images are in the public domain.

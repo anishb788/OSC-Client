@@ -327,7 +327,7 @@ install_licences() {
 		for f in "$dir"/*; do cmp -s "$src" "$f" && found=1; done
 		(( found )) || { err "$src is shown on the Licenses screen (src/assets.S) but has no identical copy in LICENCES/"; return 1; }
 		checked=$(( checked + 1 ))
-	done < <(tr -d '\r' < src/assets.S | sed -n 's/^[[:space:]]*\.incbin "\([^"]*\)".*/\1/p' | grep -v '\.ttf$')
+	done < <(tr -d '\r' < src/assets.S | sed -n 's/^[[:space:]]*\.incbin "\([^"]*\)".*/\1/p' | grep -vE '\.(ttf|png)$')
 	(( checked )) || { err "no licence text found in src/assets.S: the LICENCES/ copies were not checked"; return 1; }
 }
 

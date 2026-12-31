@@ -34,7 +34,8 @@ void testContent() {
 	CHECK(h.title == kAppName);
 	CHECK(h.sub == std::string(OPENSHOP_VERSION) + " \xC2\xB7 an Open Shop Channel client");
 	const auto& b = creditscontent::blocks();
-	CHECK(b.size() == 4);
+	CHECK(b.size() == 5);
+	CHECK(b[4].label == "CURSORS" && b[4].text == "Wii Homebrew Cursors by drmr");
 	CHECK(b[0].label == "APP CATALOG" && b[0].text == "The Open Shop Channel and the OSC Team, via Repository Manager");
 	CHECK(b[1].label == "APPS" && b[1].text == "Every app, icon and description belongs to its authors");
 	CHECK(b[2].label == "FONT" && b[2].text == "M PLUS Rounded 1c, M+ FONTS Project (SIL Open Font License 1.1). Also in fonts/fallback.ttf, for Japanese and other text.");
@@ -99,10 +100,10 @@ void testLayout(float width) {
 		for (std::string w; in >> w;) CHECK(have.count(w) == 1);
 	}
 	CHECK(body.find("...") == std::string::npos && body.find("\xE2\x80\xA6") == std::string::npos);
-	// The labels: APP CATALOG and FONT in the left column, APPS and BUILT WITH in the right one.
+	// The labels: APP CATALOG, FONT and CURSORS in the left column, APPS and BUILT WITH in the right one.
 	for (const Run& r : d.runs) {
 		if (r.style != Style::Label) continue;
-		if (r.text == "APP CATALOG" || r.text == "FONT") CHECK(r.x == 0);
+		if (r.text == "APP CATALOG" || r.text == "FONT" || r.text == "CURSORS") CHECK(r.x == 0);
 		else CHECK(r.x == colW + kColGap);
 	}
 	// A row's two labels share a top; the second row starts below everything in the first.

@@ -38,6 +38,8 @@ folder). A Latin subset of the Medium and Bold weights is built into boot.dol. f
 the whole Medium weight (version 1.060, unmodified), used for characters the built-in subset lacks. The font files
 carry the notice "Copyright 2016 The Rounded M+ Project Authors."
 
+Cursors: "Wii Homebrew Cursors" 1.1a by drmr, public domain (see the section at the end).
+
 Portions of this software are copyright (c) The FreeType Project (www.freetype.org). All rights reserved.
 
 
@@ -1057,3 +1059,18 @@ newlib collects them in its own COPYING files.
 
 libstdc++ and libgcc (GCC 16.2.0 in the image) are licensed under the GNU GPL version 3 with the GCC Runtime Library
 Exception, which is what allows programs under other licences to link them.
+
+==============================================================================
+Wii Homebrew Cursors (artwork, public domain)
+==============================================================================
+
+"Wii Homebrew Cursors", release 1.1a, by drmr, (c) 2008.
+https://www.wiibrew.org/wiki/Wii_Homebrew_Cursors#License
+
+Public domain (dedication of 2010-06-05, superseding the LGPL-3.0 in the 1.1a readme):
+
+"As of June 5th, 2010: Contrary to what the included readme file says, I hereby place all graphics of this
+pack into the public domain. Use them in any way you please. A small credit in an appropriate place would be
+nice, but is not required."
+
+OpenShop's pointing hand and its B-button scroll cursor, with their shadows, are four images of this pack, unmodified.

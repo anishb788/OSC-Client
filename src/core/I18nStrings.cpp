@@ -445,6 +445,8 @@ const Entry kEnglish[] = {
 	{"credits.built.label", "BUILT WITH"},
 	{"credits.built.text",
 	 "devkitPro, libogc, SDL2, SDL2_ttf, SDL2_mixer, SDL2_image, jansson, libzip (BSD-3-Clause), bzip2, the MD5 code and the libraries listed under Licenses"},
+	{"credits.cursors.label", "CURSORS"},
+	{"credits.cursors.text", "Wii Homebrew Cursors by drmr"},
 	{"credits.fine", "OpenShop is a fan project and is not affiliated with or endorsed by Nintendo."},
 	{"licenses.title", "Licenses"},
 	{"licenses.gpl.pill", "OpenShop"},

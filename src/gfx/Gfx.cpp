@@ -1,11 +1,19 @@
 #include "gfx/Gfx.h"
 
+#include <SDL_image.h>
+
 #include <cmath>
 
 #include "core/Diag.h"
 #include "core/Log.h"
 #include "core/Version.h"
 #include "gfx/Theme.h"
+
+// Embedded by src/assets.S.
+extern "C" {
+extern const unsigned char asset_cursor_point[], asset_cursor_point_end[], asset_cursor_point_shadow[], asset_cursor_point_shadow_end[];
+extern const unsigned char asset_cursor_b[], asset_cursor_b_end[], asset_cursor_b_shadow[], asset_cursor_b_shadow_end[];
+}
 
 namespace {
 
@@ -35,11 +43,6 @@ float boxDist(float px, float py, float cx, float cy, float hx, float hy, float 
 	float qx = std::fabs(px - cx) - hx + r, qy = std::fabs(py - cy) - hy + r;
 	return std::hypot(std::max(qx, 0.0f), std::max(qy, 0.0f)) + std::min(std::max(qx, qy), 0.0f) - r;
 }
-
-// Arrow pointer, tip at (3,3) in a 30x38 box.
-constexpr V2 kCursor[] = {{4, 4}, {4, 29}, {10.5f, 23.5f}, {15, 33}, {20.5f, 30.5f}, {16, 21.5f}, {24.5f, 21.5f}};
-constexpr int kCursorW = 30, kCursorH = 38;
-
 
 } // namespace
 
@@ -79,12 +82,7 @@ bool Gfx::init(bool widescreen, int pcWindowScale) {
 	SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
 	SDL_ShowCursor(SDL_DISABLE);
 
-	cursorEdge = maskTexture(kCursorW, kCursorH, [](float x, float y) {
-		return polyDist(x, y, kCursor, 7) - 3.0f;
-	});
-	cursorFill = maskTexture(kCursorW, kCursorH, [](float x, float y) {
-		return polyDist(x, y, kCursor, 7) - 0.5f;
-	});
+	loadCursors();
 
 	// Background: vertical gradient with faint horizontal pinstripes, baked once.
 	SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, W, H, 32, SDL_PIXELFORMAT_RGBA32);
@@ -105,7 +103,13 @@ void Gfx::shutdown() {
 	for (auto& [k, t] : icons) SDL_DestroyTexture(t);
 	circles.clear();
 	icons.clear();
-	for (SDL_Texture* t : {bgTex, cursorFill, cursorEdge}) if (t) SDL_DestroyTexture(t);
+	for (auto& shape : cursors)
+		for (Cursor& c : shape) {
+			if (c.tex) SDL_DestroyTexture(c.tex);
+			c = {};
+		}
+	if (bgTex) SDL_DestroyTexture(bgTex);
+	bgTex = nullptr;
 	if (r) SDL_DestroyRenderer(r);
 	if (win) SDL_DestroyWindow(win);
 	r = nullptr;
@@ -765,11 +769,111 @@ void Gfx::icon(Icon kind, Rect rc, Color c) {
 	drawTexture(iconTexture(kind, size), d, c);
 }
 
-void Gfx::cursor(float x, float y) {
-	Rect d{std::round(x - 4), std::round(y - 4), (float)kCursorW, (float)kCursorH};
-	drawTexture(cursorEdge, d.offset(1, 2), Color{0, 30, 60, 60});
-	drawTexture(cursorEdge, d, theme::white);
-	drawTexture(cursorFill, d, theme::accent);
+// The pointer (a hand, and the B button while scrolling with B): "Wii Homebrew Cursors" by drmr (assets/cursors, public domain). Every image is 96x96 with its hotspot (the fingertip; the middle of the B button) at its centre; only the
+// part with ink (and a 1 px clear margin for the filtering) is kept as a texture, and the centre's place in it remembered.
+void Gfx::loadCursors() {
+	const unsigned char* const data[2][2][2] = {
+		{{asset_cursor_point, asset_cursor_point_end}, {asset_cursor_point_shadow, asset_cursor_point_shadow_end}},
+		{{asset_cursor_b, asset_cursor_b_end}, {asset_cursor_b_shadow, asset_cursor_b_shadow_end}},
+	};
+	for (int shape = 0; shape < 2; shape++)
+		for (int layer = 0; layer < 2; layer++) {
+			Cursor& c = cursors[shape][layer];
+			if (c.tex) SDL_DestroyTexture(c.tex);
+			c = {};
+			const unsigned char* begin = data[shape][layer][0];
+			SDL_Surface* raw = IMG_Load_RW(SDL_RWFromConstMem(begin, (int)(data[shape][layer][1] - begin)), 1);
+			SDL_Surface* img = raw ? SDL_ConvertSurfaceFormat(raw, SDL_PIXELFORMAT_RGBA32, 0) : nullptr;
+			SDL_FreeSurface(raw);
+			if (!img) { LOG("cursor image %d/%d: %s", shape, layer, SDL_GetError()); continue; }
+			int x0 = img->w, y0 = img->h, x1 = 0, y1 = 0;
+			for (int y = 0; y < img->h; y++) {
+				const Uint8* row = (const Uint8*)img->pixels + y * img->pitch;
+				for (int x = 0; x < img->w; x++)
+					if (row[x * 4 + 3]) { x0 = std::min(x0, x); x1 = std::max(x1, x + 1); y0 = std::min(y0, y); y1 = std::max(y1, y + 1); }
+			}
+			SDL_Rect ink{std::max(x0 - 1, 0), std::max(y0 - 1, 0), 0, 0};
+			ink.w = std::min(x1 + 1, img->w) - ink.x;
+			ink.h = std::min(y1 + 1, img->h) - ink.y;
+			SDL_Surface* cut = ink.w > 0 && ink.h > 0 ? SDL_CreateRGBSurfaceWithFormat(0, ink.w, ink.h, 32, SDL_PIXELFORMAT_RGBA32) : nullptr;
+			if (cut) {
+				SDL_SetSurfaceBlendMode(img, SDL_BLENDMODE_NONE); // copy the alpha, don't blend it
+				SDL_BlitSurface(img, &ink, cut, nullptr);
+				c = {SDL_CreateTextureFromSurface(r, cut), img->w / 2 - ink.x, img->h / 2 - ink.y, ink.w, ink.h};
+				if (c.tex) {
+					SDL_SetTextureBlendMode(c.tex, SDL_BLENDMODE_BLEND);
+					cursorsMade++;
+					LOG("cursor image %d/%d: %dx%d, hotspot %d,%d", shape, layer, c.w, c.h, c.hotX, c.hotY);
+				}
+				SDL_FreeSurface(cut);
+			}
+			SDL_FreeSurface(img);
+		}
+}
+
+// Native size in layout px, squeezed like the rest of the UI on the Wii's 16:9. The hotspot is the image's centre, which H7b turns about.
+void Gfx::cursor(float x, float y, bool scrolling) {
+	const Cursor* shape = cursors[scrolling ? 1 : 0];
+	// An image that failed to load must not leave the user without a pointer: the B button falls back to the hand, and the hand to a plain dot.
+	if (!shape[0].tex) shape = cursors[0];
+	if (!shape[0].tex) {
+		circle(x, y, 8, theme::text);
+		circle(x, y, 6, theme::white);
+		return;
+	}
+	const auto at = [&](const Cursor& c, float dx, float dy) {
+		// The left edge on a whole output pixel, so that without the squeeze the image is copied 1:1.
+		const float left = std::round((x - (float)c.hotX) * sx) / sx, top = std::round(y) - (float)c.hotY;
+		drawTexture(c.tex, {left + dx, top + dy, (float)c.w, (float)c.h});
+	};
+	at(shape[1], 1, 2); // the shadow, under it
+	at(shape[0], 0, 0);
+}
+
+void Gfx::arrow(float x0, float y0, float x1, float y1) {
+	constexpr float kHalf = 2.0f, kRim = 2.0f; // the dark stroke is 4 px wide, the white rim 2 px more on each side
+	constexpr float kHeadLen = 11.0f, kHeadCos = 0.766f, kHeadSin = 0.643f; // the barbs, 40 degrees off the shaft
+	const float len = std::hypot(x1 - x0, y1 - y0);
+	if (len <= 0) return;
+	const float ux = (x1 - x0) / len, uy = (y1 - y0) / len;
+	const V2 tip{x1, y1};
+	const V2 seg[3][2] = {
+		{{x0, y0}, tip},
+		{tip, {x1 - kHeadLen * (ux * kHeadCos - uy * kHeadSin), y1 - kHeadLen * (uy * kHeadCos + ux * kHeadSin)}},
+		{tip, {x1 - kHeadLen * (ux * kHeadCos + uy * kHeadSin), y1 - kHeadLen * (uy * kHeadCos - ux * kHeadSin)}},
+	};
+	// Each segment is a capsule: a solid fan and a 1 px strip fading out. Built in layout px and then squeezed, so the angle is right on a 16:9 TV.
+	constexpr int kCap = 8, kLoop = 2 * (kCap + 1), kVerts = 1 + 2 * kLoop, kIdx = 9 * kLoop;
+	const auto layer = [&](float half, Color c) {
+		c = faded(c);
+		SDL_Vertex v[3 * kVerts];
+		int idx[3 * kIdx];
+		int n = 0;
+		for (int s = 0; s < 3; s++) {
+			const V2 a = seg[s][0], b = seg[s][1];
+			const float dir = std::atan2(b.y - a.y, b.x - a.x);
+			const int base = s * kVerts;
+			const auto put = [&](int at, float x, float y, Uint8 alpha) {
+				v[base + at] = {{x * sx + (float)offX(), y + (float)offY()}, {c.r, c.g, c.b, alpha}, {0, 0}};
+			};
+			put(0, (a.x + b.x) / 2, (a.y + b.y) / 2, c.a);
+			for (int i = 0; i < kLoop; i++) {
+				const bool atB = i <= kCap; // half a circle around b, then half around a
+				const float t = dir - 1.5707963f + 3.14159265f * (atB ? (float)i / kCap : 1.0f + (float)(i - kCap - 1) / kCap);
+				const V2 o = atB ? b : a;
+				put(1 + i, o.x + (half - 0.5f) * std::cos(t), o.y + (half - 0.5f) * std::sin(t), c.a);
+				put(1 + kLoop + i, o.x + (half + 0.5f) * std::cos(t), o.y + (half + 0.5f) * std::sin(t), 0);
+			}
+			for (int i = 0; i < kLoop; i++) {
+				const int p = base + 1 + i, q = base + 1 + (i + 1) % kLoop;
+				const int tri[9] = {base, p, q, p, q, q + kLoop, p, q + kLoop, p + kLoop};
+				for (int k : tri) idx[n++] = k;
+			}
+		}
+		SDL_RenderGeometry(r, nullptr, v, 3 * kVerts, idx, n);
+	};
+	layer(kHalf + kRim, theme::white);
+	layer(kHalf, theme::text);
 }
 
 void Gfx::spinner(float cx, float cy, float radius, double time, Color c) {

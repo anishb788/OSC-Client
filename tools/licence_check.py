@@ -7,8 +7,9 @@
 Reads the archive members the linker included (the "Archive member included to satisfy reference" part of the map), groups them by library
 and checks (1) that the library is known and its name is a section title (or a row of the summary table) of THIRD_PARTY_NOTICES.txt, (2) that nothing outside the image's
 toolchain / libogc / portlibs trees was linked, (3) that none of the libraries libzip could drag in (lzma, zstd, an SSL or crypto library)
-is there, (4) that the vendored MD5 object was linked. Prints the table; exit 0 = all good, 1 = a problem. Build first: ./dev build
+is there, (4) that the vendored MD5 object was linked, (5) that the embedded third-party artwork has its notice, README and images. Prints the table; exit 0 = all good, 1 = a problem. Build first: ./dev build
 """
+import os
 import re
 import sys
 
@@ -25,6 +26,8 @@ KNOWN = {
     "libc.a": ("newlib", "newlib"), "libm.a": ("newlib (libm)", "libm"), "libsysbase.a": ("newlib (libsysbase)", "libsysbase"),
     "libstdc++.a": ("libstdc++", "libstdc++"), "libgcc.a": ("libgcc", "libgcc"),
 }
+# third-party artwork built into the binary: (the folder it is in, keyword that must appear in a notices title)
+ASSETS = (("assets/cursors", "Wii Homebrew Cursors"),)
 # trees the image provides; anything else would be a library the image does not have
 ALLOWED_PREFIXES = ("/opt/devkitpro/",)
 FORBIDDEN = ("lzma", "zstd", "ssl", "crypto", "nettle", "gnutls", "mbedtls", "gcrypt", "xz")
@@ -87,6 +90,11 @@ def main():
         problems.append("the vendored MD5 object is not in the map")
     if not has_title(titles, "MD5"):
         problems.append("no MD5 entry in " + notices)
+    for folder, title in ASSETS:
+        ok = has_title(titles, title) and all(os.path.isfile(os.path.join(folder, f)) for f in ("README.txt", "generic_point.png", "generic_b-button.png", "shadow_point.png", "shadow_b-button.png"))
+        if not ok:
+            problems.append("%s: no '%s' section in %s, or its README.txt / images are missing" % (folder, title, notices))
+        print("%-26s %-8s %s %s" % (folder, "embedded", "ok " if ok else "MISSING", title))
     for p in problems:
         print("PROBLEM:", p)
     print("licence_check: %s (%d archives)" % ("FAILED" if problems else "all linked libraries have a notice, nothing outside the image", len(members)))

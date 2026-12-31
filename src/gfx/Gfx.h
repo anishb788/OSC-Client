@@ -46,7 +46,7 @@ public:
 	float scaleX() const { return sx; }
 	int height() const { return H; }
 	SDL_Renderer* renderer() const { return r; }
-	// Textures created by maskTexture (circles, icons, cursor) so far; stays flat once the UI has been drawn.
+	// Textures created by maskTexture (circles, icons) so far; stays flat once the UI has been drawn.
 	int masksCreated() const { return masks; }
 
 	// Moves and fades everything drawn from now on, until it is set back (DrawMod{}): the entrance and the page slide. The offset is
@@ -76,7 +76,19 @@ public:
 	// every button is a capsule or a rounded rectangle (pillButton / arrowButton), so do not add circular buttons.
 	void circle(float cx, float cy, float radius, Color c);
 	void icon(Icon kind, Rect rc, Color c);
-	void cursor(float x, float y);
+	// The pointing hand (assets/cursors) with its fingertip at (x, y); while `scrolling`, the B button centred there instead.
+	void cursor(float x, float y, bool scrolling = false);
+	// An arrow with an open V head from (x0, y0) to its tip (x1, y1): a dark stroke with a white rim, soft edges. Two SDL_RenderGeometry calls from
+	// arrays on the stack: no texture, no allocation.
+	void arrow(float x0, float y0, float x1, float y1);
+	// Loads the four cursor images (hand and B button, image and shadow). init() does it once; public for the host test.
+	void loadCursors();
+	// Test hook: forgets one image (0 = the hand, 1 = the B button) as if it had failed to load.
+	void dropCursorForTest(int shape) {
+		if (cursors[shape][0].tex) SDL_DestroyTexture(cursors[shape][0].tex);
+		cursors[shape][0] = {};
+	}
+	int cursorTextures() const { return cursorsMade; } // textures loadCursors has created; drawing creates none
 	void spinner(float cx, float cy, float radius, double time, Color c);
 	void background();
 
@@ -118,7 +130,8 @@ private:
 	std::unordered_map<int, SDL_Texture*> circles;
 	std::unordered_map<int, SDL_Texture*> icons;
 	SDL_Texture* bgTex = nullptr;
-	SDL_Texture* cursorFill = nullptr;
-	SDL_Texture* cursorEdge = nullptr;
+	struct Cursor { SDL_Texture* tex = nullptr; int hotX = 0, hotY = 0, w = 0, h = 0; };
+	Cursor cursors[2][2]; // [hand, B button][image, shadow]
+	int cursorsMade = 0;
 	std::vector<SDL_Rect> clips;
 };

@@ -55,6 +55,10 @@ struct PillSpec {
 
 // Large text (M4 9): the lines (1 to 3) `row`'s subtitle wraps to in a card `rowW` wide, for SettingRow::subtitleLines before the layout.
 int settingRowSubtitleLines(Ui& ui, const settingsrows::SettingRow& row, float rowW);
+// True when a subtitle the row shows (now, or one of its others) names a button: the screen then sizes it for three lines and the glyphs.
+bool settingRowHasGlyphs(const settingsrows::SettingRow& row);
+// The px `row` grows by for tall button glyphs in the longest of its subtitles (SettingRow::glyphRoom; 0 without one). Cached, like the lines.
+float settingRowGlyphRoom(Ui& ui, const settingsrows::SettingRow& row, float rowW);
 
 // Large text: the size pillButton draws `label` at in a pill `width` px wide: `size`, or the Normal size where only that fits.
 int pillLabelPt(Text& t, int size, std::string_view label, float width, bool icon, bool leftAlign);

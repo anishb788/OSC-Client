@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "core/Types.h"
+#include "gfx/Glyphs.h"
 #include "gfx/TextRuns.h"
 #include "platform/Mem2.h"
 
@@ -22,6 +23,11 @@ enum class Align { Left, Center, Right };
 //
 // Characters the built-in font lacks (M4 14 and 15): such a string is split into runs, each drawn with the first of the chain that has its
 // characters: the built-in font, the fallback font file, then a box drawn here. A string the built-in font covers takes the one-piece path.
+//
+// Button glyphs (M5 H6b): a button's mark in a string (gfx/GlyphText.h; {btn:NAME} in the text table) is a run of its own, of the glyph's fixed
+// width. The string's texture leaves that room blank and the glyph is painted over it in its own colours, faded with the text. A glyph that can't
+// be painted is written as its name in brackets. The large glyphs are taller than a line of text: they are centred on it and reach past it above
+// and below, never clipped by the text; whoever stacks lines asks lineHeight(f, size, line) and bleed() to make the room.
 class Text {
 public:
 	bool init(SDL_Renderer* r, float scaleX = 1.0f);
@@ -33,11 +39,18 @@ public:
 	void setFallbackPath(std::string path);
 	void endFrame(); // evicts textures not used recently
 
+	// What paints the glyphs (the app's Gfx), and the controller whose buttons they are. None (the default) = bracketed names. Drops everything cached.
+	void setGlyphs(glyphs::Painter* painter, glyphs::ControllerFamily family = glyphs::ControllerFamily::WiiRemote);
+
 	// Gfx::mod for text: moves and fades what draw() draws.
 	DrawMod mod;
 
 	int width(Font f, int size, std::string_view s);
 	int lineHeight(Font f, int size);
+	// The height a line holding `s` needs: lineHeight(f, size), more (by an even number of px) when a glyph in it is taller.
+	int lineHeight(Font f, int size, std::string_view s);
+	// How far that line reaches above (and below) the font's line box: what to add to draw()'s y when stacking grown lines. 0 without a tall glyph.
+	int bleed(Font f, int size, std::string_view s) { return (lineHeight(f, size, s) - lineHeight(f, size)) / 2; }
 
 	// (x, y) is the top-left of the line box (or top-center / top-right per align).
 	// Returns the drawn width.
@@ -66,7 +79,8 @@ public:
 #endif
 
 private:
-	struct Entry { SDL_Texture* tex; int w, h; Uint32 lastUsed; };
+	struct Glyph { glyphs::Button button; int x; }; // x: from the string's left, in layout px
+	struct Entry { SDL_Texture* tex; int w, h; Uint32 lastUsed; std::vector<Glyph> glyphs; };
 	// Cache keys: font+size and the text. Lookups use the view type (heterogeneous lookup), so a cache hit, which is
 	// nearly every call, allocates nothing; only a miss builds a std::string.
 	struct Key { int fs; std::string s; };
@@ -95,11 +109,18 @@ private:
 	std::vector<textruns::Run> runs(TTF_Font* primary, Font f, int size, std::string_view s);
 	int runWidth(const textruns::Run& run, TTF_Font* primary, Font f, int size);
 	SDL_Surface* render(TTF_Font* primary, Font f, int size, std::string_view s);
+	// `s`, with the marks of the glyphs that can't be painted at `size` written as bracketed names (in `store`, only then).
+	std::string_view resolved(int size, std::string_view s, std::string& store);
+	int glyphWidth(glyphs::Button button, int size) const { return glyphs::extent(family_, button, size).w; }
+	// A string with glyphs, put together piece by piece; `at` receives where each glyph goes.
+	SDL_Surface* renderGlyphs(TTF_Font* primary, Font f, int size, std::string_view s, std::vector<Glyph>& at);
 	void flush();
 	const Entry* get(Font f, int size, std::string_view s);
 
 	SDL_Renderer* r = nullptr;
 	float sx = 1.0f;
+	glyphs::Painter* painter_ = nullptr;
+	glyphs::ControllerFamily family_ = glyphs::ControllerFamily::WiiRemote;
 	std::unordered_map<int, TTF_Font*> fonts;
 	std::string fallbackPath_;
 	mem2::Buffer fallbackData_;                    // the file, once read; every size below points into it

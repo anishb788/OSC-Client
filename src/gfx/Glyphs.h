@@ -5,37 +5,19 @@
 #pragma once
 #include <SDL.h>
 
+#include "gfx/GlyphText.h"
+
 namespace glyphs {
 
-// M4 12 / M5 12b add the Classic and GameCube pads here, with their own buttons.
-enum class ControllerFamily { WiiRemote };
-enum class Button { Point, A, B, Plus, Minus, One, Two, Home, DPad };
-inline constexpr int kButtons = 9;
-
-// For logs, tests and accessibility; also the plain-text form of a glyph.
-const char* glyphName(ControllerFamily family, Button button);
-
-// Each button's size, as a factor of the text's base glyph height (textHeight), indexed by Button. Unequal like the Remote's own buttons
-// (the user, M5 H6a): A large, +, - and HOME small, 1 and 2 between. Tune here.
-inline constexpr float kSize[kButtons] = {
-	1.00f, // Point
-	1.25f, // A
-	1.00f, // B
-	0.80f, // +
-	0.80f, // -
-	1.00f, // 1
-	1.00f, // 2
-	0.80f, // HOME
-	1.25f, // D-pad
+// What gfx/Text draws the glyphs of a string with (Gfx).
+class Painter {
+public:
+	virtual ~Painter() = default;
+	// False when the glyph can't be drawn at this size: the text then writes the button's name in brackets.
+	virtual bool hasGlyph(ControllerFamily family, Button button, int textPt) = 0;
+	// The face's top left at (x, y), moved by `offset` (layout px), at `alpha`.
+	virtual void paintGlyph(ControllerFamily family, Button button, int textPt, float x, float y, float dx, float dy, Uint8 alpha) = 0;
 };
-// The base: 20 and 24 px at the Help table's sizes, like its key caps.
-int textHeight(int textPt);
-
-// The glyph's box in layout px beside text of `textPt` points (textsize::pt). `h` is the height of the button's face, to be centred on the
-// line (the large ones are taller than the text, so a line holding one grows); `w` is the face's width and a little room for its shadow,
-// which may also reach below the box.
-struct Extent { int w, h; };
-Extent extent(ControllerFamily family, Button button, int textPt);
 
 // A glyph at its drawn size. The face's top left (the box's top left) is at (faceX, faceY) of the surface, in output px.
 struct Picture {

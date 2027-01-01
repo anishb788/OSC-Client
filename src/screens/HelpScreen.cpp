@@ -10,10 +10,12 @@
 
 #include "App.h"
 #include "core/I18n.h"
+#include "gfx/GlyphText.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "platform/Platform.h"
 #include "screens/HelpContent.h"
+#include "ui/BarLayout.h"
 #include "ui/HelpLayout.h"
 #include "ui/ScrollPane.h"
 #include "ui/Widgets.h"
@@ -107,7 +109,7 @@ public:
 			inContent_ = false;
 		}
 		if (scrolls)
-			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), platform::scrollHint(), {W - theme::margin - 320, H - theme::bottomBarH + 12, 320, 40}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), platform::scrollHint(), barlayout::rightHint(W, H, theme::margin, theme::bottomBarH, barlayout::kScrollHintW), theme::textMuted,
 			            Align::Right);
 		if (back) app.pop();
 	}
@@ -133,7 +135,8 @@ private:
 		for (const helplayout::Run& run : doc_->runs) {
 			const float lh = helplayout::lineHeight(run.style);
 			const float y = top + run.y;
-			if (y + lh < view.y - 2 || y > view.bottom() + 2) continue;
+			const float over = glyphtext::hasMarks(run.text) ? 16.0f : 0.0f; // a tall button glyph reaches past its line
+			if (y + lh + over < view.y - 2 || y - over > view.bottom() + 2) continue;
 			const auto sp = helplayout::spec(run.style);
 			Color c = theme::text;
 			if (run.style == Style::Note || run.style == Style::Muted || run.style == Style::TableHead) c = theme::textMuted;

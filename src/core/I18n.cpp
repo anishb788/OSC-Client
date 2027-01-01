@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/Ini.h"
+#include "gfx/GlyphText.h"
 
 namespace i18n {
 namespace {
@@ -22,10 +23,15 @@ struct Item {
 struct Table {
 	std::vector<Item> items; // sorted by key
 	std::deque<std::string> owned; // override texts; a deque never moves them
+	std::deque<std::string> encoded; // the English texts that name a button, with the marks Text draws (gfx/GlyphText.h)
 	unsigned generation = 1;
 	Table() {
 		items.reserve((size_t)kEnglishCount);
-		for (int i = 0; i < kEnglishCount; i++) items.push_back({kEnglish[i].key, kEnglish[i].text, kEnglish[i].text});
+		for (int i = 0; i < kEnglishCount; i++) {
+			const char* text = kEnglish[i].text;
+			if (std::string_view(text).find("{btn:") != std::string_view::npos) text = encoded.emplace_back(glyphtext::encode(text)).c_str();
+			items.push_back({kEnglish[i].key, text, text});
+		}
 		std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.key < b.key; });
 	}
 	Item* find(std::string_view key) {
@@ -56,7 +62,26 @@ std::string unescape(const std::string& v) {
 	return out;
 }
 
+// The buttons a text names, in no particular order (a translation may move them).
+std::vector<int> buttonsIn(std::string_view s) {
+	std::vector<int> out;
+	for (size_t at = glyphtext::findMark(s); at != std::string_view::npos; at = glyphtext::findMark(s, at + glyphtext::kMarkBytes))
+		out.push_back(glyphtext::markAt(s, at));
+	std::sort(out.begin(), out.end());
+	return out;
+}
+
 } // namespace
+
+bool sameButtons(std::string_view value, std::string_view english) {
+	// A name no button has is left in brackets by encode(), so it is looked for in the text as written. "{{btn:" is a literal brace.
+	for (size_t at = value.find("{btn:"); at != std::string_view::npos; at = value.find("{btn:", at + 1)) {
+		size_t end = 0;
+		if (at && value[at - 1] == '{') continue;
+		if (glyphtext::buttonNamed(glyphtext::placeholderAt(value, at, end)) < 0) return false;
+	}
+	return buttonsIn(glyphtext::encode(value)) == buttonsIn(glyphtext::encode(english));
+}
 
 std::string format(std::string_view fmt, std::initializer_list<std::string_view> args) {
 	std::string out;
@@ -107,9 +132,15 @@ LoadResult applyOverride(const std::string& iniText) {
 			r.badLines++;
 			continue;
 		}
-		std::string text = unescape(value);
+		const std::string raw = glyphtext::stripReserved(unescape(value)); // a button is named by its placeholder only
+		std::string text = glyphtext::encode(raw);
 		if (text.empty()) {
 			r.empty++;
+			it->text = it->english;
+			continue;
+		}
+		if (!sameButtons(raw, it->english)) {
+			r.badButtons.emplace_back(it->key);
 			it->text = it->english;
 			continue;
 		}

@@ -127,7 +127,7 @@ SRCS_quit_test           := src/core/DevOptions.cpp
 # M3 Increment 18 Part 4: perf=1's per-phase frame timing (header only).
 SRCS_perfphase_test      :=
 # Increment 18 Part 4: the real Text cache and the widgets' hover widths on a software renderer (the fonts come from assets.o, built by the app's own rule).
-SRCS_widget_test         := src/screens/CreditsContent.cpp src/screens/HelpContent.cpp src/ui/CreditsLayout.cpp src/screens/LicenseContent.cpp src/ui/LicenseLayout.cpp src/ui/Widgets.cpp src/ui/DetailLayout.cpp src/ui/DialogLayout.cpp src/install/ProgressText.cpp src/ui/SettingsRows.cpp src/ui/PlayerModel.cpp src/ui/Ui.cpp src/ui/Toasts.cpp src/install/JobQueue.cpp src/gfx/Text.cpp src/gfx/Gfx.cpp src/gfx/Glyphs.cpp src/install/Messages.cpp src/install/Rules.cpp src/install/AppsDevice.cpp src/core/FileUtil.cpp $(SETTINGSSRCS) src/core/NameRules.cpp src/catalog/Catalog.cpp $(ICONSRCS)
+SRCS_widget_test         := src/screens/CreditsContent.cpp src/screens/HelpContent.cpp src/ui/CreditsLayout.cpp src/screens/LicenseContent.cpp src/ui/LicenseLayout.cpp src/ui/Widgets.cpp src/ui/DetailLayout.cpp src/ui/DialogLayout.cpp src/ui/HelpLayout.cpp src/install/ProgressText.cpp src/ui/SettingsRows.cpp src/ui/PlayerModel.cpp src/ui/Ui.cpp src/ui/Toasts.cpp src/install/JobQueue.cpp src/gfx/Text.cpp src/gfx/Gfx.cpp src/gfx/Glyphs.cpp src/install/Messages.cpp src/install/MetaXml.cpp src/install/Rules.cpp src/install/AppsDevice.cpp src/core/FileUtil.cpp $(SETTINGSSRCS) src/core/NameRules.cpp src/catalog/Catalog.cpp $(ICONSRCS)
 LIBS_widget_test         := $(SDLLIBS) $(shell pkg-config --libs SDL2_image) -lSDL2_ttf -lz -lm
 # The debug log's hold mode (DebugLog.cpp is compiled with -DOPENSHOP_DEBUGTOOLS for this one test only).
 # M4 Increments 2 and 2b: the debug overlay's lines and the frame cap (pure).
@@ -275,6 +275,11 @@ timing-check:
 # M4 Increment 16: no user-visible literal left in the converted files; every key in the table, none unused.
 i18n-check:
 	python3 -I tools/i18n_check.py
+	@# and it refuses a lang file with broken button placeholders (M5 H6b)
+	@test -f tests/fixtures/lang/broken.ini || { echo "missing fixture: tests/fixtures/lang/broken.ini"; exit 1; }
+	@out=$$(python3 -I tools/i18n_check.py --lang tests/fixtures/lang/broken.ini 2>&1); rc=$$?; \
+	if [ $$rc -ne 1 ] || ! printf '%s\n' "$$out" | grep -q "names the buttons" || ! printf '%s\n' "$$out" | grep -q "is not a button placeholder"; then \
+		echo "i18n_check did not refuse the broken lang file as expected (exit $$rc):"; printf '%s\n' "$$out"; exit 1; fi
 
 # Writes the live sounds as WAV files with a README.txt, to listen on the PC (output/ is not in git).
 SFXWAVS := $(BUILD)/tools/sfx_candidates

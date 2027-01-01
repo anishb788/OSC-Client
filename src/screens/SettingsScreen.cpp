@@ -84,8 +84,11 @@ public:
 		drawTopBar(ui, tr("settings.title")); // no subtitle and no buttons
 
 		// Rows, clipped to the band between the bars. With Large text a subtitle may take three lines, and its row is then taller.
-		if (textsize::large())
-			for (SettingRow& r : rows_) r.subtitleLines = settingRowSubtitleLines(ui, r, W - 2 * columnInset(W));
+		// A row whose subtitle names a button may take three lines and grows at both sizes (M5 H6c: the large glyphs are taller than a line).
+		for (SettingRow& r : rows_) {
+			r.subtitleLines = textsize::large() || settingRowHasGlyphs(r) ? settingRowSubtitleLines(ui, r, W - 2 * columnInset(W)) : 2;
+			r.glyphRoom = settingRowGlyphRoom(ui, r, W - 2 * columnInset(W));
+		}
 		Layout lay = layout(rows_, W, H, scroll_.shown);
 		if (start_ == SettingsStart::End) { // dev screen "settingsend"
 			scroll_.shown = scroll_.target = lay.maxScroll;

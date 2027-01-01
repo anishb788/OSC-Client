@@ -5,7 +5,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <map>
 #include <new>
+#include <regex>
 #include <set>
 #include <string>
 #include <sys/stat.h>
@@ -13,6 +15,7 @@
 #include "Check.h"
 #include "catalog/Catalog.h"
 #include "core/I18n.h"
+#include "gfx/GlyphText.h"
 
 // Counts the heap allocations, so "tr() allocates nothing" is measured, not assumed. Not under AddressSanitizer, which owns new and delete.
 static size_t g_allocations = 0;
@@ -34,8 +37,35 @@ static void testTable() {
 		const std::string k = i18n::kEnglish[i].key, t = i18n::kEnglish[i].text;
 		CHECK(seen.insert(k).second);
 		CHECK(!t.empty() && t.front() != ' ' && t.back() != ' ');
-		CHECK(std::string(tr(k)) == t); // every key is found through the sorted index
+		CHECK(std::string(tr(k)) == glyphtext::encode(t)); // every key is found through the sorted index, its buttons as marks
 	}
+}
+
+// M5 H6c: no English text names a controller button as a word: buttons are {btn:NAME} glyphs. The exceptions are listed, each with its reason.
+static void testNoButtonWords() {
+	const std::map<std::string, const char*> allowed = {
+	    {"help.music.sliders", "\"- or +\" are the on-screen buttons of the Music screen's sliders"},
+	};
+	const std::regex placeholder("\\{btn:[A-Z0-9]+\\}");
+	const std::regex named(
+	    "\\b([Pp]ress|[Pp]resses|[Pp]ressing|[Hh]old|[Hh]olding|[Pp]ush)( the)? (A|B|Z|1|2|HOME|Home button|Plus|Minus|D-pad|\\+|-)($|[ .,;:)/])"
+	    "|\\((A|B|1|2|Z|\\+|-|HOME)\\)"
+	    "|\\bHOME\\b|\\b[Dd]-[Pp]ad\\b"
+	    "|\\b(A|B|Z|1|2|Plus|Minus|Home) [Bb]utton\\b|\\b[Bb]utton (A|B|Z|1|2)\\b"
+	    "|\\+ ?/ ?-|\\b(A|B) to ");
+	for (const char* bad : {"Press A to switch.", "press A.", "Use (B) to go back", "Hold B and drag", "Press + / - to scroll", "the HOME menu", "the 1 button", "Press 1"})
+		CHECK(std::regex_search(bad, named));
+	for (const char* good : {"Press Page Down / Page Up to scroll", "Press F2 to toggle music", "press Download.", "the Refresh button"})
+		CHECK(!std::regex_search(good, named));
+	std::set<std::string> used;
+	for (int i = 0; i < i18n::kEnglishCount; i++) {
+		const std::string key = i18n::kEnglish[i].key, text = std::regex_replace(std::string(i18n::kEnglish[i].text), placeholder, "*");
+		if (!std::regex_search(text, named)) continue;
+		if (allowed.count(key)) used.insert(key);
+		else std::printf("  %s names a button: %s\n", key.c_str(), text.c_str());
+		CHECK(allowed.count(key) == 1);
+	}
+	CHECK(used.size() == allowed.size()); // no stale exception
 }
 
 static void testLookup() {
@@ -230,6 +260,7 @@ static void testFold() {
 
 int main() {
 	testTable();
+	testNoButtonWords();
 	testLookup();
 	testSubstitution();
 	testLangFile();

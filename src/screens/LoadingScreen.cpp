@@ -1,12 +1,14 @@
 #include "App.h"
 #include "audio/Audio.h"
 #include "catalog/CatalogLoader.h"
+#include "core/I18n.h"
 #include "core/Log.h"
 #include "core/Version.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "install/ProgressText.h"
 #include "platform/Platform.h"
+#include "ui/BarLayout.h"
 #include "ui/Widgets.h"
 
 using textsize::Role;
@@ -15,7 +17,7 @@ namespace {
 // Startup screen: spinner + status while the loader works, then installs the catalog and hands over to Home
 // (and the --screen target). If the load fails it shows the reason with Retry and Exit.
 //
-// Refresh mode (opts.mode == Refresh) looks the same, with "Press B to cancel" and no error UI. It always ends on
+// Refresh mode (opts.mode == Refresh) looks the same, with "Press (B) to cancel" and no error UI. It always ends on
 // [Home]: success installs the new catalog (or, when the Refresh was rate limited, keeps the current one), failure
 // and B keep the previous catalog and add a "Couldn't refresh" message (failure only) on Home.
 class LoadingScreen : public Screen {
@@ -88,19 +90,19 @@ public:
 		if (failed_) {
 			drawError(app, ui, W, H);
 		} else {
-			const float sy = H * 0.52f;
+			const float sy = H * 0.52f, chipY = barlayout::loadingChipY(H);
 			ui.g.spinner(cx, sy, 30, ui.time, theme::accent);
 			ui.t.drawIn(Font::Medium, textsize::pt(Role::Emphasis), status_, {cx - 240, sy + 52, 480, textsize::box(28, 32)}, theme::textMuted, Align::Center);
 			// The info-chip slot (sy + 90, 32 px high): "<App> keeps downloading in the background" while a Refresh runs over a download (M3 Increment 13b).
 			if (refresh_) {
 				const std::string chip = install::refreshChipText(app.jobs().snapshot());
-				if (!chip.empty()) drawChip(ui, cx - chipWidth(ui, chip) / 2, sy + 90 + 5, chip, theme::accent);
-				drawCancelHint(ui, cx, sy + 90 + 32 + 14);
+				if (!chip.empty()) drawChip(ui, cx - chipWidth(ui, chip) / 2, chipY + 5, chip, theme::accent);
+				drawCancelHint(ui, cx, barlayout::loadingCancelY(H));
 			}
 		}
 
 		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), "Catalog by the Open Shop Channel, OSC Team, Repository Manager",
-		            {theme::margin, H - 48, W - 2 * theme::margin, 24}, theme::textMuted, Align::Center);
+		            {theme::margin, barlayout::loadingCreditY(H), W - 2 * theme::margin, 24}, theme::textMuted, Align::Center);
 	}
 
 private:
@@ -160,18 +162,11 @@ private:
 		ready_ = true;
 	}
 
-	// "Press [B] to cancel", with B on a little key cap.
+	// "Press (B) to cancel", B as its glyph. `y` is the top of the line; a tall glyph grows it downwards.
 	void drawCancelHint(Ui& ui, float cx, float y) {
 		const int size = textsize::pt(Role::Hint);
-		const float cap = textsize::box(22, 26), gap = 7;
-		float w1 = (float)ui.t.width(Font::Medium, size, "Press"), w2 = (float)ui.t.width(Font::Medium, size, "to cancel");
-		float x = cx - (w1 + gap + cap + gap + w2) / 2;
-		ui.t.drawIn(Font::Medium, size, "Press", {x, y, w1 + 2, cap}, theme::textMuted);
-		Rect k{x + w1 + gap, y, cap, cap};
-		ui.g.fillRoundRect({k.x, k.y + 2, k.w, k.h}, 6, theme::border);
-		ui.g.roundRectBorder(k, 6, 1.5f, theme::border, theme::card);
-		ui.t.drawIn(Font::Bold, textsize::pt(Role::Caption), "B", k, theme::text, Align::Center);
-		ui.t.drawIn(Font::Medium, size, "to cancel", {k.right() + gap, y, w2 + 2, cap}, theme::textMuted);
+		const std::string_view hint = tr("loading.cancel_hint");
+		ui.t.draw(Font::Medium, size, hint, cx, y + (float)ui.t.bleed(Font::Medium, size, hint), theme::textMuted, Align::Center);
 	}
 
 	void drawError(App& app, Ui& ui, float W, float H) {

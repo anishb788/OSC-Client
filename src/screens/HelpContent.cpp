@@ -2,6 +2,7 @@
 #include "screens/HelpContent.h"
 
 #include "core/I18n.h"
+#include "gfx/GlyphText.h"
 
 namespace helpcontent {
 
@@ -17,20 +18,22 @@ const char* topicTitle(Topic t) {
 
 const std::vector<ControlRow>& controlRows() {
 	// CONTENT PASS: Increments 10-12 (GameCube controller, Nunchuk and Classic sticks, the controller-family prompts) change this table.
-	// The key caps are the buttons' own names and are not translated, except "Point + A" and "Hold B and drag Pointer".
+	// This is the one source of the Button column: the Wii Remote's glyphs (M5 H6c), until M5 12a fills it for the controller used last.
 	static std::vector<ControlRow> rows;
+	using glyphs::Button;
+	using glyphtext::mark;
 	static unsigned made = 0;
 	if (made != i18n::generation()) {
 		made = i18n::generation();
 		rows = {
-			{{std::string(tr("help.ctrl.point_a"))}, {"A"}, std::string(tr("help.ctrl.select"))},
-			{{"D-pad"}, {"D-pad"}, std::string(tr("help.ctrl.move"))},
-			{{"B"}, {"B"}, std::string(tr("help.ctrl.back"))},
-			{{std::string(tr("help.ctrl.hold_b_drag"))}, {}, std::string(tr("help.ctrl.scroll"))}, // M5 H5c; the Classic has no pointer
-			{{"+"}, {"+", "R"}, std::string(tr("help.ctrl.next"))},
-			{{"-"}, {"-", "L"}, std::string(tr("help.ctrl.previous"))},
-			{{"1"}, {}, std::string(tr("help.ctrl.music"))},
-			{{"HOME"}, {"HOME"}, std::string(tr("help.ctrl.exit"))},
+			{{std::string(tr("help.ctrl.point_a"))}, std::string(tr("help.ctrl.select"))},
+			{{mark(Button::DPad)}, std::string(tr("help.ctrl.move"))},
+			{{mark(Button::B)}, std::string(tr("help.ctrl.back"))},
+			{{std::string(tr("help.ctrl.hold_b_drag"))}, std::string(tr("help.ctrl.scroll"))}, // M5 H5c
+			{{mark(Button::Plus)}, std::string(tr("help.ctrl.next"))},
+			{{mark(Button::Minus)}, std::string(tr("help.ctrl.previous"))},
+			{{mark(Button::One)}, std::string(tr("help.ctrl.music"))},
+			{{mark(Button::Home)}, std::string(tr("help.ctrl.exit"))},
 		};
 	}
 	return rows;

@@ -15,6 +15,7 @@
 
 #include "App.h"
 #include "audio/Audio.h"
+#include "gfx/GlyphText.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "install/MyAppsRows.h"
@@ -280,7 +281,7 @@ private:
 					ui.t.drawIn(Font::Medium, size, "· " + row.sizeText, {line2.x + hw + vw + 6, line2.y, line2.w - hw - vw - 6, line2.h}, theme::textMuted);
 			}
 		} else if (notIn) {
-			std::string where = std::string(install::deviceId(app.appsDevice())) + ":/apps/" + row.dir;
+			std::string where = std::string(install::deviceId(app.appsDevice())) + ":/apps/" + glyphtext::shownDir(row.dir);
 			if (!row.installed.empty()) where = row.installed + " · " + where;
 			ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), where, line2, theme::textMuted);
 		} else {

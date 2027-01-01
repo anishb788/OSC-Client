@@ -1,4 +1,5 @@
 #include "App.h"
+#include "gfx/GlyphText.h"
 #include "core/I18n.h"
 #include "core/DebugLog.h"
 #include "core/ExitTest.h"
@@ -188,6 +189,7 @@ bool App::init(int argc, char** argv) {
 		[[maybe_unused]] static constexpr const char* kFile[] = {"not there", "read", "too large (over 256 KB), ignored", "could not be read, ignored"};
 		LOG("Language: %s; lang/%s.ini: %s, %d text(s) taken, %d unknown key(s), %d bad line(s), %d empty", lang.c_str(), lang.c_str(),
 		    kFile[(int)r.file], r.applied, r.unknown, r.badLines, r.empty);
+		for ([[maybe_unused]] const std::string& key : r.badButtons) LOG("Language: %s names other buttons than the English text; English used", key.c_str());
 	}
 	// "Text size" (M4 9): set once, here, before anything lays out or measures text. A change in Settings applies on the next start.
 	textsize::setScale(settings_.largeText ? textsize::kLargeScale : 1.0f);
@@ -198,6 +200,7 @@ bool App::init(int argc, char** argv) {
 	if (!text.init(gfx.renderer(), gfx.scaleX())) return false;
 	// Characters the built-in font lacks (M4 15): the font file next to the app, opened only when a string needs it.
 	text.setFallbackPath(platform::dataDir() + "/fonts/fallback.ttf");
+	text.setGlyphs(&gfx); // button glyphs inside text (M5 H6b)
 	audio::init(opts.bgmPath.empty() ? platform::dataDir() : opts.bgmPath, opts.audioBuf, opts.musicRam,
 	            {settings_.musicOn, settings_.musicVolume, settings_.sfxVolume, settings_.musicTrack, settings_.playMode}); // after the dev options: audiobuf= (Increment 17)
 #ifndef OPENSHOP_DEBUGTOOLS
@@ -1038,7 +1041,7 @@ install::DeleteDamage App::deleteDamage() const {
 }
 
 bool App::requestDelete(const DeleteTarget& t, std::string* why) {
-	const std::string shownName = t.name.empty() ? t.dir : t.name;
+	const std::string shownName = glyphtext::stripReserved(t.name.empty() ? t.dir : t.name);
 	auto refuse = [&](install::DeleteError e, bool dlg = true) {
 		const std::string msg = install::deleteErrorText(e, appsDevice(), e == install::DeleteError::RecordsUnreadable ? deleteDamage() : install::DeleteDamage());
 		LOG("delete: %s not started: %s", t.slug.empty() ? t.dir.c_str() : t.slug.c_str(), msg.c_str());
@@ -2119,7 +2122,7 @@ void App::musicDemoTick() {
 void App::drawTestText() {
 	const std::string str = opts.testText == "1" || opts.testText == "entry"
 	                            ? std::string("Latin café かな カタカナ 日本語 한글 🎮 Wiiリモコンで操作します。end")
-	                            : opts.testText;
+	                            : glyphtext::stripReserved(opts.testText);
 	if (!testTextMeasured_) {
 		testTextMeasured_ = true;
 		// What the chain costs at every size the screens use: the time to the first measurement, and memory before and after.
@@ -2251,10 +2254,11 @@ void App::drawDialog() {
 		float widest = 0;
 		for (auto& l : leadLines) widest = std::max(widest, (float)text.width(Font::Bold, at(textsize::pt(Role::Control)), l));
 		const float blockW = widest + 30, x0 = p.cx() - blockW / 2;
-		gfx.icon(Icon::Warning, {x0, y + (lh - 20) / 2, 20, 20}, theme::warn);
+		gfx.icon(Icon::Warning, {x0, y + (float)text.bleed(Font::Bold, at(textsize::pt(Role::Control)), leadLines[0]) + (lh - 20) / 2, 20, 20}, theme::warn);
 		for (auto& l : leadLines) {
-			text.draw(Font::Bold, at(textsize::pt(Role::Control)), l, x0 + 30, y, theme::text, Align::Left);
-			y += lh;
+			const float b = (float)text.bleed(Font::Bold, at(textsize::pt(Role::Control)), l); // room for a tall button glyph (M5 H6b)
+			text.draw(Font::Bold, at(textsize::pt(Role::Control)), l, x0 + 30, y + b, theme::text, Align::Left);
+			y += lh + 2 * b;
 		}
 		y += gapLead;
 	}
@@ -2262,15 +2266,17 @@ void App::drawDialog() {
 		for (size_t pi = 0; pi < paras.size(); pi++) {
 			if (pi) y += 10;
 			for (auto& l : paras[pi]) {
-				text.draw(Font::Medium, bodyPt, l, p.cx(), y, theme::textMuted, Align::Center);
-				y += lh;
+				const float b = (float)text.bleed(Font::Medium, bodyPt, l);
+				text.draw(Font::Medium, bodyPt, l, p.cx(), y + b, theme::textMuted, Align::Center);
+				y += lh + 2 * b;
 			}
 		}
 	};
 	auto drawWarn = [&] {
 		for (auto& l : warnLines) {
-			text.draw(Font::Medium, at(textsize::pt(Role::Control)), l, p.cx(), y, theme::warn, Align::Center);
-			y += lh;
+			const float b = (float)text.bleed(Font::Medium, at(textsize::pt(Role::Control)), l);
+			text.draw(Font::Medium, at(textsize::pt(Role::Control)), l, p.cx(), y + b, theme::warn, Align::Center);
+			y += lh + 2 * b;
 		}
 	};
 	// warningFirst (the install questions): the orange system-memory warning leads, the muted deprecated / console lines follow.
@@ -2278,8 +2284,9 @@ void App::drawDialog() {
 	else { drawParas(); y += gapWarn; drawWarn(); }
 	y += gapFoot;
 	for (auto& l : footLines) {
-		text.draw(Font::Medium, at(textsize::pt(Role::Body)), l, p.cx(), y, theme::textMuted, Align::Center);
-		y += lhFoot;
+		const float b = (float)text.bleed(Font::Medium, at(textsize::pt(Role::Body)), l);
+		text.draw(Font::Medium, at(textsize::pt(Role::Body)), l, p.cx(), y + b, theme::textMuted, Align::Center);
+		y += lhFoot + 2 * b;
 	}
 
 	if (d.kind == Dialog::Kind::Progress) {

@@ -3,6 +3,7 @@
 #include <cstdlib>
 
 #include "catalog/Catalog.h"
+#include "gfx/GlyphText.h"
 
 static int failures = 0;
 #define CHECK(cond) \
@@ -44,6 +45,19 @@ static void testSanitize() {
 	CHECK(sanitizeText("line1\nline2", false) == "line1\nline2");
 	CHECK(sanitizeText("line1\r\nline2\n", true) == "line1 line2 ");
 	CHECK(sanitizeText("caf\xc3\xa9 \xe2\x80\xa6", true) == "caf\xc3\xa9 \xe2\x80\xa6"); // UTF-8 untouched
+	// M5 H6b: U+FDD0..U+FDEF (a button's mark is among them) never gets in, also when what is around one would join into another.
+	CHECK(sanitizeText("a\xEF\xB7\x92" "b", true) == "ab" && sanitizeText("\xEF\xB7\x90\xEF\xB7\xAF", false).empty());
+	CHECK(sanitizeText("\xEF\xB7\xEF\xB7\x92\x92x", true) == "x");
+	CHECK(sanitizeText("\xEF\xB7\x01\x92x", true) == "x"); // the control between them is removed first
+	CHECK(sanitizeText("\xEF\xB7\x8F\xEF\xB7\xB0", true) == "\xEF\xB7\x8F\xEF\xB7\xB0"); // U+FDCF and U+FDF0 are outside the range
+	{
+		Catalog marked;
+		marked.apps = {app("m", "Bad \xEF\xB7\x92name", "A\xEF\xB7\x91", "Sh\xEF\xB7\x97", "Lo\xEF\xB7\x98ng", 1, 1)};
+		marked.finalize();
+		const AppEntry& a = marked.apps[0];
+		CHECK(a.name == "Bad name" && a.author == "A" && a.shortDesc == "Sh" && a.longDesc == "Long");
+		for (const std::string* s : {&a.name, &a.author, &a.shortDesc, &a.longDesc}) CHECK(!glyphtext::hasMarks(*s));
+	}
 
 	Catalog c;
 	c.apps = {app("a", "Na\tme\r\n2", "Au\nthor", "Sh\r\nort", "Lo\r\nng\r\ntext", 1, 1)};

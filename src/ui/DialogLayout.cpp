@@ -61,8 +61,17 @@ Laid layAt(Text& text, const Content& d, float W, bool large) {
 	L.gapWarn = (!paras.empty() && !L.warnLines.empty()) ? 10.0f : 0.0f;
 	L.gapFoot = (!paras.empty() || !L.warnLines.empty()) && !L.footLines.empty() ? 12.0f : 0.0f;
 	L.gapLead = !L.leadLines.empty() && !paras.empty() ? 10.0f : 0.0f;
+	// A line with a tall button glyph is taller than the others (M5 H6b).
+	float glyphRoom = 0;
+	const auto room = [&](Font f, int pt, const std::vector<std::string>& lines) {
+		for (const std::string& l : lines) glyphRoom += 2.0f * (float)text.bleed(f, pt, l);
+	};
+	for (auto& v : paras) room(Font::Medium, bodyPt, v);
+	room(Font::Bold, at(textsize::pt(Role::Control)), L.leadLines);
+	room(Font::Medium, at(textsize::pt(Role::Control)), L.warnLines);
+	room(Font::Medium, at(textsize::pt(Role::Body)), L.footLines);
 	const float bodyH = L.leadLines.size() * L.lh + L.gapLead + msgLines * L.lh + gapParas + L.warnLines.size() * L.lh + L.footLines.size() * L.lhFoot + L.gapWarn + L.gapFoot +
-	                    (d.progress ? 56 : 0);
+	                    (d.progress ? 56 : 0) + glyphRoom;
 	L.buttonsH = d.stacked && !d.progress ? d.buttons * 46.0f + (d.buttons - 1) * 10.0f : 46.0f;
 	// The title box is 34 px at Normal (40 with Large text) and the buttons 46 px; the body follows lineHeight.
 	L.titleH = large ? 40.0f : 34.0f;

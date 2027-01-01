@@ -13,13 +13,13 @@ struct Block {
 	BlockKind kind;
 	std::string text;
 };
-// The Controls table. Each cell lists the buttons (drawn as key caps; two caps in one cell read "A or B"); an empty list means "no such button".
-// KEEP IN STEP WITH platform::poll (src/platform/Platform.cpp): a row here is true only while poll maps the same buttons to the same action
-// (Classic FULL_R / FULL_L = + / -, no Classic music button). Increment 12 generates this table from the mapping.
+// The Controls table: Button and Action. A row's buttons are drawn as glyphs where the text holds a mark, else as key caps; two in one cell read
+// "A or B"; an empty list reads "None". KEEP IN STEP WITH platform::poll (src/platform/Platform.cpp): a row here is true only while poll maps the
+// same button to the same action. M5 12a generates the buttons from the mapping, for the controller used last.
 struct ControlRow {
-	std::vector<std::string> wii, classic;
+	std::vector<std::string> buttons;
 	std::string action;
 };
 // The table's column headers, as text keys (core/I18nStrings.cpp).
-inline constexpr const char* kControlHeaderKeys[3] = {"help.table.wii_remote", "help.table.classic", "help.table.action"};
+inline constexpr const char* kControlHeaderKeys[2] = {"help.table.button", "help.table.action"};
 } // namespace helpcontent

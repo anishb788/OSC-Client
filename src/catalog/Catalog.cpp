@@ -6,6 +6,7 @@
 
 #include "catalog/OscApi.h"
 #include "install/Rules.h"
+#include "gfx/GlyphText.h"
 
 namespace {
 // Latin-1 and Latin Extended-A letters (U+00C0..U+017F, but not the signs × and ÷) as UTF-8: the two-byte sequence starting at s[i].
@@ -130,7 +131,7 @@ std::string sanitizeText(std::string_view s, bool singleLine) {
 		else if (c < 0x20 || c == 0x7F) continue;
 		else out += (char)c;
 	}
-	return out;
+	return glyphtext::stripReserved(out); // after the controls are gone: what they separated can't become a button's mark
 }
 
 InstallRefusal AppEntry::installRefusal() const {

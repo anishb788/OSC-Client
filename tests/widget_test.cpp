@@ -21,11 +21,15 @@
 #include "core/I18n.h"
 #include "core/Version.h"
 #include "gfx/Gfx.h"
+#include "gfx/GlyphText.h"
 #include "gfx/Text.h"
 #include "gfx/TextSize.h"
 #include "gfx/TextRuns.h"
 #include "gfx/Wrap.h"
 #include "gfx/Theme.h"
+#include "catalog/Catalog.h"
+#include "install/MetaXml.h"
+#include "install/VersionLabel.h"
 #include "install/Messages.h"
 #include "screens/CreditsContent.h"
 #include "screens/HelpContent.h"
@@ -38,6 +42,9 @@
 #include "ui/LicenseLayout.h"
 #include "ui/ScrollPane.h"
 #include "ui/SettingsRows.h"
+#include "ui/BarLayout.h"
+#include "ui/HelpLayout.h"
+#include "ui/Toasts.h"
 #include "ui/Ui.h"
 #include "ui/Widgets.h"
 
@@ -75,6 +82,19 @@ struct Env {
 		in.pointerMoved = moved;
 		return in;
 	}
+};
+
+// M5 H6b: glyphs inside text, through the real Text and Gfx.
+struct GlyphEnv : Env {
+	GlyphEnv() {
+		g.loadGlyphs();
+		t.setGlyphs(&g);
+	}
+};
+
+struct NoGlyphs : glyphs::Painter {
+	bool hasGlyph(glyphs::ControllerFamily, glyphs::Button, int) override { return false; }
+	void paintGlyph(glyphs::ControllerFamily, glyphs::Button, int, float, float, float, float, Uint8) override { CHECK(false); }
 };
 
 const std::string kLong = "An application name that is much too long to fit in the little button it is drawn in";
@@ -656,11 +676,11 @@ void testSettingRowSubtitle() {
 // M4 Increment 28: the Show apps on row's two labels fit their column, and its subtitles fit two lines, at 4:3 and 16:9 with the real font.
 void testAppsDeviceRowFits() {
 	using namespace settingsrows;
-	Env env;
+	GlyphEnv env;
 	for (float W : {854.0f, 640.0f}) {
 		const int tw = (int)textWidth(W - 2 * columnInset(W), Kind::Switch, kSwitchLabelWideW);
 		for (const char* sub : {trc("settings.apps.subtitle"), trc("settings.apps.no_usb"), trc("settings.apps.no_sd"), trc("settings.apps.none"), trc("settings.apps.busy"), trc("settings.apps.not_saved")})
-			CHECK(env.t.wrap(Font::Medium, subtitlePt(), sub, tw, 0).size() <= 2);
+			CHECK(env.t.wrap(Font::Medium, subtitlePt(), sub, tw, 0).size() <= (glyphtext::hasMarks(sub) ? 3u : 2u)); // M5 H6c: "Press (A)" takes a third
 		CHECK(env.t.width(Font::Bold, titlePt(), "Show apps on") <= tw);
 	}
 	for (const char* label : {"SD card", "USB drive"}) CHECK(env.t.width(Font::Bold, labelPt(), label) <= kSwitchLabelWideW);
@@ -669,7 +689,7 @@ void testAppsDeviceRowFits() {
 // M4 Increment 27: the Catalog rows' titles fit their column (never cut with "...") and their subtitles fit two lines, at 4:3 and 16:9.
 void testCatalogRowsFit() {
 	using namespace settingsrows;
-	Env env;
+	GlyphEnv env;
 	for (float W : {854.0f, 640.0f}) {
 		const int tw = (int)textWidth(W - 2 * columnInset(W), Kind::Switch);
 		for (const SettingRow& r : {makeShowDeprecatedRow({}), makeShowUnsupportedRow({})}) {
@@ -683,10 +703,11 @@ void testCatalogRowsFit() {
 }
 
 // M4 Increment 9: every Settings row, in every state its subtitle has, at Normal and Large, 4:3 and 16:9, with the real font: the title is never cut,
-// the subtitle is whole (two lines; three at most with Large text) and the text block fits the row's height.
+// the subtitle is whole (two lines; three at most with Large text, or at either size when it names a button, M5 H6c) and the text block, glyph lines
+// included, fits the row's height. Sized as SettingsScreen does it.
 void testSettingsRowsAtBothSizes() {
 	using namespace settingsrows;
-	Env env;
+	GlyphEnv env;
 	for (float scale : {1.0f, textsize::kLargeScale}) {
 		textsize::setScale(scale);
 		std::vector<std::pair<SettingRow, std::vector<std::string>>> rows;
@@ -711,11 +732,16 @@ void testSettingsRowsAtBothSizes() {
 				CHECK(env.t.width(Font::Bold, titlePt(), row.title) <= tw);
 				for (const std::string& sub : subs) {
 					row.subtitle = [sub] { return sub; };
-					const size_t lines = env.t.wrap(Font::Medium, subtitlePt(), sub, tw - (row.isWarning() ? (int)(kWarnIcon + kWarnIconGap) : 0), 0).size();
-					CHECK(lines <= (scale > 1 ? 3u : 2u));
-					row.subtitleLines = scale > 1 ? settingRowSubtitleLines(env.ui, row, rowW) : 2;
-					CHECK((size_t)row.subtitleLines >= lines);
-					const float block = (float)env.t.lineHeight(Font::Bold, titlePt()) + 2 + (float)env.t.lineHeight(Font::Medium, subtitlePt()) * (float)lines;
+					const int sw = tw - (row.isWarning() ? (int)(kWarnIcon + kWarnIconGap) : 0);
+					const std::vector<std::string> lines = env.t.wrap(Font::Medium, subtitlePt(), sub, sw, 0);
+					const bool buttons = settingRowHasGlyphs(row) || glyphtext::hasMarks(sub);
+					CHECK(lines.size() <= (scale > 1 || buttons ? 3u : 2u));
+					row.subtitleLines = scale > 1 || settingRowHasGlyphs(row) ? settingRowSubtitleLines(env.ui, row, rowW) : 2;
+					row.glyphRoom = settingRowGlyphRoom(env.ui, row, rowW);
+					CHECK((size_t)row.subtitleLines >= lines.size());
+					float block = (float)env.t.lineHeight(Font::Bold, titlePt()) + 2;
+					for (const std::string& l : lines) block += (float)env.t.lineHeight(Font::Medium, subtitlePt(), l);
+					if (block > rowHeight(row)) std::printf("  row %s at %g x%g: %g px in %g\n", row.id.c_str(), W, scale, block, rowHeight(row));
 					CHECK(block <= rowHeight(row));
 				}
 			}
@@ -1882,6 +1908,301 @@ void testSquareBadgeClear() {
 			}
 }
 
+// The rows and columns of `s` that differ from white: {x0, y0, x1, y1}, x1 / y1 past the end; x1 = 0 for none.
+SDL_Rect inkBox(SDL_Surface* s) {
+	int x0 = s->w, y0 = s->h, x1 = 0, y1 = 0;
+	for (int y = 0; y < s->h; y++) {
+		const Uint8* p = (const Uint8*)s->pixels + y * s->pitch;
+		for (int x = 0; x < s->w; x++, p += 4)
+			if (p[0] != 255 || p[1] != 255 || p[2] != 255) x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x + 1), y1 = std::max(y1, y + 1);
+	}
+	return {x0, y0, x1, y1};
+}
+
+void testGlyphText() {
+	using glyphs::Button;
+	const auto fam = glyphs::ControllerFamily::WiiRemote;
+	for (const float scale : {1.0f, textsize::kLargeScale}) {
+		textsize::setScale(scale);
+		GlyphEnv env;
+		const int pt = textsize::pt(textsize::Role::Hint);
+		const std::string b = glyphtext::mark(Button::B), a = glyphtext::mark(Button::A), s = "Press " + b + " to cancel";
+		const int bw = glyphs::extent(fam, Button::B, pt).w;
+		CHECK(env.t.width(Font::Medium, pt, s) == env.t.width(Font::Medium, pt, "Press ") + bw + env.t.width(Font::Medium, pt, " to cancel"));
+		CHECK(env.t.width(Font::Medium, pt, a + a) == 2 * glyphs::extent(fam, Button::A, pt).w);
+		// A small glyph leaves the line as it is; the large ones grow it, by an even number.
+		const int lh = env.t.lineHeight(Font::Medium, pt);
+		CHECK(env.t.lineHeight(Font::Medium, pt, "no button") == lh && env.t.bleed(Font::Medium, pt, "no button") == 0);
+		CHECK(env.t.lineHeight(Font::Medium, pt, glyphtext::mark(Button::Home)) <= lh + 2); // a small one: the line as it is, or nearly
+		const int tall = env.t.lineHeight(Font::Medium, pt, s + a);
+		CHECK(tall > lh && (tall - lh) % 2 == 0 && tall >= glyphs::extent(fam, Button::A, pt).h + 4 && env.t.bleed(Font::Medium, pt, a) * 2 == tall - lh);
+		// Ellipsis: a glyph is kept whole or left out, never cut.
+		const std::string line = "ab " + a + " cd " + b + " ef";
+		for (int w = 1; w <= env.t.width(Font::Medium, pt, line); w++) {
+			std::string e = env.t.ellipsize(Font::Medium, pt, line, w);
+			if (e == line) continue;
+			CHECK(e.size() >= 3);
+			e.resize(e.size() - 3); // "…"
+			CHECK(line.compare(0, e.size(), e) == 0);
+			for (size_t i = 0; i < e.size(); i++)
+				if (e[i] == '\xEF') CHECK(glyphtext::markAt(e, i) >= 0);
+		}
+		// Wrap: every line fits and no glyph is lost or cut, at every width; a glyph can start and end a line.
+		const std::string para = a + " first, then hold " + b + " and drag, then press " + a;
+		bool startsAndEnds = false;
+		for (int w = 60; w <= 320; w += 7) {
+			const std::vector<std::string> lines = env.t.wrap(Font::Medium, pt, para, w);
+			int marks = 0;
+			for (const std::string& l : lines) {
+				CHECK(env.t.width(Font::Medium, pt, l) <= w + 2);
+				for (size_t at = glyphtext::findMark(l); at != std::string::npos; at = glyphtext::findMark(l, at + 3)) marks++;
+			}
+			CHECK(marks == 3);
+			startsAndEnds = startsAndEnds || (lines.size() > 1 && glyphtext::markAt(lines.front(), 0) >= 0 && glyphtext::markAt(lines.back(), lines.back().size() - 3) >= 0);
+		}
+		CHECK(startsAndEnds);
+		// No painter, or one that can't draw the glyph: the bracketed name, as plain text.
+		NoGlyphs none;
+		for (glyphs::Painter* p : {(glyphs::Painter*)nullptr, (glyphs::Painter*)&none}) {
+			env.t.setGlyphs(p);
+			CHECK(env.t.width(Font::Medium, pt, s) == env.t.width(Font::Medium, pt, "Press [B] to cancel"));
+			CHECK(env.t.lineHeight(Font::Medium, pt, a) == lh);
+			env.t.draw(Font::Medium, pt, s, 10, 10, Color{0, 0, 0});
+		}
+		CHECK(env.t.cacheCount() == 1); // drawn as the very string "Press [B] to cancel"
+		env.t.draw(Font::Medium, pt, "Press [B] to cancel", 10, 10, Color{0, 0, 0});
+		CHECK(env.t.cacheCount() == 1);
+		env.t.setGlyphs(&env.g);
+		CHECK(env.t.cacheCount() == 0);
+		env.t.draw(Font::Medium, pt, a, 10, 10, Color{0, 0, 0});
+		env.t.draw(Font::Medium, pt, b, 10, 40, Color{0, 0, 0});
+		CHECK(env.t.cacheCount() == 2); // the key has the button
+		CHECK(glyphtext::plain(s) == "Press [B] to cancel");
+	}
+	textsize::setScale(1.0f);
+}
+
+// Nothing of any glyph, shadow included, reaches outside the line the text asks for, at any size; its colours are its own and it fades with the text.
+void testGlyphInLine() {
+	using textsize::Role;
+	for (const float scale : {1.0f, textsize::kLargeScale}) {
+		textsize::setScale(scale);
+		GlyphEnv env;
+		for (Role role : {Role::Caption, Role::Hint, Role::Body, Role::Control, Role::Emphasis, Role::DialogTitle})
+			for (int i = 0; i < glyphs::kButtons; i++) {
+				const int pt = textsize::pt(role);
+				const std::string m = glyphtext::mark((glyphs::Button)i);
+				const int y = 100, lh = env.t.lineHeight(Font::Medium, pt, m), bleed = env.t.bleed(Font::Medium, pt, m);
+				SDL_FillRect(env.s, nullptr, SDL_MapRGBA(env.s->format, 255, 255, 255, 255));
+				env.t.draw(Font::Medium, pt, m, 100, (float)(y + bleed), Color{255, 0, 0});
+				SDL_RenderFlush(env.r);
+				const SDL_Rect box = inkBox(env.s);
+				const bool inside = box.w > 0 && box.y >= y && box.h <= y + lh && box.x >= 98 && box.w <= 100 + env.t.width(Font::Medium, pt, m) + 2;
+				CHECK(inside);
+				if (!inside) std::printf("  glyph %d pt %d: ink %d..%d, line %d..%d\n", i, pt, box.y, box.h, y, y + lh);
+			}
+		// Not tinted by the text's colour; half as strong at half alpha.
+		const std::string home = glyphtext::mark(glyphs::Button::Home);
+		auto darkest = [&](Color c) {
+			SDL_FillRect(env.s, nullptr, SDL_MapRGBA(env.s->format, 255, 255, 255, 255));
+			env.t.draw(Font::Medium, 24, home, 100, 100, c);
+			SDL_RenderFlush(env.r);
+			int least = 255 * 3, reddest = 0;
+			for (int y = 80; y < 160; y++)
+				for (int x = 90; x < 160; x++) {
+					const Uint8* p = (const Uint8*)env.s->pixels + y * env.s->pitch + x * 4;
+					least = std::min(least, p[0] + p[1] + p[2]);
+					reddest = std::max(reddest, p[0] - p[1]);
+				}
+			CHECK(reddest < 60);
+			return least;
+		};
+		const int full = darkest(Color{255, 0, 0}), faded = darkest(Color{255, 0, 0, 100});
+		CHECK(full < faded && faded < 255 * 3);
+	}
+	textsize::setScale(1.0f);
+}
+
+// Dialogs, settings rows and the Replace fit check make the room glyphs need.
+void testGlyphFits() {
+	for (const float scale : {1.0f, textsize::kLargeScale}) {
+		textsize::setScale(scale);
+		GlyphEnv env;
+		const std::string a = glyphtext::mark(glyphs::Button::A);
+		dialoglayout::Content c;
+		c.message = "Press OK to go on.";
+		c.bodyPt = textsize::pt(textsize::Role::Control);
+		const dialoglayout::Laid plainBox = dialoglayout::layout(env.t, c, 640);
+		const std::string msg = "Press " + a + " to go on.";
+		c.message = msg;
+		const dialoglayout::Laid glyphBox = dialoglayout::layout(env.t, c, 640);
+		CHECK(glyphBox.ph - plainBox.ph == 2.0f * (float)env.t.bleed(Font::Medium, glyphBox.bodyPt, a) && glyphBox.ph > plainBox.ph);
+		settingsrows::SettingRow row = settingsrows::makeHelpRow([] {});
+		row.subtitle = [] { return std::string("Controls and fixing problems"); };
+		CHECK(settingRowGlyphRoom(env.ui, row, 592) == 0);
+		row.subtitle = [&] { return "Press " + a + " to switch."; };
+		const float room = settingRowGlyphRoom(env.ui, row, 592);
+		const float before = settingsrows::rowHeight(row);
+		row.glyphRoom = room;
+		CHECK(room > 0 && settingsrows::rowHeight(row) == before + room);
+		// The Replace check's width is never less than the real one.
+		for (int i = 0; i < glyphs::kButtons; i++) {
+			const std::string s = "Press " + glyphtext::mark((glyphs::Button)i) + " now" + glyphtext::mark((glyphs::Button)i);
+			for (int pt : {textsize::basePt(textsize::Role::Body), textsize::pt(textsize::Role::Body), textsize::pt(textsize::Role::Control)}) {
+				CHECK(install::replaceWidthUpperBound(s, pt) >= env.t.width(Font::Medium, pt, s));
+				CHECK(install::replaceWidthUpperBound(s, pt) >= env.t.width(Font::Medium, pt, glyphtext::plain(s)));
+			}
+		}
+	}
+	textsize::setScale(1.0f);
+}
+
+// M5 H6b review: outside text can't draw a button, whatever door it comes through.
+void testOutsideTextNoGlyph() {
+	GlyphEnv env;
+	const std::string name = "Homebrew \xEF\xB7\x92 Browser"; // U+FDD2, B's mark
+	CHECK(glyphtext::hasMarks(name));
+	for (const std::string& shown : {sanitizeText(name, true), install::shownName(name), settingsrows::trackDisplayName("music/" + name),
+	                                 install::versionLabel(name), install::parseMetaXml("<app><name>" + name + "</name></app>").name}) {
+		CHECK(!glyphtext::hasMarks(shown) && shown == "Homebrew  Browser");
+		env.t.draw(Font::Medium, 16, shown, 10, 10, Color{0, 0, 0});
+	}
+	// A toast names the app and its folder, both of which can come from the card (M5 H6c).
+	for (const install::JobKind kind : {install::JobKind::Install, install::JobKind::Update, install::JobKind::Delete}) {
+		for (const bool failed : {false, true}) {
+			const toasts::Toast t = toasts::resultToast(kind, failed, name, name, "sd", name, name, kind == install::JobKind::Delete ? "" : name);
+			CHECK(!glyphtext::hasMarks(t.title) && !glyphtext::hasMarks(t.detail));
+			env.t.draw(Font::Medium, 16, t.title, 10, 10, Color{0, 0, 0});
+			env.t.draw(Font::Medium, 16, t.detail, 10, 40, Color{0, 0, 0});
+		}
+	}
+	CHECK(toasts::resultToast(install::JobKind::Delete, false, "App", "", "sd", "app", name).detail == "Kept your files in sd:/apps/Homebrew  Browser");
+	CHECK(toasts::resultToast(install::JobKind::Install, false, "", "", "sd", "", name).detail == "sd:/apps/Homebrew  Browser");
+	CHECK(install::replacedLine({{"slug", name}}) == "Replaced Homebrew  Browser");
+	CHECK(env.g.glyphTextures() == 0 && env.g.glyphFailures() == 0); // nothing asked for a glyph
+	i18n::applyOverride("button.ok = O\xEF\xB7\x92K\n");
+	CHECK(tr("button.ok") == "OK");
+	i18n::reset();
+}
+
+// M5 H6c: every hint that names a button, in the box its screen gives it, at 640 and 854, Normal and Large: drawn at its own size, never shrunk,
+// cut or running into its neighbour. The Wii strings (the PC build says its keys in words). The boxes are the screens' own (ui/BarLayout.h).
+void testGlyphHintsFit() {
+	GlyphEnv env;
+	for (const float scale : {1.0f, textsize::kLargeScale}) {
+		textsize::setScale(scale);
+		const int hint = textsize::pt(textsize::Role::Hint), cap = textsize::pt(textsize::Role::Caption);
+		for (const char* key : {"detail.scroll_hint", "search.hint", "platform.scroll_wii", "platform.music_hint_wii", "loading.cancel_hint"}) {
+			const std::string_view s = tr(key);
+			CHECK(glyphtext::hasMarks(s));
+		}
+		for (const float W : {640.0f, 854.0f}) {
+			const float H = 480, m = theme::margin, bar = theme::bottomBarH;
+			auto w = [&](int pt, const char* key) { return (float)env.t.width(Font::Medium, pt, tr(key)); };
+			auto h = [&](int pt, const char* key) { return (float)env.t.lineHeight(Font::Medium, pt, tr(key)); };
+			// Detail, Search, Help and Licenses: one line in the screen's own box (ui/BarLayout.h), inside the bar, clear of the Back pill.
+			for (const auto& [key, boxW] : {std::pair<const char*, float>{"detail.scroll_hint", barlayout::kDetailHintW},
+			                                {"search.hint", barlayout::kSearchHintW}, {"platform.scroll_wii", barlayout::kScrollHintW}}) {
+				const Rect box = barlayout::rightHint(W, H, m, bar, boxW);
+				CHECK(w(hint, key) <= box.w && h(hint, key) <= box.h && box.bottom() <= H && box.x >= m + kBackButtonW);
+			}
+			// Home: the music hint fits its box and the credit keeps its room beside it.
+			const float hintW = w(hint, "platform.music_hint_wii");
+			const Rect music = barlayout::homeMusicHint(W, H, m, bar, hintW), credit = barlayout::homeCredit(W, H, m, bar, hintW);
+			CHECK(h(hint, "platform.music_hint_wii") <= music.h && credit.right() <= music.x && music.bottom() <= H);
+			if (w(hint, "home.credit") > credit.w) {
+				// Two lines, never cut: with Large text they fall back to the Normal size when the room is short (Text::drawIn).
+				for (const char* line : {"home.credit_line1", "home.credit_line2"})
+					CHECK((float)env.t.width(Font::Medium, env.t.fitPt(Font::Medium, cap, tr(line), credit.w), tr(line)) <= credit.w);
+			}
+			// Loading, during a Refresh: under the chip's slot and above the catalog's credit.
+			CHECK(w(hint, "loading.cancel_hint") <= W - 2 * m);
+			CHECK(barlayout::loadingCancelY(H) >= barlayout::loadingChipY(H) + 32);
+			CHECK(barlayout::loadingCancelY(H) + h(hint, "loading.cancel_hint") <= barlayout::loadingCreditY(H));
+
+			// Help, every topic: each run inside the column, and no two runs on top of each other, glyphs included.
+			const float width = W - 254 - theme::margin - 28 - scrollpane::kScrollGap;
+			auto measure = [&](helplayout::Style st, std::string_view s) {
+				const helplayout::StyleSpec sp = helplayout::spec(st);
+				return env.t.width(sp.bold ? Font::Bold : Font::Medium, sp.pt, s);
+			};
+			int marked = 0;
+			for (int topic = 0; topic < helpcontent::kTopicCount; topic++) {
+				const helplayout::Doc d =
+				    helplayout::build(helpcontent::topicBlocks((helpcontent::Topic)topic), helpcontent::controlRows(), width, measure);
+				std::vector<Rect> boxes;
+				for (const helplayout::Run& run : d.runs) {
+					const helplayout::StyleSpec sp = helplayout::spec(run.style);
+					const Font f = sp.bold ? Font::Bold : Font::Medium;
+					marked += glyphtext::hasMarks(run.text);
+					const float over = (float)env.t.bleed(f, sp.pt, run.text);
+					const Rect b{run.x, run.y - over, (float)measure(run.style, run.text), helplayout::lineHeight(run.style) + 2 * over};
+					// A wrapped line may pass the column by a few px (kerning; not a glyph matter): it stays inside what the card clips to.
+					CHECK(b.x >= 0 && b.right() <= width + scrollpane::kScrollGap + 4 && b.y >= -1 && b.bottom() <= d.height + 1);
+					for (const Rect& o : boxes) CHECK(!(b.x < o.right() && o.x < b.right() && b.y < o.bottom() - 1 && o.y < b.bottom() - 1));
+					boxes.push_back(b);
+				}
+			}
+			CHECK(marked >= 8);
+		}
+		textsize::setScale(1.0f);
+	}
+}
+
+// A glyph whose texture can't be made is tried once; text then writes its name, measured and drawn alike.
+void testGlyphFailureCached() {
+	Env env; // no pictures loaded: every glyph fails
+	env.t.setGlyphs(&env.g);
+	const std::string a = glyphtext::mark(glyphs::Button::A);
+	for (int i = 0; i < 3; i++) CHECK(!env.g.hasGlyph(glyphs::ControllerFamily::WiiRemote, glyphs::Button::A, 16));
+	CHECK(env.g.glyphFailures() == 1 && env.g.glyphTextures() == 0);
+	CHECK(!env.g.glyph(glyphs::ControllerFamily::WiiRemote, glyphs::Button::A, 16, 0, 0));
+	CHECK(env.t.width(Font::Medium, 16, a) == env.t.width(Font::Medium, 16, "[A]"));
+	CHECK(env.t.lineHeight(Font::Medium, 16, a) == env.t.lineHeight(Font::Medium, 16));
+	env.t.draw(Font::Medium, 16, a, 10, 10, Color{0, 0, 0});
+	env.t.draw(Font::Medium, 16, "[A]", 10, 10, Color{0, 0, 0});
+	CHECK(env.t.cacheCount() == 1 && env.g.glyphFailures() == 1);
+	env.g.loadGlyphs(); // with the pictures there, it is tried again
+	CHECK(env.g.glyphFailures() == 0 && env.g.hasGlyph(glyphs::ControllerFamily::WiiRemote, glyphs::Button::A, 16));
+}
+
+// The Replace fit check counts the height a glyph really adds, and a footnote may hold one.
+void testReplaceFitGlyphs() {
+	const std::string a = glyphtext::mark(glyphs::Button::A);
+	for (const float scale : {1.0f, textsize::kLargeScale}) {
+		textsize::setScale(scale);
+		GlyphEnv env;
+		for (int pt = 11; pt <= 31; pt++) CHECK(glyphtext::fontLineHeight(pt) == env.t.lineHeight(Font::Medium, pt));
+		install::ConfirmText t;
+		t.message = "Press " + a + " to go on.";
+		t.footnote = "Installs to: SD card";
+		CHECK(install::replaceTextFits(t));
+		t.footnote = "Press " + a + ".";
+		CHECK(install::replaceTextFits(t)); // a footnote with a glyph is not charged a line of its own
+		t.message = "Replace it?";
+		CHECK(install::replaceTextFits(t));
+		// A message of exactly as many lines as fit: the same text with glyphs in it is taller than the box.
+		std::string full = "x";
+		t.footnote = "y";
+		for (t.message = full; install::replaceTextFits(t); t.message = full) full += "\nx";
+		full.resize(full.size() - 2);
+		t.message = full;
+		CHECK(install::replaceTextFits(t));
+		t.message = a + full.substr(1);
+		CHECK(!install::replaceTextFits(t));
+		t.message = full.substr(0, full.size() - 2 - 2) + "\n" + a; // two lines fewer: room for the glyph
+		CHECK(install::replaceTextFits(t));
+		// Through nextReplaceStep: the mark reaches the message by the device's id, the one part of it that is not a name (names are stripped).
+		const std::vector<install::ReplaceOwner> owners{{"old", "Old App", {"old"}, {}}};
+		const install::ReplaceStep step = install::nextReplaceStep("New App", owners, {}, install::Device::Sd, "sd" + a);
+		CHECK(step.action == install::ReplaceStep::Action::Ask && glyphtext::hasMarks(step.text.message));
+		const std::vector<install::ReplaceOwner> marked{{"old", "Old " + a, {"old" + a}, {}}};
+		const install::ReplaceStep clean = install::nextReplaceStep("New " + a, marked, {}, install::Device::Sd, "sd");
+		CHECK(clean.action == install::ReplaceStep::Action::Ask && !glyphtext::hasMarks(clean.text.message + clean.text.title + clean.text.footnote));
+	}
+	textsize::setScale(1.0f);
+}
+
 int main() {
 	testTextSizeRoles();
 	testFitPt();
@@ -1943,5 +2264,12 @@ int main() {
 	testTopBarSquares();
 	testSquareButton();
 	testSquareBadgeClear();
+	testGlyphText();
+	testGlyphInLine();
+	testGlyphFits();
+	testOutsideTextNoGlyph();
+	testGlyphFailureCached();
+	testGlyphHintsFit();
+	testReplaceFitGlyphs();
 	return checkReport("widget_test");
 }

@@ -2,6 +2,7 @@
 #include "install/Messages.h"
 
 #include "core/I18n.h"
+#include "gfx/GlyphText.h"
 #include "gfx/TextSize.h"
 #include "gfx/TextRuns.h"
 #include "gfx/Wrap.h"
@@ -46,6 +47,7 @@ std::string shown(const std::string& n, bool cut60 = true) {
 			i++;
 		} else s += static_cast<char>(c);
 	}
+	s = glyphtext::stripReserved(s); // a name can't draw a button (M5 H6b)
 	if (cut60 && s.size() > 60) {
 		size_t cut = 57;
 		while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) cut--; // s[cut] continues a character: drop the whole character
@@ -260,7 +262,8 @@ namespace {
 // A width that is never LESS than the real one (the dialog's Medium font, hinted, kerning ignored): the advance of each ASCII character at 15 pt measured
 // from the font's glyph metrics (TTF_GlyphMetrics, hinted light; not TTF_SizeUTF8, which gives the ink width of a single glyph) (+ 1 px of slack per 4
 // characters and 3 px flat, rounded up). Any other character counts 16 px (a box is at most one em: gfx/TextRuns.h), except the glyphs below, which one of
-// the two fonts draws wider than that and which count 23 px. Scaled for other sizes. ConfirmText that "fits" by this measure fits when drawn.
+// the two fonts draws wider than that and which count 23 px. Scaled for other sizes. A button's mark (M5 H6b) counts its glyph's width at `pt`,
+// or its bracketed name's if that is wider (what is written when the glyph can't be drawn). ConfirmText that "fits" by this measure fits when drawn.
 constexpr unsigned char kAdv15[95] = {4, 5, 6, 10, 9, 13, 11, 4, 6, 6, 8, 11, 5, 7, 5, 7, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 6, 6, 10, 11, 10, 9, 12, 10, 9, 9, 10, 9, 9, 10,
                                       10, 5, 8, 9, 9, 12, 10, 11, 9, 11, 9, 8, 10, 10, 10, 13, 9, 9, 9, 7, 7, 7, 9, 9, 4, 8, 9, 7, 9, 8, 8, 9, 9, 5, 5, 8, 5, 12, 9, 8, 9, 9, 7, 8, 8, 9, 8, 12, 8, 8, 8, 8, 5, 8, 10};
 // Every non-ASCII character that the built-in Medium font or the fallback font draws wider than 16 px at 15 pt (or 16 pt / 15 at the Large body size).
@@ -274,18 +277,25 @@ int replaceCharAdvance15(uint32_t cp) {
 	return std::binary_search(std::begin(kWideGlyphs), std::end(kWideGlyphs), cp) ? 23 : 16;
 }
 int replaceWidthUpperBound(std::string_view s, int pt) {
-	int w = 0;
+	int w = 0, buttons = 0;
 	size_t chars = 0;
 	for (size_t i = 0; i < s.size(); i = textwrap::charEnd(s, i), chars++) {
+		if (const int b = glyphtext::markAt(s, i); b >= 0) {
+			const glyphs::Button button = (glyphs::Button)b;
+			const std::string name = std::string("[") + glyphs::glyphName(glyphs::ControllerFamily::WiiRemote, button) + "]";
+			buttons += std::max(glyphs::extent(glyphs::ControllerFamily::WiiRemote, button, pt).w, replaceWidthUpperBound(name, pt));
+			continue;
+		}
 		size_t at = i;
 		w += replaceCharAdvance15(textruns::next(s, at));
 	}
 	w += (int)(chars / 4) + 3;
-	return (w * pt + 14) / 15;
+	return (w * pt + 14) / 15 + buttons;
 }
 namespace {
-// The lines `message` (paragraphs separated by "\n\n") takes at `pt` in a body `maxW` wide, with no line limit.
-size_t linesNeeded(const std::string& message, int pt, int maxW) {
+// The lines `message` (paragraphs separated by "\n\n") takes at `pt` in a body `maxW` wide, with no line limit. `added` collects the px that lines
+// with a tall button glyph are taller than the others.
+size_t linesNeeded(const std::string& message, int pt, int maxW, int* added = nullptr) {
 	size_t total = 0, at = 0;
 	for (;;) {
 		const size_t br = message.find("\n\n", at);
@@ -294,6 +304,8 @@ size_t linesNeeded(const std::string& message, int pt, int maxW) {
 			textwrap::Wrapper w([pt](std::string_view t) { return replaceWidthUpperBound(t, pt); }, part, maxW, 0, false);
 			w.step();
 			total += w.lines().size();
+			if (added)
+				for (const std::string& line : w.lines()) *added += glyphtext::glyphLineGrowth(line, pt, glyphtext::fontLineHeight(pt));
 		}
 		if (br == std::string::npos) break;
 		at = br + 2;
@@ -325,7 +337,9 @@ size_t extraParagraphs(const std::string& message) {
 	return breaks > 1 ? breaks - 1 : 0;
 }
 bool fitsAt(const ConfirmText& t, int pt, int width, int lines) {
-	return linesNeeded(t.message, pt, width) + extraParagraphs(t.message) <= (size_t)lines && linesNeeded(t.footnote, pt, width) <= 1;
+	int added = 0; // what tall button glyphs add, in the message and the footnote alike: compared as height with the lines the body may take
+	const size_t message = linesNeeded(t.message, pt, width, &added) + extraParagraphs(t.message);
+	return linesNeeded(t.footnote, pt, width, &added) <= 1 && (int)message * glyphtext::fontLineHeight(pt) + added <= lines * glyphtext::fontLineHeight(pt);
 }
 } // namespace
 

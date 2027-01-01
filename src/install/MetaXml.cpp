@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "install/MetaXml.h"
 
+#include "gfx/GlyphText.h"
+
 namespace install {
 
 namespace {
@@ -81,6 +83,7 @@ std::string clean(const std::string& in) {
 		if (ok) { out.append(in, i, n); i += n; }
 		else { out += '?'; i++; }
 	}
+	out = glyphtext::stripReserved(out); // meta.xml is shown as text: it can't name a button (M5 H6b)
 	size_t b = 0, e = out.size();
 	while (b < e && isSpace(out[b])) b++;
 	while (e > b && isSpace(out[e - 1])) e--;

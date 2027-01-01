@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <vector>
 
+#include "gfx/GlyphText.h"
 #include "install/VersionLabel.h"
 
 namespace toasts {
@@ -32,7 +33,7 @@ Toast resultToast(install::JobKind kind, bool failed, const std::string& name, c
                   const std::string& slug, const std::string& dir, const std::string& replaced) {
 	Toast t;
 	t.verb = verbFor(kind);
-	const std::string who = !name.empty() ? name : !slug.empty() ? slug : "App";
+	const std::string who = glyphtext::shownDir(!name.empty() ? name : !slug.empty() ? slug : "App");
 	if (failed) {
 		t.tone = Tone::Failure;
 		t.failed = 1;
@@ -43,11 +44,11 @@ Toast resultToast(install::JobKind kind, bool failed, const std::string& name, c
 	t.tone = Tone::Success;
 	t.ok = 1;
 	t.title = who + " " + pastTense(t.verb);
-	if (t.verb == Verb::Installed) t.detail = (device.empty() ? "sd" : device) + ":/apps" + (dir.empty() ? "" : "/" + dir);
+	if (t.verb == Verb::Installed) t.detail = (device.empty() ? "sd" : device) + ":/apps" + (dir.empty() ? "" : "/" + glyphtext::shownDir(dir));
 	else if (t.verb == Verb::Updated && !version.empty()) t.detail = install::versionLabel(version); // the same rule as the Update label
 	// A Delete reports the app folder it left behind in `dir` (files the app saved were kept): say so, once, so "deleted" is not a surprise on the card.
-	else if (t.verb == Verb::Deleted && !dir.empty()) t.detail = "Kept your files in " + (device.empty() ? std::string("sd") : device) + ":/apps/" + dir;
-	if (!replaced.empty() && (t.verb == Verb::Installed || t.verb == Verb::Updated)) t.detail = replaced; // the replacement is the news
+	else if (t.verb == Verb::Deleted && !dir.empty()) t.detail = "Kept your files in " + (device.empty() ? std::string("sd") : device) + ":/apps/" + glyphtext::shownDir(dir);
+	if (!replaced.empty() && (t.verb == Verb::Installed || t.verb == Verb::Updated)) t.detail = glyphtext::shownDir(replaced); // the replacement is the news
 	return t;
 }
 

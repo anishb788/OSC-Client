@@ -8,6 +8,8 @@
 #include "catalog/LoadTracker.h"
 #include "catalog/RefreshPolicy.h"
 #include "core/DevOptions.h"
+#include "core/I18n.h"
+#include "gfx/GlyphText.h"
 #include "core/PathRoot.h"
 #include "core/StackProbe.h"
 #include "core/Tilt.h"
@@ -521,7 +523,34 @@ static void testTiltOption() {
 	CHECK(parse("tilt=45\n").active() == "tilt=45");
 }
 
+// M5 H6b: {btn:NAME} in translatable text.
+static void testButtonPlaceholders() {
+	using glyphs::Button;
+	using namespace glyphtext;
+	const std::string b = mark(Button::B), plus = mark(Button::Plus);
+	CHECK(b.size() == kMarkBytes && markAt(b, 0) == (int)Button::B && hasMarks("x" + b) && !hasMarks("x") && !hasMarks("\xEF\xBF\xBD \xEF\xB7\x80"));
+	CHECK(encode("Press {btn:B} to cancel") == "Press " + b + " to cancel");
+	CHECK(plain("Press {btn:B} to cancel") == "Press [B] to cancel" && plain("Press " + b + " to cancel") == "Press [B] to cancel");
+	// Every name, and the name it is written as.
+	CHECK(plain("{btn:POINT}{btn:A}{btn:B}{btn:PLUS}{btn:MINUS}{btn:1}{btn:2}{btn:HOME}{btn:DPAD}") == "[Point][A][B][+][-][1][2][HOME][D-pad]");
+	for (int i = 0; i < glyphs::kButtons; i++) CHECK(encode("{btn:" + std::string(kPlaceholders[i]) + "}") == mark((Button)i) && isMark(0xFDD0u + (unsigned)i));
+	CHECK(encode("{btn:PLUS}{btn:PLUS}") == plus + plus); // side by side
+	// A name no button has: its bracketed text. Anything not a whole placeholder stays as written.
+	CHECK(encode("{btn:Z} {btn:b}") == "[Z] [b]");
+	for (const char* s : {"{btn:}", "{btn:B", "{btn: B}", "{btn}", "{0} {{btn:B}}", "{button:B}", "{btn:B-}"}) CHECK(encode(s) == s);
+	// The table: tr() has the mark; a lang file must name the same buttons.
+	CHECK(i18n::sameButtons("{btn:B} abbrechen", "Press {btn:B} to cancel") && i18n::sameButtons("{btn:PLUS}{btn:A}", "{btn:A} or {btn:PLUS}"));
+	CHECK(!i18n::sameButtons("abbrechen", "Press {btn:B} to cancel") && !i18n::sameButtons("{btn:A}", "Press {btn:B} to cancel"));
+	CHECK(!i18n::sameButtons("{btn:B}{btn:B}", "{btn:B}") && !i18n::sameButtons("{btn:NOPE}", "no button") && !i18n::sameButtons("{btn:B} {btn:Z}", "{btn:B}"));
+	CHECK(i18n::sameButtons("{{btn:Z}}", "no button"));
+	const i18n::LoadResult r = i18n::applyOverride("button.ok = {btn:A} OK\nbutton.back = Zurueck\n");
+	CHECK(r.badButtons == std::vector<std::string>{"button.ok"} && r.applied == 1);
+	CHECK(tr("button.ok") == "OK" && tr("button.back") == "Zurueck");
+	i18n::reset();
+}
+
 int main() {
+	testButtonPlaceholders();
 	testTiltFilter();
 	testTiltDeadBand();
 	testTiltInvalid();

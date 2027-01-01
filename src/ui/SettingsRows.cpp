@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "core/I18n.h"
+#include "gfx/GlyphText.h"
 #include "gfx/Theme.h"
 
 namespace settingsrows {
@@ -248,7 +249,7 @@ int firstRowInView(const Layout& lay) {
 }
 
 std::string trackDisplayName(const std::string& path) {
-	return path.compare(0, 6, "music/") == 0 ? path.substr(6) : path;
+	return glyphtext::stripReserved(path.compare(0, 6, "music/") == 0 ? path.substr(6) : path); // a file's name can't draw a button
 }
 
 namespace {

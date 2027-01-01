@@ -23,6 +23,7 @@
 #include "core/FileUtil.h"
 #include "catalog/Catalog.h"
 #include "catalog/OscApi.h"
+#include "install/VersionLabel.h"
 #include "install/AppsDevice.h"
 #include "install/JobQueue.h"
 #include "install/InstalledIndex.h"
@@ -792,6 +793,11 @@ static void testMetaXml() {
 	install::MetaInfo m = parseMetaXml("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<app version=\"1\">\r\n"
 	                                   "  <name>Wii Donut</name>\r\n  <coder>x</coder>\r\n  <version>1.2.3</version>\r\n</app>\r\n");
 	CHECK(m.hasName && m.name == "Wii Donut" && m.hasVersion && m.version == "1.2.3");
+	// M5 H6b: neither the bytes nor an entity for a button's mark get through to a name or a version shown on screen.
+	m = parseMetaXml("<app><name>A\xEF\xB7\x92&#xFDD1;B</name><version>&#64976;2</version></app>");
+	CHECK(m.name == "AB" && m.version == "2");
+	CHECK(install::shownName("x\xEF\xB7\x92y") == "xy" && install::shownName("\xEF\xB7\xE2\x80\x8B\x92y") == "y");
+	CHECK(install::versionLabel("1\xEF\xB7\x92.0") == "v1.0");
 	m = parseMetaXml("<app><name>A</name><version>2</version></app>"); // no declaration
 	CHECK(m.name == "A" && m.version == "2");
 	m = parseMetaXml("<app><name>Tom & Jerry &amp; Co &lt;3 &#65;&#x42; &bogus; &</name><version>1&2</version></app>");

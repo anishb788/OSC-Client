@@ -9,6 +9,9 @@
 // "}". A placeholder with no argument stays as written ("{3}"), so a mistake shows on screen instead of crashing; an argument no placeholder names is
 // ignored. Braces mean something only in texts used through trf: tr() returns a text as it is. No text is ever a printf format.
 //
+// Buttons (M5 H6b): a text names a controller button as {btn:B} (gfx/GlyphText.h lists the names). tr() gives it with a mark that gfx/Text draws as
+// the button's glyph; glyphtext::plain() gives its text form. A lang file's text must name the same buttons as the English one, or the English stays.
+//
 // In a lang file a value is one line: "\n" is a new line, "\s" a space (values are trimmed, so this is how one starts or ends with a space) and "\\"
 // a backslash. Other control characters are dropped.
 #pragma once
@@ -17,6 +20,7 @@
 #include <initializer_list>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // The text of `key`: the override if the lang file has one, else English. An unknown key gives the key itself (tools/i18n_check.py refuses one in
 // the sources), so pass a string that outlives the result: a literal.
@@ -42,6 +46,8 @@ extern const Entry kEnglish[]; // core/I18nStrings.cpp
 extern const int kEnglishCount;
 
 std::string format(std::string_view fmt, std::initializer_list<std::string_view> args);
+// Whether a lang file's `value` names the buttons `english` does ({btn:} placeholders or their marks, in any order), and none that doesn't exist.
+bool sameButtons(std::string_view value, std::string_view english);
 // A number with its decimal point written the language's way ("5.7" from printf).
 std::string localDecimal(std::string_view printed);
 
@@ -52,6 +58,7 @@ struct LoadResult {
 	int unknown = 0;     // lines whose key the table lacks
 	int badLines = 0;    // lines that are not "key = text"
 	int empty = 0;       // keys with no text (English stays)
+	std::vector<std::string> badButtons; // keys whose {btn:} placeholders differ from English's (English stays)
 };
 // Back to English, then the overrides of `iniText` (tests, and load()).
 LoadResult applyOverride(const std::string& iniText);

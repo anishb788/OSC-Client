@@ -2,11 +2,13 @@
 #include <cmath>
 
 #include "App.h"
+#include "gfx/GlyphText.h"
 #include "audio/Audio.h"
 #include "core/I18n.h"
 #include "core/Log.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
+#include "ui/BarLayout.h"
 #include "ui/Widgets.h"
 
 using textsize::Role;
@@ -113,7 +115,7 @@ public:
 
 		drawBottomBar(ui);
 		if (backButton(ui)) app.pop();
-		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), tr("search.hint"), {W - theme::margin - 300, H - theme::bottomBarH + 12, 300, 40},
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), tr("search.hint"), barlayout::rightHint(W, H, theme::margin, theme::bottomBarH, barlayout::kSearchHintW),
 		            theme::textMuted, Align::Right);
 		if (ui.pressed(BTN_PLUS) && !query.empty() && !results.empty()) openResults(app);
 	}
@@ -135,7 +137,8 @@ private:
 
 	// Typed text arrives as UTF-8. It is appended one whole character at a time (never half of a multibyte sequence, so
 	// the 40-byte cap always falls on a character boundary), and control characters, DEL and damaged sequences are dropped.
-	void appendTyped(const std::string& text) {
+	void appendTyped(const std::string& typed) {
+		const std::string text = glyphtext::stripReserved(typed); // typed text can't draw a button (M5 H6b)
 		for (size_t i = 0; i < text.size();) {
 			const unsigned char c = (unsigned char)text[i];
 			size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;

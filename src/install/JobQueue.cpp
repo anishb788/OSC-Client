@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "install/JobQueue.h"
 
+#include "gfx/GlyphText.h"
+
 #include <algorithm>
 
 namespace install {
 
 std::string replacedLine(const std::vector<ReplaceTarget>& replaced) {
 	auto nm = [](const ReplaceTarget& r) {
-		std::string s = r.name.empty() ? r.slug : r.name;
+		std::string s = glyphtext::shownDir(r.name.empty() ? r.slug : r.name);
 		for (char& ch : s)
 			if (static_cast<unsigned char>(ch) < 0x20 || ch == 0x7f) ch = '?';
 		if (s.size() > 24) {

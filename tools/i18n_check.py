@@ -4,6 +4,7 @@
 
     python3 -I tools/i18n_check.py          exit 0 = clean
     python3 -I tools/i18n_check.py --list   also print every literal the allow-list let through
+    python3 -I tools/i18n_check.py --lang FILE   check that lang file's button placeholders (besides lang/*.ini and hbc/lang/*.ini)
 
 1. In every file of CONVERTED, a string literal with a letter in it is reported unless it is a text key (the key of tr / trc / trf, or a
    dotted name that is in the table), part of a LOG call, an id (makeId, `.id =`), an #include, or listed in ALLOW with its reason.
@@ -11,6 +12,8 @@
 2. Every key the sources name (tr / trc / trf, anywhere under src/) is in core/I18nStrings.cpp.
 3. Every key in the table is named somewhere under src/ (no dead entries), is lower case, appears once, and its text neither starts nor ends
    with a space (a lang file's values are trimmed).
+4. Button placeholders (M5 H6b): every {btn:NAME} in the table and in a lang file is whole and names a button of gfx/GlyphText.h, and a lang
+   file's text names the same buttons as the English text of its key (the app then shows the English one).
 
 Files still to convert (Increment 29) are NOT in CONVERTED: install/ except the Replace question and the installs-to line (in install/Messages.cpp,
 checked by its functions below), ui/Toasts.cpp, the Downloads, My apps and Loading screens, and the error texts in net/Sinks.cpp, catalog/OscApi.cpp and catalog/NetLoader.cpp
@@ -69,7 +72,6 @@ ALLOW = {
     "src/screens/SearchScreen.cpp": {
         r"1234567890|qwertyuiop|asdfghjkl'|zxcvbnm-\.\+": "the on-screen keyboard's keys",
     },
-    "src/screens/HelpContent.cpp": {r"A|B|R|L|D-pad|HOME": "the buttons' own names, drawn as key caps"},
     "src/screens/LicenseContent.cpp": {r"gpl|ofl|notices|C": "entry ids and extern \"C\""},
     "src/screens/CreditsContent.cpp": {},
     "src/ui/SettingsRows.cpp": {
@@ -148,6 +150,37 @@ def table():
     return out
 
 
+# gfx/GlyphText.h's kPlaceholders.
+BUTTONS = ("POINT", "A", "B", "PLUS", "MINUS", "1", "2", "HOME", "DPAD")
+
+
+def buttons(text):
+    """(the buttons a text names, sorted; the placeholders that name none or are not closed)"""
+    text = text.replace("{{", "  ")
+    good, bad = [], []
+    for m in re.finditer(r"\{btn:([^{}]*)(\}?)", text):
+        (good if m.group(2) and m.group(1) in BUTTONS else bad).append(m.group(1) if m.group(2) and m.group(1) in BUTTONS else m.group(0))
+    return sorted(good), bad
+
+
+def check_lang(path, english, problems):
+    try:
+        lines = open(path, encoding="utf-8-sig", errors="replace").read().split("\n")
+    except OSError:
+        problems.append("missing file: " + path)
+        return
+    for n, line in enumerate(lines, 1):
+        key, eq, value = line.partition("=")
+        key, value = key.strip().lower(), value.strip()
+        if not eq or key.startswith((";", "#")) or key not in english or not value:
+            continue
+        named, bad = buttons(value)
+        for b in bad:
+            problems.append("%s:%d: %s: \"%s\" is not a button placeholder" % (path, n, key, b))
+        if not bad and named != buttons(english[key])[0]:
+            problems.append("%s:%d: %s: names the buttons %s, English %s (the app shows the English text)" % (path, n, key, named, buttons(english[key])[0]))
+
+
 def main():
     verbose = "--list" in sys.argv
     problems, allowed, checked = [], [], 0
@@ -161,6 +194,15 @@ def main():
             problems.append("table: key %s is not lower case" % k)
         if not text or text != text.strip(" "):
             problems.append("table: %s is empty or starts / ends with a space" % k)
+
+    for k, text in entries:
+        for b in buttons(text)[1]:
+            problems.append("table: %s: \"%s\" is not a button placeholder" % (k, b))
+    english = dict(entries)
+    langs = sorted(glob.glob("lang/*.ini") + glob.glob("hbc/lang/*.ini"))
+    langs += [sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if a == "--lang"]
+    for path in langs:
+        check_lang(path, english, problems)
 
     everything = ""
     for path in sorted(glob.glob("src/**/*.cpp", recursive=True) + glob.glob("src/**/*.h", recursive=True)):

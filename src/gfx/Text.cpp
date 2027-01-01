@@ -74,6 +74,12 @@ void Text::setFallbackPath(std::string path) {
 	chain_++;
 }
 
+void Text::setGlyphs(glyphs::Painter* painter, glyphs::ControllerFamily family) {
+	dropRendered();
+	painter_ = painter;
+	family_ = family;
+}
+
 void Text::shutdown() {
 	flush(); // closes the fallback's files too
 	for (auto& [k, f] : fonts) TTF_CloseFont(f);
@@ -231,6 +237,48 @@ SDL_Surface* Text::render(TTF_Font* primary, Font f, int size, std::string_view 
 	return out;
 }
 
+std::string_view Text::resolved(int size, std::string_view s, std::string& store) {
+	size_t done = 0;
+	bool changed = false;
+	for (size_t at = glyphtext::findMark(s); at != std::string_view::npos; at = glyphtext::findMark(s, at + glyphtext::kMarkBytes)) {
+		const glyphs::Button b = (glyphs::Button)glyphtext::markAt(s, at);
+		if (painter_ && painter_->hasGlyph(family_, b, size)) continue;
+		store.append(s.substr(done, at - done)).append("[").append(glyphs::glyphName(family_, b)).append("]");
+		done = at + glyphtext::kMarkBytes;
+		changed = true;
+	}
+	if (!changed) return s;
+	store.append(s.substr(done));
+	return store;
+}
+
+SDL_Surface* Text::renderGlyphs(TTF_Font* primary, Font f, int size, std::string_view s, std::vector<Glyph>& at) {
+	const int total = width(f, size, s);
+	SDL_Surface* out = SDL_CreateRGBSurfaceWithFormat(0, std::clamp(total, 1, kMaxTextureW), TTF_FontHeight(primary), 32, SDL_PIXELFORMAT_ARGB8888);
+	if (!out) return nullptr;
+	SDL_FillRect(out, nullptr, SDL_MapRGBA(out->format, 255, 255, 255, 0));
+	int x = 0;
+	for (size_t done = 0; done < s.size() && x < out->w;) {
+		const size_t mark = std::min(glyphtext::findMark(s, done), s.size());
+		if (mark > done) {
+			const std::string_view part = s.substr(done, mark - done);
+			if (SDL_Surface* piece = render(primary, f, size, part)) {
+				SDL_SetSurfaceBlendMode(piece, SDL_BLENDMODE_NONE);
+				SDL_Rect dst{x, 0, piece->w, piece->h};
+				SDL_BlitSurface(piece, nullptr, out, &dst);
+				SDL_FreeSurface(piece);
+			}
+			x += width(f, size, part);
+		}
+		if (mark >= s.size()) break;
+		const glyphs::Button b = (glyphs::Button)glyphtext::markAt(s, mark);
+		if (x + glyphWidth(b, size) <= out->w) at.push_back({b, x});
+		x += glyphWidth(b, size);
+		done = mark + glyphtext::kMarkBytes;
+	}
+	return out;
+}
+
 TTF_Font* Text::font(Font f, int size) {
 	int key = (int)f * 1000 + size;
 	auto it = fonts.find(key);
@@ -258,7 +306,8 @@ const Text::Entry* Text::get(Font f, int size, std::string_view s) {
 	TTF_Font* fnt = font(f, size);
 	if (!fnt) return nullptr;
 	const double perfT0 = perfphase::active() ? perfphase::nowMs() : -1; // perf=1: what a text texture costs, and which strings keep being made
-	SDL_Surface* surf = render(fnt, f, size, s);
+	std::vector<Glyph> marks;
+	SDL_Surface* surf = glyphtext::hasMarks(s) ? renderGlyphs(fnt, f, size, s, marks) : render(fnt, f, size, s);
 	if (!surf) return nullptr;
 	SDL_Rect src{0, 0, std::min(surf->w, kMaxTextureW), surf->h};
 	SDL_Surface* clipped = surf;
@@ -274,11 +323,11 @@ const Text::Entry* Text::get(Font f, int size, std::string_view s) {
 	SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
 
 	cacheBytes_ += size_t(src.w) * size_t(src.h) * 4;
-	auto [ins, ok] = cache.emplace(Key{fs, std::string(s)}, Entry{tex, src.w, src.h, frame});
+	auto [ins, ok] = cache.emplace(Key{fs, std::string(s)}, Entry{tex, src.w, src.h, frame, std::move(marks)});
 	if (perfT0 >= 0) {
 		char style[16];
 		std::snprintf(style, sizeof style, "%c%d", f == Font::Bold ? 'B' : 'M', size);
-		perfphase::noteText(perfphase::nowMs() - perfT0, s, style);
+		perfphase::noteText(perfphase::nowMs() - perfT0, glyphtext::plain(s), style);
 	}
 	return &ins->second;
 }
@@ -324,17 +373,28 @@ void Text::endFrame() {
 
 bool Text::mixed(Font f, int size, std::string_view s) {
 	TTF_Font* fnt = font(f, size);
+	// A glyph's mark is in no font, so a string with glyphs is mixed too: it is put together from pieces like any other.
 	return fnt && !textruns::allPrimary(s, [fnt](uint32_t cp) { return TTF_GlyphIsProvided32(fnt, cp) != 0; });
 }
 
 int Text::width(Font f, int size, std::string_view s) {
 	if (s.empty()) return 0;
+	std::string store;
+	s = resolved(size, s, store);
 	const int fs = fontKey(f, size);
 	auto it = widths.find(KeyView{fs, s});
 	if (it != widths.end()) return it->second;
 	int w = 0, h = 0;
 	if (TTF_Font* fnt = font(f, size)) {
-		if (textruns::allPrimary(s, [fnt](uint32_t cp) { return TTF_GlyphIsProvided32(fnt, cp) != 0; })) {
+		if (glyphtext::hasMarks(s)) { // the text between the glyphs, each measured as a string of its own, and the glyphs' fixed widths
+			for (size_t done = 0; done < s.size();) {
+				const size_t mark = std::min(glyphtext::findMark(s, done), s.size());
+				w += width(f, size, s.substr(done, mark - done));
+				if (mark >= s.size()) break;
+				w += glyphWidth((glyphs::Button)glyphtext::markAt(s, mark), size);
+				done = mark + glyphtext::kMarkBytes;
+			}
+		} else if (textruns::allPrimary(s, [fnt](uint32_t cp) { return TTF_GlyphIsProvided32(fnt, cp) != 0; })) {
 			std::string str(s); // TTF_SizeUTF8 wants a terminated string; only a miss pays for the copy
 			TTF_SizeUTF8(fnt, str.c_str(), &w, &h);
 		} else {
@@ -351,15 +411,28 @@ int Text::lineHeight(Font f, int size) {
 	return fnt ? TTF_FontHeight(fnt) : size;
 }
 
+int Text::lineHeight(Font f, int size, std::string_view s) {
+	const int base = lineHeight(f, size);
+	if (!glyphtext::hasMarks(s)) return base;
+	std::string store;
+	return base + glyphtext::glyphLineGrowth(resolved(size, s, store), size, base);
+}
+
 int Text::draw(Font f, int size, std::string_view s, float x, float y, Color c, Align a) {
-	const Entry* e = get(f, size, s);
+	std::string store;
+	const Entry* e = get(f, size, resolved(size, s, store));
 	if (!e) return 0;
 	if (a == Align::Center) x -= e->w / 2.0f;
 	else if (a == Align::Right) x -= e->w;
 	SDL_SetTextureColorMod(e->tex, c.r, c.g, c.b);
-	SDL_SetTextureAlphaMod(e->tex, mod.alpha < 1.0f ? c.withAlpha(std::max(0.0f, mod.alpha)).a : c.a);
+	const Uint8 alpha = mod.alpha < 1.0f ? c.withAlpha(std::max(0.0f, mod.alpha)).a : c.a;
+	SDL_SetTextureAlphaMod(e->tex, alpha);
 	SDL_FRect d{std::round(x * sx) + std::round(mod.dx * sx), std::round(y) + std::round(mod.dy), e->w * sx, (float)e->h};
 	SDL_RenderCopyF(r, e->tex, nullptr, &d);
+	for (const Glyph& g : e->glyphs) { // centred on the line; only a string with glyphs has any
+		const int tall = glyphs::extent(family_, g.button, size).h;
+		painter_->paintGlyph(family_, g.button, size, x + (float)g.x, std::round(y) + std::floor((float)(e->h - tall) / 2.0f), mod.dx, mod.dy, alpha);
+	}
 	return e->w;
 }
 

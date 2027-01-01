@@ -16,6 +16,7 @@
 #include "App.h"
 #include "core/DebugLog.h"
 #include "core/Log.h"
+#include "gfx/GlyphText.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "net/NetSelfTest.h"
@@ -233,7 +234,7 @@ private:
 			if (l.find("FAIL") != std::string::npos || l.find("ERROR") != std::string::npos || l.find("BAD") != std::string::npos)
 				c = Color{200, 40, 30};
 			else if (l.find("[debug]") != std::string::npos) c = theme::accentDark;
-			ui.t.drawIn(Font::Medium, fs, l, {box.x + 10, box.y + 6 + i * lh, box.w - 20, lh}, c);
+			ui.t.drawIn(Font::Medium, fs, glyphtext::plain(l), {box.x + 10, box.y + 6 + i * lh, box.w - 20, lh}, c); // a log line: buttons as [names]
 		}
 		ui.g.popClip();
 		scrollpane::drawBar(ui, barId, box, (maxScroll - scroll_) * lh, viewH, contentH);

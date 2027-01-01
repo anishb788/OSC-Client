@@ -557,6 +557,31 @@ int settingRowSubtitleLines(Ui& ui, const settingsrows::SettingRow& row, float r
 	return most;
 }
 
+bool settingRowHasGlyphs(const settingsrows::SettingRow& row) {
+	return glyphtext::hasMarks(row.subtitleText()) ||
+	       std::any_of(row.otherSubtitles.begin(), row.otherSubtitles.end(), [](const std::string& s) { return glyphtext::hasMarks(s); });
+}
+
+float settingRowGlyphRoom(Ui& ui, const settingsrows::SettingRow& row, float rowW) {
+	using namespace settingsrows;
+	static std::unordered_map<std::string, float> cache;
+	const auto room = [&](const std::string& s) {
+		if (!glyphtext::hasMarks(s)) return 0.0f;
+		const int sw = (int)textWidth(rowW, row.kind, row.labelW) - (int)(row.isWarning() ? kWarnIcon + kWarnIconGap : 0.0f);
+		const bool oneLine = row.subtitleIsOneLine();
+		// The key's first number holds the size, the line limit and whether the subtitle is cut to one line.
+		return cachedText(cache, subtitlePt() * 16 + row.subtitleLines * 2 + (oneLine ? 1 : 0), sw, s, [&] {
+			const auto lines = oneLine ? std::vector<std::string>{s} : ui.t.wrap(Font::Medium, subtitlePt(), s, sw, row.subtitleLines);
+			float px = 0;
+			for (const std::string& l : lines) px += 2.0f * (float)ui.t.bleed(Font::Medium, subtitlePt(), l);
+			return px;
+		});
+	};
+	float most = room(row.subtitleText());
+	for (const std::string& other : row.otherSubtitles) most = std::max(most, room(other));
+	return most;
+}
+
 bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std::optional<Rect> view) {
 	using namespace settingsrows;
 	const bool enabled = row.isEnabled();
@@ -606,14 +631,17 @@ bool settingRow(Ui& ui, Id id, Rect r, const settingsrows::SettingRow& row, std:
 			? cachedText(oneLineCache, sPt, sw, sub, [&] { return std::vector<std::string>{ui.t.ellipsize(Font::Medium, sPt, sub, sw)}; })
 			: cachedText(lineCache, sPt * 8 + row.subtitleLines, sw, sub, [&] { return ui.t.wrap(Font::Medium, sPt, sub, sw, row.subtitleLines); });
 	const float titleH = (float)ui.t.lineHeight(Font::Bold, tPt), subH = (float)ui.t.lineHeight(Font::Medium, sPt);
-	const float block = titleH + (lines.empty() ? 0.0f : 2.0f + subH * (float)lines.size());
+	float glyphRoom = 0; // the lines with a tall button glyph are taller (M5 H6b)
+	for (const std::string& ln : lines) glyphRoom += 2.0f * (float)ui.t.bleed(Font::Medium, sPt, ln);
+	const float block = titleH + (lines.empty() ? 0.0f : 2.0f + subH * (float)lines.size() + glyphRoom);
 	float y = std::round(g.cy() - block / 2);
 	ui.t.draw(Font::Bold, tPt, title, tx, y, enabled ? theme::text : theme::muted);
 	y += titleH + 2;
 	if (warning && !lines.empty()) ui.g.icon(Icon::Warning, {tx, y + (subH - kWarnIcon) / 2, kWarnIcon, kWarnIcon}, theme::warn);
 	for (const std::string& ln : lines) {
-		ui.t.draw(Font::Medium, sPt, ln, tx + indent, y, warning ? theme::warn : theme::textMuted);
-		y += subH;
+		const float b = (float)ui.t.bleed(Font::Medium, sPt, ln);
+		ui.t.draw(Font::Medium, sPt, ln, tx + indent, y + b, warning ? theme::warn : theme::textMuted);
+		y += subH + 2 * b;
 	}
 
 	// Trailing control.

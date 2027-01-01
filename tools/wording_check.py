@@ -29,6 +29,8 @@ ALLOW = {
     ("src/install/ZipExtract.cpp", "encrypted"): "the failure detail of such an entry (log only); not a claim about the connection",
 }
 LITERAL = re.compile(r'"((?:\\.|[^"\\])*)"')
+# {btn:NAME} (M5 H6b) is a button's picture, not words.
+PLACEHOLDER = re.compile(r"\{btn:[A-Za-z0-9_]*\}")
 
 
 def strip_comment(line):
@@ -71,7 +73,7 @@ def main():
                 continue
             for m in LITERAL.finditer(line):
                 s = m.group(1); checked += 1
-                low = s.lower()
+                low = PLACEHOLDER.sub(" ", s).lower()
                 if (path, s) in ALLOW:
                     continue
                 for w in WORDS:
@@ -86,7 +88,7 @@ def main():
         for n, line in enumerate(lines, 1):
             checked += 1
             for w in WORDS:
-                if w in line.lower():
+                if w in PLACEHOLDER.sub(" ", line).lower():
                     bad.append("%s:%d: \"%s\" contains \"%s\"" % (path, n, line[:70], w))
     for b in bad:
         print(b)

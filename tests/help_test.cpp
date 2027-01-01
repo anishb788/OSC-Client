@@ -11,6 +11,7 @@
 
 #include "Check.h"
 #include "core/I18n.h"
+#include "gfx/GlyphText.h"
 #include "screens/HelpContent.h"
 #include "ui/HelpLayout.h"
 #include "ui/ScrollPane.h"
@@ -34,8 +35,7 @@ std::string allText(Topic t) {
 	for (const Block& b : topicBlocks(t)) s += b.text + "\n";
 	if (t == Topic::Controls)
 		for (const ControlRow& r : controlRows()) {
-			for (const std::string& c : r.wii) s += c + " ";
-			for (const std::string& c : r.classic) s += c + " ";
+			for (const std::string& c : r.buttons) s += c + " ";
 			s += r.action + "\n";
 		}
 	return s;
@@ -98,27 +98,31 @@ void testWording() {
 	                         "has no saved copy of the catalog", "queues the updates"})
 		CHECK((inst + tr).find(need) != std::string::npos);
 	for (const char* need : {"bgm.mp3", "apps/OpenShop/music", "200 tracks", "16 MB", "from 0 to 10", "Open Settings, then Music", "previous track",
-	                         "play or stop", "In order", "Shuffle", "Repeat one", "Press 1", "everything on the Music screen except Sound effects"})
-		CHECK(allText(Topic::Music).find(need) != std::string::npos);
+	                         "play or stop", "In order", "Shuffle", "Repeat one", "Press [1]", "everything on the Music screen except Sound effects"})
+		CHECK(glyphtext::plain(allText(Topic::Music)).find(need) != std::string::npos);
+	// M5 H6c: no button is named as a word. The sliders' "- or +" are the on-screen buttons of the Music screen.
+	for (int i = 0; i < kTopicCount; i++) {
+		std::string t;
+		for (const Block& b : topicBlocks((Topic)i)) t += b.text + "\n";
+		for (const char* named : {"press A", "A to ", " B ", "D-pad", "HOME", "Button 1", "button 1", "Press 1", "press 1"}) CHECK(t.find(named) == std::string::npos);
+	}
 	// No "..." or ellipsis character anywhere: the text is complete, never cut.
 	for (int i = 0; i < kTopicCount; i++) CHECK(allText((Topic)i).find("...") == std::string::npos);
 }
 
 void testControlsTable() {
-	CHECK(tr(kControlHeaderKeys[0]) == "Wii Remote" && tr(kControlHeaderKeys[1]) == "Classic Controller" && tr(kControlHeaderKeys[2]) == "Action");
+	CHECK(tr(kControlHeaderKeys[0]) == "Button" && tr(kControlHeaderKeys[1]) == "Action");
 	const auto& r = controlRows();
-	using V = std::vector<std::string>;
-	// What platform::poll maps on the Wii (Platform.cpp): A and Classic A confirm, B back, D-pads, + / - and Classic FULL_R / FULL_L = + / -, 1 = music
-	// (no Classic music button), HOME and Classic HOME = the exit menu.
+	// What platform::poll maps on the Wii (Platform.cpp): A confirms, B backs, the D-pad moves, + / - page, 1 = music, HOME = the exit menu.
+	// M5 H6c: the cells are glyphs, compared by their names.
 	CHECK(r.size() == 8);
-	CHECK(r[0].wii == V{"Point + A"} && r[0].classic == V{"A"} && r[0].action == "Select");
-	CHECK(r[1].wii == V{"D-pad"} && r[1].classic == V{"D-pad"});
-	CHECK(r[2].wii == V{"B"} && r[2].classic == V{"B"} && r[2].action == "Back");
-	CHECK(r[3].wii == V{"Hold B and drag Pointer"} && r[3].classic.empty() && r[3].action == "Scroll"); // M5 H5c: no pointer on the Classic
-	CHECK(r[4].wii == V{"+"} && r[4].classic == (V{"+", "R"}));
-	CHECK(r[5].wii == V{"-"} && r[5].classic == (V{"-", "L"}));
-	CHECK(r[6].wii == V{"1"} && r[6].classic.empty());
-	CHECK(r[7].wii == V{"HOME"} && r[7].classic == V{"HOME"});
+	const char* const buttons[8] = {"[Point] + [A]", "[D-pad]", "[B]", "Hold [B] and drag [Point]", "[+]", "[-]", "[1]", "[HOME]"};
+	const char* const actions[8] = {"Select", "Move between items", "Back", "Scroll", "Next page, or scroll down", "Previous page, or scroll up",
+	                                "Play or stop music", "Exit (it asks first)"};
+	for (size_t i = 0; i < 8; i++) {
+		CHECK(r[i].buttons.size() == 1 && glyphtext::plain(r[i].buttons[0]) == buttons[i] && r[i].action == actions[i]);
+		if (i != 0 && i != 3) CHECK(r[i].buttons[0].size() == glyphtext::kMarkBytes); // the glyph alone, no key cap round it
+	}
 }
 
 bool overlap(float a0, float a1, float b0, float b1) { return a0 < b1 - 0.01f && b0 < a1 - 0.01f; }
@@ -169,7 +173,8 @@ void testLayout(float width) {
 		for (const Rect& c : d.caps) CHECK(c.x >= 0 && c.right() <= width + 0.5f && c.bottom() <= d.height + 0.5f);
 		// Heights grow as the column narrows (more wrapping), and a taller topic scrolls in the card at 480 high (324 - 20 = 304).
 		const helplayout::Doc narrow = helplayout::build(topicBlocks((Topic)i), controlRows(), width * 0.8f, fakeWidth);
-		CHECK(narrow.height >= d.height - 0.01f);
+		// Not for Controls: a tall glyph makes its line taller, so a wrap that puts two of them on one line can be shorter.
+		if ((Topic)i != Topic::Controls) CHECK(narrow.height >= d.height - 0.01f);
 	}
 }
 
@@ -177,7 +182,7 @@ void testLayout(float width) {
 void testWrappedCapStacking(float width) {
 	const std::string longCap = "Hold B and drag Pointer until the list reaches the very end";
 	for (const std::vector<std::string>& cell : {std::vector<std::string>{longCap, "A"}, {longCap, longCap}, {"A", longCap, "B", "HOME"}}) {
-		const helplayout::Doc d = helplayout::build(topicBlocks(Topic::Controls), {{cell, {}, "Scroll"}, {{"A"}, {}, "Select"}}, width, fakeWidth);
+		const helplayout::Doc d = helplayout::build(topicBlocks(Topic::Controls), {{cell, "Scroll"}, {{"A"}, "Select"}}, width, fakeWidth);
 		CHECK(d.caps.size() == cell.size() + 1);
 		bool wrapped = false;
 		for (const Rect& c : d.caps) wrapped |= c.h > helplayout::capH();
@@ -194,15 +199,16 @@ void testWrappedCapStacking(float width) {
 void testScrollAndTable() {
 	const float w640 = 640 - 254 - 24 - 28 - scrollpane::kScrollGap;   // the card's text width at 640
 	const helplayout::Doc c = helplayout::build(topicBlocks(Topic::Controls), controlRows(), w640, fakeWidth);
-	CHECK(c.caps.size() >= 11);               // every button name has a key cap
+	CHECK(c.caps.empty());                    // every button is a glyph: no key caps
 	CHECK(c.rules.size() == 9);               // under the header and under each of the 8 rows
 	CHECK(c.height < 440);                    // the table topic is not much more than a screenful at 640x480 (it scrolls a little)
 	const helplayout::Doc t = helplayout::build(topicBlocks(Topic::Troubleshooting), controlRows(), w640, fakeWidth);
 	const helplayout::Doc i = helplayout::build(topicBlocks(Topic::Installing), controlRows(), w640, fakeWidth);
 	CHECK(t.height > 304 && i.height > 304);  // these two scroll
-	// A "None" run for the Classic's missing music button, and the "or" between two caps.
+	// A row with no button reads "None", and two buttons in one cell have "or" between them (no row of today's table does either; M5 12a may).
+	const helplayout::Doc other = helplayout::build({{helpcontent::BlockKind::Table, ""}}, {{{}, "Scroll"}, {{"+", "R"}, "Next"}}, w640, fakeWidth);
 	bool none = false, orRun = false;
-	for (const helplayout::Run& r : c.runs) { none |= r.text == "None"; orRun |= r.text == "or"; }
+	for (const helplayout::Run& r : other.runs) { none |= r.text == "None"; orRun |= r.text == "or"; }
 	CHECK(none && orRun);
 	// B in the card returns to the topics only with the D-pad; with the pointer in use B leaves (the card has focus just from hovering).
 	CHECK(helplayout::backReturnsToTopics(true, false));
@@ -214,7 +220,29 @@ void testScrollAndTable() {
 }
 } // namespace
 
+// M5 H6b: a glyph in Help gets no key cap, and a line holding a tall one is taller.
+void testGlyphLines() {
+	using helplayout::Style;
+	const std::string a = glyphtext::mark(glyphs::Button::A);
+	const std::vector<helpcontent::ControlRow> plain{{{"A"}, "Select"}}, glyph{{{a}, "Select"}};
+	const std::vector<Block> table{{helpcontent::BlockKind::Table, ""}};
+	const helplayout::Doc p = helplayout::build(table, plain, 340, fakeWidth), g = helplayout::build(table, glyph, 340, fakeWidth);
+	CHECK(p.caps.size() == 1 && g.caps.empty()); // the glyph is the button
+	const float need = (float)glyphtext::glyphLineHeight(a, helplayout::spec(Style::Cap).pt);
+	CHECK(need > helplayout::capH() && std::abs(g.height - p.height - (need - helplayout::capH())) <= 1.0f);
+	const std::vector<Block> para{{helpcontent::BlockKind::Para, "one\n" + a + "\nthree"}};
+	const helplayout::Doc d = helplayout::build(para, {}, 300, fakeWidth);
+	CHECK(d.runs.size() == 3);
+	if (d.runs.size() == 3) {
+		const float lh = helplayout::lineHeight(Style::Para), top = d.runs[1].y + lh / 2;
+		const float half = (float)glyphs::extent(glyphs::ControllerFamily::WiiRemote, glyphs::Button::A, helplayout::spec(Style::Para).pt).h / 2;
+		CHECK(top - half >= d.runs[0].y + lh && top + half <= d.runs[2].y); // the glyph overlaps neither neighbour
+		CHECK(d.runs[2].y - d.runs[0].y > 2 * lh);
+	}
+}
+
 int main() {
+	testGlyphLines();
 	testTopics();
 	testWording();
 	testControlsTable();

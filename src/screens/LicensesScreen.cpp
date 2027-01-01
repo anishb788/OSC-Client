@@ -18,6 +18,7 @@
 #include "gfx/Theme.h"
 #include "platform/Platform.h"
 #include "screens/LicenseContent.h"
+#include "ui/BarLayout.h"
 #include "ui/LicenseLayout.h"
 #include "ui/ScrollPane.h"
 #include "ui/Widgets.h"
@@ -121,7 +122,7 @@ public:
 			inContent_ = false;
 		}
 		if (scrolls)
-			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), platform::scrollHint(), {W - theme::margin - 320, H - theme::bottomBarH + 12, 320, 40}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), platform::scrollHint(), barlayout::rightHint(W, H, theme::margin, theme::bottomBarH, barlayout::kScrollHintW), theme::textMuted,
 			            Align::Right);
 		if (back) app.pop();
 	}

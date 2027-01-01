@@ -28,8 +28,6 @@ GLYPH_ASSET(asset_cursor_b_shadow);
 namespace glyphs {
 namespace {
 
-// The faces of the cursor pack's hand and B button, in their own px (glyph_test checks them against the images).
-constexpr int kHandW = 37, kHandH = 52, kBW = 36, kBH = 50;
 // The pack draws a shadow this far right of and below its image (Gfx::cursor does the same).
 constexpr int kShadowDx = 1, kShadowDy = 2;
 
@@ -105,33 +103,7 @@ SDL_Surface* underlaid(SDL_Surface* image, SDL_Surface* shadow, SDL_Rect& face) 
 	return out;
 }
 
-int faceHeight(Button button, int textPt) { return (int)std::lround((float)textHeight(textPt) * kSize[(int)button]); }
-
 } // namespace
-
-int textHeight(int textPt) { return 2 * (int)std::lround((float)textPt * 0.75f); }
-
-const char* glyphName(ControllerFamily, Button button) {
-	switch (button) {
-	case Button::Point: return "Point";
-	case Button::A: return "A";
-	case Button::B: return "B";
-	case Button::Plus: return "+";
-	case Button::Minus: return "-";
-	case Button::One: return "1";
-	case Button::Two: return "2";
-	case Button::Home: return "HOME";
-	case Button::DPad: return "D-pad";
-	}
-	return "";
-}
-
-Extent extent(ControllerFamily, Button button, int textPt) {
-	const int h = faceHeight(button, textPt);
-	if (button == Button::Point) return {(int)std::lround((float)h * kHandW / kHandH) + 1, h};
-	if (button == Button::B) return {(int)std::lround((float)h * kBW / kBH) + 1, h};
-	return {h + (int)std::lround((float)h * 0.08f), h};
-}
 
 bool Art::load() {
 	clear();

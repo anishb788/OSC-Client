@@ -51,6 +51,7 @@ struct SettingRow {
 	std::function<bool()> oneLine;           // true: the subtitle is cut with "..." at one line (a file name) instead of wrapping to two
 	std::vector<std::string> otherSubtitles; // the texts `subtitle` may switch to while the screen is up: the row is sized for the longest
 	int subtitleLines = 2;                   // the most lines the subtitle may take: 2, or 3 where Large text needs it (the screen sets it; rowHeight follows)
+	float glyphRoom = 0;                     // px the row grows by for the tall button glyphs in its subtitle (the screen sets it, settingRowGlyphRoom)
 	// Navigate:
 	std::function<void()> action;
 	bool ownPressSound = false;              // the press itself is silent: what `toggle` / `action` does makes the sound
@@ -76,7 +77,11 @@ struct SettingRow {
 // between the 56 px top bar and the 64 px bottom bar. With Large text (M4 9) rows are 90 tall, or 112 where the subtitle takes three lines.
 inline constexpr float kRowH = 76, kRowGap = 14, kFirstTop = 84, kBottomPad = 28;
 inline constexpr float kRowLargeH = 90, kRowLargeTallH = 112;
-inline float rowHeight(const SettingRow& r) { return !textsize::large() ? kRowH : r.subtitleLines > 2 ? kRowLargeTallH : kRowLargeH; }
+inline constexpr float kRowTallH = 96;                 // Normal text, three subtitle lines (a subtitle with a button glyph, M5 H6c)
+inline float rowHeight(const SettingRow& r) {
+	const bool tall = r.subtitleLines > 2;
+	return (textsize::large() ? tall ? kRowLargeTallH : kRowLargeH : tall ? kRowTallH : kRowH) + r.glyphRoom;
+}
 inline constexpr float kHeadingH = 26;                 // the heading's line, above the first row of a section that has one
 inline float headingHeight() { return textsize::box(kHeadingH, 30); }
 inline constexpr float kPadL = 20, kIconSlot = 44, kIconGap = 16, kPadR = 20;

@@ -6,6 +6,7 @@
 #include "gfx/Theme.h"
 #include "platform/Platform.h"
 #include "ui/Anim.h"
+#include "ui/BarLayout.h"
 #include "ui/HomeLayout.h"
 #include "ui/TopBarLayout.h"
 #include "ui/Widgets.h"
@@ -107,22 +108,23 @@ public:
 		// itself, right-aligned, only when background music exists.
 		const char* hint = audio::hasMusic() ? platform::musicToggleHint() : "";
 		float hintW = hint[0] ? (float)ui.t.width(Font::Medium, textsize::pt(Role::Hint), hint) : 0;
-		float left = m + 136, right = hint[0] ? W - m - hintW - 16 : W - m - 136;
+		const Rect credit = barlayout::homeCredit(W, H, m, theme::bottomBarH, hintW);
+		const float left = credit.x;
 		// The OSC API guidelines ask clients to credit the Open Shop Channel, the Open Shop Channel Team and Repository
 		// Manager visibly. Home is the screen that is always on show (the loading screen flashes by when the catalog
 		// comes from the SD cache), so all three are named here at every aspect: one line when it fits, otherwise
 		// two smaller lines. The music hint (4:3 is the tight case) never gets pushed out.
-		const float room = right - left;
+		const float room = credit.w;
 		const std::string_view one = tr("home.credit");
 		if (ui.t.width(Font::Medium, textsize::pt(Role::Hint), one) <= room) {
-			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), one, {left, by, room, 40}, theme::textMuted, Align::Center);
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), one, credit, theme::textMuted, Align::Center);
 		} else {
 			ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), tr("home.credit_line1"), {left, by + textsize::box(2, 0), room, textsize::box(18, 20)}, theme::textMuted,
 			            Align::Center);
 			ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), tr("home.credit_line2"), {left, by + 20, room, textsize::box(18, 20)}, theme::textMuted,
 			            Align::Center);
 		}
-		if (hint[0]) ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), hint, {W - m - hintW - 2, by, hintW + 2, 40}, theme::textMuted, Align::Right);
+		if (hint[0]) ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), hint, barlayout::homeMusicHint(W, H, m, theme::bottomBarH, hintW), theme::textMuted, Align::Right);
 	}
 
 private:

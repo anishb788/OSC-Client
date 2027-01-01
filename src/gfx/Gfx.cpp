@@ -103,7 +103,8 @@ bool Gfx::init(bool widescreen, int pcWindowScale) {
 void Gfx::shutdown() {
 	for (auto& [k, t] : circles) SDL_DestroyTexture(t);
 	for (auto& [k, t] : icons) SDL_DestroyTexture(t);
-	for (auto& [k, g] : glyphs_) SDL_DestroyTexture(g.tex);
+	for (auto& [k, g] : glyphs_)
+		if (g.tex) SDL_DestroyTexture(g.tex);
 	circles.clear();
 	icons.clear();
 	glyphs_.clear();
@@ -137,27 +138,44 @@ void Gfx::endFrame() {
 
 void Gfx::loadGlyphs() {
 	if (!glyphArt_.load()) LOG("Glyphs: not every picture loaded");
+	std::erase_if(glyphs_, [](const auto& e) { return e.second.tex == nullptr; }); // new pictures: the failures are tried again
 }
 
-bool Gfx::glyph(glyphs::ControllerFamily family, glyphs::Button button, int textPt, float x, float y) {
+const Gfx::GlyphTex* Gfx::glyphTexture(glyphs::ControllerFamily family, glyphs::Button button, int textPt) {
 	const int key = ((int)family * glyphs::kButtons + (int)button) * 1000 + textPt;
 	auto it = glyphs_.find(key);
 	if (it == glyphs_.end()) {
+		// A failure is kept too (a null texture): it is not tried again on every measure and draw, and text writes the button's name every time.
+		GlyphTex made{nullptr, 0, 0, 0, 0};
 		const glyphs::Picture p = glyphArt_.rasterize(family, button, textPt, sx);
-		if (!p.surface) return false;
-		SDL_Texture* t = SDL_CreateTextureFromSurface(r, p.surface);
-		const GlyphTex made{t, p.surface->w, p.surface->h, p.faceX, p.faceY};
-		SDL_FreeSurface(p.surface);
-		if (!t) return false;
-		SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+		if (p.surface) {
+			made = {SDL_CreateTextureFromSurface(r, p.surface), p.surface->w, p.surface->h, p.faceX, p.faceY};
+			SDL_FreeSurface(p.surface);
+		}
+		if (made.tex) SDL_SetTextureBlendMode(made.tex, SDL_BLENDMODE_BLEND);
+		else LOG("Glyph %s at %d pt: no texture (%s); its name is written instead", glyphs::glyphName(family, button), textPt, SDL_GetError());
 		it = glyphs_.emplace(key, made).first;
 	}
-	const GlyphTex& g = it->second;
-	SDL_SetTextureAlphaMod(g.tex, faded({255, 255, 255}).a);
+	return it->second.tex ? &it->second : nullptr;
+}
+
+void Gfx::copyGlyph(const GlyphTex& g, float x, float y, int ox, int oy, Uint8 alpha) {
+	SDL_SetTextureAlphaMod(g.tex, alpha);
 	// Already at output size: copied 1:1 on whole pixels.
-	const SDL_Rect dst{(int)std::lround(x * sx) + offX() - g.faceX, (int)std::lround(y) + offY() - g.faceY, g.w, g.h};
+	const SDL_Rect dst{(int)std::lround(x * sx) + ox - g.faceX, (int)std::lround(y) + oy - g.faceY, g.w, g.h};
 	SDL_RenderCopy(r, g.tex, nullptr, &dst);
-	return true;
+}
+
+bool Gfx::glyph(glyphs::ControllerFamily family, glyphs::Button button, int textPt, float x, float y) {
+	const GlyphTex* g = glyphTexture(family, button, textPt);
+	if (g) copyGlyph(*g, x, y, offX(), offY(), faded({255, 255, 255}).a);
+	return g != nullptr;
+}
+
+bool Gfx::hasGlyph(glyphs::ControllerFamily family, glyphs::Button button, int textPt) { return glyphTexture(family, button, textPt) != nullptr; }
+
+void Gfx::paintGlyph(glyphs::ControllerFamily family, glyphs::Button button, int textPt, float x, float y, float dx, float dy, Uint8 alpha) {
+	if (const GlyphTex* g = glyphTexture(family, button, textPt)) copyGlyph(*g, x, y, (int)std::lround(dx * sx), (int)std::lround(dy), alpha);
 }
 
 void Gfx::background() { drawTexture(bgTex, {0, 0, (float)W, (float)H}); }

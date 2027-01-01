@@ -32,7 +32,7 @@ enum class Icon { ChevronLeft, ChevronRight, Search, Download, Warning, Note, Cl
 	// M5 H1a, the bold glyphs of the square top-bar buttons: Refresh and Settings (Downloads keeps Download).
 	SquareRefresh, SquareSettings };
 
-class Gfx {
+class Gfx : public glyphs::Painter {
 public:
 	bool init(bool widescreen, int pcWindowScale);
 	void shutdown();
@@ -94,9 +94,18 @@ public:
 	// M5 H6a: a button glyph with its face's top left at (x, y): the box of glyphs::extent(). Its texture is made the first time it is
 	// drawn at a size, then kept.
 	bool glyph(glyphs::ControllerFamily family, glyphs::Button button, int textPt, float x, float y);
+	// The same for a glyph inside a line of text (gfx/Text), which carries its own offset and alpha in place of `mod`.
+	bool hasGlyph(glyphs::ControllerFamily family, glyphs::Button button, int textPt) override;
+	void paintGlyph(glyphs::ControllerFamily family, glyphs::Button button, int textPt, float x, float y, float dx, float dy, Uint8 alpha) override;
 	// Decodes the glyph pictures. init() does it once; public for the host test.
 	void loadGlyphs();
-	int glyphTextures() const { return (int)glyphs_.size(); }
+	int glyphTextures() const { return (int)glyphs_.size() - glyphFailures(); }
+	// The glyphs whose texture could not be made: each is remembered until the pictures are loaded again.
+	int glyphFailures() const {
+		int n = 0;
+		for (const auto& [k, g] : glyphs_) n += g.tex == nullptr;
+		return n;
+	}
 	void spinner(float cx, float cy, float radius, double time, Color c);
 	void background();
 
@@ -127,6 +136,7 @@ private:
 	int offY() const { return (int)std::lround(mod.dy); }
 	Color faded(Color c) const { return mod.alpha < 1.0f ? c.withAlpha(std::max(0.0f, mod.alpha)) : c; }
 	SDL_FRect map(Rect rc) const { return {rc.x * sx + (float)offX(), rc.y + (float)offY(), rc.w * sx, rc.h}; }
+	struct GlyphTex { SDL_Texture* tex; int w, h, faceX, faceY; };
 	SDL_Texture* circleTexture(int radius);
 	SDL_Texture* iconTexture(Icon kind, int size);
 
@@ -137,7 +147,8 @@ private:
 	float sx = 1.0f;
 	std::unordered_map<int, SDL_Texture*> circles;
 	std::unordered_map<int, SDL_Texture*> icons;
-	struct GlyphTex { SDL_Texture* tex; int w, h, faceX, faceY; };
+	const GlyphTex* glyphTexture(glyphs::ControllerFamily family, glyphs::Button button, int textPt); // made once; null if it can't be
+	void copyGlyph(const GlyphTex& g, float x, float y, int ox, int oy, Uint8 alpha);
 	glyphs::Art glyphArt_;
 	std::unordered_map<int, GlyphTex> glyphs_; // by button and text size
 	SDL_Texture* bgTex = nullptr;

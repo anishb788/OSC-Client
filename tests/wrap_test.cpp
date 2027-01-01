@@ -5,6 +5,7 @@
 
 #include <algorithm>
 
+#include "gfx/GlyphText.h"
 #include "gfx/TextRuns.h"
 #include "gfx/Wrap.h"
 
@@ -248,7 +249,19 @@ static void testKinsoku() {
 	CHECK((wrapAll("abc(defg", 40) == V{"abc(", "defg"}));
 }
 
+// M5 H6b: a button's mark is one character to the wrapper (25 px in this fake font), so it is never split.
+static void testButtonMarks() {
+	const std::string a = glyphtext::mark(glyphs::Button::A);
+	CHECK((wrapAll("Press " + a + " now", 100) == std::vector<std::string>{"Press " /* 60 */ + a, "now"}));
+	CHECK((wrapAll(a + " starts and ends " + a, 75) == std::vector<std::string>{a, "starts", "and", "ends " + a})); // at a line start and end
+	const auto l = wrapAll(a + a + a + a + a, 60); // a word too wide: broken between the glyphs, two per line
+	CHECK((l == std::vector<std::string>{a + a, a + a, a}));
+	CHECK((wrapAll("abc" + a, 40) == std::vector<std::string>{"abc", a}));
+	CHECK((wrapAll(a, 10) == std::vector<std::string>{a})); // wider than the line: still whole
+}
+
 int main() {
+	testButtonMarks();
 	testKinsoku();
 	testRuns();
 	testMeasureWhole();

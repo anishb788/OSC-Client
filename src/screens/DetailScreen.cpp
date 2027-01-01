@@ -5,12 +5,14 @@
 #include "audio/Audio.h"
 #include "core/I18n.h"
 #include "core/Log.h"
+#include "gfx/GlyphText.h"
 #include "gfx/TextSize.h"
 #include "gfx/Theme.h"
 #include "gfx/Wrap.h"
 #include "install/Messages.h"
 #include "install/ProgressText.h"
 #include "platform/Platform.h"
+#include "ui/BarLayout.h"
 #include "ui/DetailFocus.h"
 #include "ui/DetailLayout.h"
 #include "ui/ScrollPane.h"
@@ -73,7 +75,7 @@ public:
 			               {.style = Pill::Normal, .icon = Icon::Trash, .fontSize = textsize::pt(Role::Emphasis), .iconColor = kDeleteRed, .labelColor = kDeleteRed}))
 				app.requestDelete({a.slug, a.name, "", true, a.uncompressedSize ? formatSize(a.uncompressedSize) : std::string()});
 			if (cancelledAsk && !ui.pointerMode()) ui.setFocus(delId); // a cancelled Delete question puts the focus back here
-			const std::string where = std::string(install::deviceId(app.appsDevice())) + ":/apps/" + (ia->facts.dirs.empty() ? ia->dir : ia->facts.dirs[0]) +
+			const std::string where = std::string(install::deviceId(app.appsDevice())) + ":/apps/" + glyphtext::shownDir(ia->facts.dirs.empty() ? ia->dir : ia->facts.dirs[0]) +
 			                          (ia->facts.dirs.size() > 1 ? " +" + std::to_string(ia->facts.dirs.size() - 1) : std::string()) +
 			                          (a.uncompressedSize ? " · " + formatSize(a.uncompressedSize) : std::string());
 			const Rect wr{m, block.whereY, lw, block.lineH};
@@ -192,11 +194,11 @@ public:
 		if (backButton(ui)) app.pop();
 		// The scroll hint wins over "Next in queue".
 		if (canScroll) {
-			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), tr("detail.scroll_hint"), {W - m - 260, H - theme::bottomBarH + 12, 260, 40}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), tr("detail.scroll_hint"), barlayout::rightHint(W, H, m, theme::bottomBarH, barlayout::kDetailHintW), theme::textMuted,
 			            Align::Right);
 		} else if (const install::JobView* next = nextInLine(app)) {
 			const float x0 = m + 132 + 24, w = W - m - x0;
-			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), trf("detail.next_in_queue", {next->name}), {x0, H - theme::bottomBarH + 12, w, 40}, theme::textMuted,
+			ui.t.drawIn(Font::Medium, textsize::pt(Role::Hint), trf("detail.next_in_queue", {glyphtext::shownDir(next->name)}), {x0, H - theme::bottomBarH + 12, w, 40}, theme::textMuted,
 			            Align::Right);
 		}
 	}
@@ -265,7 +267,7 @@ private:
 		if (const install::InstalledApp* ia = ix.find(a.slug)) {
 			if (ia->leftover) { // only the user's own files are left in the folder (a partial Delete): not installed, so no Update; Reinstall
 				in.index = install::PrimaryInput::Index::Leftover;
-				in.leftoverPath = std::string(install::deviceId(app.appsDevice())) + ":/apps/" + ia->dir;
+				in.leftoverPath = std::string(install::deviceId(app.appsDevice())) + ":/apps/" + glyphtext::shownDir(ia->dir);
 			} else {
 				in.index = ia->status == install::AppStatus::UpdateAvailable && ix.ownershipKnown() ? install::PrimaryInput::Index::UpdateAvailable
 				                                                                                    : install::PrimaryInput::Index::Current;

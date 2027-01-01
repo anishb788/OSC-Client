@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "install/ProgressText.h"
 
+#include "gfx/GlyphText.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -119,7 +121,7 @@ SnapshotPick pickFromSnapshot(const JobSnapshot& snap, const std::string& slug) 
 		if (active->position > 0)
 			for (const JobView& v : snap.line)
 				if (!v.internal && v.position == active->position - 1) {
-					j.aheadName = v.name;
+					j.aheadName = glyphtext::shownDir(v.name);
 					break;
 				}
 		return p;
@@ -414,7 +416,7 @@ void finishedRow(DlRow& r, const JobView& v, const DlContext& ctx, const JobSnap
 		if (v.kind == JobKind::Delete) {
 			r.result = DlResult::Deleted;
 			r.status = "Deleted";
-			if (!v.dir.empty()) r.tail = "your own files are still in " + where + v.dir;
+			if (!v.dir.empty()) r.tail = "your own files are still in " + where + glyphtext::shownDir(v.dir);
 		} else if (v.kind == JobKind::Update) {
 			r.result = DlResult::Updated;
 			r.status = "Updated";
@@ -424,7 +426,7 @@ void finishedRow(DlRow& r, const JobView& v, const DlContext& ctx, const JobSnap
 		} else {
 			r.result = DlResult::Installed;
 			r.status = "Installed";
-			if (!v.dir.empty()) r.tail = where + v.dir;
+			if (!v.dir.empty()) r.tail = where + glyphtext::shownDir(v.dir);
 			if (!v.replaced.empty()) r.tail = (r.tail.empty() ? "" : r.tail + ", ") + lowerFirst(replacedLine(v.replaced)); // "Replaced " is 9 characters
 		}
 		return;

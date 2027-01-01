@@ -5,9 +5,12 @@
 // and dependency-free so the Detail label (ProgressText) and the "updated" toast (Toasts) share one rule with no extra link deps.
 #include <string>
 
+#include "gfx/GlyphText.h"
+
 namespace install {
 
-inline std::string versionLabel(const std::string& version) {
+inline std::string versionLabel(const std::string& raw) {
+	const std::string version = glyphtext::stripReserved(raw); // it can come from a record on the card: no button marks (M5 H6b)
 	size_t b = 0, e = version.size();
 	while (b < e && (version[b] == ' ' || version[b] == '\t')) b++;
 	while (e > b && (version[e - 1] == ' ' || version[e - 1] == '\t')) e--;

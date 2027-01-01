@@ -17,8 +17,9 @@ MD5 the catalog gives; the MD5 detects a damaged or truncated download, it does 
 ## Features so far
 
 - Shop-style UI: white surfaces, light-blue accents, rounded pill buttons, fade-through-white
-  transitions, hover sounds, Wii Remote pointer cursor. Sounds are synthesized in code; artwork is drawn in code except
-  the pointer images, which are from Wii Homebrew Cursors by drmr (see Credits). No Nintendo assets are used.
+  transitions, hover sounds, Wii Remote pointer cursor. Sounds are synthesized in code. Artwork is drawn in code,
+  except the button glyphs, made by the project owner, and the pointer and B button images, which are from Wii Homebrew
+  Cursors by drmr and are used for both the cursor and their glyphs (see Credits). No Nintendo assets are used.
 - **Live catalog** at startup, cached on the SD card (1 hour before it is fetched again). Without
   network, the cached catalog is shown with an "Offline" indicator and its date; without a cache either,
   an error screen offers Retry and Exit.

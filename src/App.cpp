@@ -409,11 +409,12 @@ void App::openDevStartScreen() {
 	else if (which == "dialog") quitPrompt();
 #ifdef OPENSHOP_DEBUGTOOLS
 	else if (which == "widgets") stack.push_back(makeWidgetsPreviewScreen());
+	else if (which == "glyphs") stack.push_back(makeGlyphsScreen());
 	else if (which == "sfxtest") stack.push_back(makeSfxTestScreen(opts.sfxDemo));
 	else if (which == "settingsend") stack.push_back(makeSettingsScreen(*this, SettingsStart::End));
 	else if (which == "settingsreset") stack.push_back(makeSettingsScreen(*this, SettingsStart::Reset));
 #endif
-	else LOG("Unknown start screen '%s' (home, search, list, detail, detail:<slug>, downloads, myapps, settings, music, musicpicker, help, credits, licenses, dialog; debug builds also widgets, settingsend, settingsreset, sfxtest)", which.c_str());
+	else LOG("Unknown start screen '%s' (home, search, list, detail, detail:<slug>, downloads, myapps, settings, music, musicpicker, help, credits, licenses, dialog; debug builds also widgets, glyphs, settingsend, settingsreset, sfxtest)", which.c_str());
 }
 
 // The exit steps (Increment 16, the red-screen hunt). In a DEBUGTOOLS build every step is logged BEFORE it runs and the line is on the card

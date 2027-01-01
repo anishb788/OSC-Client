@@ -170,7 +170,7 @@ BuildInfo.o: BuildInfo.cpp $(filter-out BuildInfo.o,$(OFILES)) $(FLAGS_STAMP) .b
 
 # .incbin'd assets are not seen by the compiler's dependency tracking.
 assets.o : $(wildcard $(ROOTDIR)/assets/fonts/*.ttf) $(ROOTDIR)/assets/fonts/OFL.txt $(ROOTDIR)/LICENSE $(ROOTDIR)/THIRD_PARTY_NOTICES.txt \
-	$(wildcard $(ROOTDIR)/assets/cursors/*.png)
+	$(wildcard $(ROOTDIR)/assets/cursors/*.png) $(wildcard $(ROOTDIR)/assets/glyphs/*.png)
 
 #---------------------------------------------------------------------------------
 # This rule links in binary data with the .jpg extension

@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "core/Types.h"
+#include "gfx/Glyphs.h"
 #include "gfx/Theme.h"
 
 enum class Icon { ChevronLeft, ChevronRight, Search, Download, Warning, Note, Close, Refresh,
@@ -90,6 +91,12 @@ public:
 		cursors[shape][0] = {};
 	}
 	int cursorTextures() const { return cursorsMade; } // textures loadCursors has created; drawing creates none
+	// M5 H6a: a button glyph with its face's top left at (x, y): the box of glyphs::extent(). Its texture is made the first time it is
+	// drawn at a size, then kept.
+	bool glyph(glyphs::ControllerFamily family, glyphs::Button button, int textPt, float x, float y);
+	// Decodes the glyph pictures. init() does it once; public for the host test.
+	void loadGlyphs();
+	int glyphTextures() const { return (int)glyphs_.size(); }
 	void spinner(float cx, float cy, float radius, double time, Color c);
 	void background();
 
@@ -130,6 +137,9 @@ private:
 	float sx = 1.0f;
 	std::unordered_map<int, SDL_Texture*> circles;
 	std::unordered_map<int, SDL_Texture*> icons;
+	struct GlyphTex { SDL_Texture* tex; int w, h, faceX, faceY; };
+	glyphs::Art glyphArt_;
+	std::unordered_map<int, GlyphTex> glyphs_; // by button and text size
 	SDL_Texture* bgTex = nullptr;
 	struct Cursor { SDL_Texture* tex = nullptr; int hotX = 0, hotY = 0, w = 0, h = 0; };
 	Cursor cursors[2][2]; // [hand, B button][image, shadow]

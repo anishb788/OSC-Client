@@ -9,7 +9,7 @@
 #   ./dev clean               remove build output
 #
 #   run / watch / pc / watch-pc accept dev options, in any order, before any other arguments:
-#     --screen <home|search|list|detail|detail:<slug>|downloads|myapps|settings|music|musicpicker|help|credits|licenses|dialog|widgets|settingsend|settingsreset|sfxtest>   start directly on that screen (detail opens the featured app; detail:<slug> opens that app, e.g. detail:Eject_DVD; settingsend = Settings scrolled to the end, settingsreset = with the Reset question, sfxtest = the sound-test screen (M5 H15a), all building the DEBUGTOOLS variant)
+#     --screen <home|search|list|detail|detail:<slug>|downloads|myapps|settings|music|musicpicker|help|credits|licenses|dialog|widgets|glyphs|settingsend|settingsreset|sfxtest>   start directly on that screen (detail opens the featured app; detail:<slug> opens that app, e.g. detail:Eject_DVD; settingsend = Settings scrolled to the end, settingsreset = with the Reset question, sfxtest = the sound-test screen (M5 H15a), glyphs = the button glyphs (M5 H6a), all building the DEBUGTOOLS variant)
 #     --mock                                      use the compiled-in mock catalog
 #     --offline                                   use the cache only, no network
 #     --refresh                                   ignore the cache TTL
@@ -123,7 +123,7 @@ SD_DIR="$ROOT/sdcard"
 DOLPHIN_DIR="$ROOT/.dolphin"
 DOLPHIN_SYNC_DIR="$DOLPHIN_DIR/sdcard"
 APP_DIR="$SD_DIR/apps/$TARGET"
-SCREENS=(home search list detail downloads myapps settings music musicpicker help credits licenses dialog widgets settingsend settingsreset sfxtest)
+SCREENS=(home search list detail downloads myapps settings music musicpicker help credits licenses dialog widgets glyphs settingsend settingsreset sfxtest)
 
 c_info=$'\e[1;36m'; c_ok=$'\e[1;32m'; c_err=$'\e[1;31m'; c_off=$'\e[0m'
 info() { echo "${c_info}==>${c_off} $*"; }
@@ -160,7 +160,7 @@ dkp() {
 # when DEBUGTOOLS changes, so the next plain ./dev run builds the normal variant again.
 probe_make_args() {
 	PROBE_ARGS=()
-	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_REPLACEANSWER" ]] || [[ "$OPT_INSTALL" == *,* ]] || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )) || (( OPT_ANIMDEMO )) || (( OPT_SFXDEMO )) || [[ "$START_SCREEN" == sfxtest || "$START_SCREEN" == widgets || "$START_SCREEN" == settingsend || "$START_SCREEN" == settingsreset ]] || [[ -n "$OPT_QUITAFTER$OPT_CLOSEAFTER$OPT_RESETAFTER$OPT_POWEROFFAFTER$OPT_TRIGGERAT$OPT_EXITCANCEL$OPT_COMMITDELAYMS$OPT_COMMITWAITMS$OPT_EXITWATCH$OPT_EXITTEST$OPT_EXITPROBEHOLD$OPT_TILT$OPT_MUSICDEMO$OPT_TESTTEXT$OPT_LANG" ]]; then
+	if [[ -n "$OPT_COMMITPROBE" ]] || (( OPT_CLAIMPROBE )) || [[ -n "$OPT_UNDECLARED" ]] || [[ -n "$OPT_STALEMD5" ]] || [[ -n "$OPT_DELETE" ]] || [[ -n "$OPT_DELETESTEPMS" ]] || [[ -n "$OPT_DELETEABORT" ]] || (( OPT_DEVJOBASK )) || [[ -n "$OPT_REPLACEANSWER" ]] || [[ "$OPT_INSTALL" == *,* ]] || [[ -n "$OPT_CONSOLE" ]] || (( OPT_UPDATEALL )) || (( OPT_ANIMDEMO )) || (( OPT_SFXDEMO )) || [[ "$START_SCREEN" == sfxtest || "$START_SCREEN" == widgets || "$START_SCREEN" == glyphs || "$START_SCREEN" == settingsend || "$START_SCREEN" == settingsreset ]] || [[ -n "$OPT_QUITAFTER$OPT_CLOSEAFTER$OPT_RESETAFTER$OPT_POWEROFFAFTER$OPT_TRIGGERAT$OPT_EXITCANCEL$OPT_COMMITDELAYMS$OPT_COMMITWAITMS$OPT_EXITWATCH$OPT_EXITTEST$OPT_EXITPROBEHOLD$OPT_TILT$OPT_MUSICDEMO$OPT_TESTTEXT$OPT_LANG" ]]; then
 		case " $* " in *" DEBUGTOOLS="*) ;; *) PROBE_ARGS=(DEBUGTOOLS=1) ;; esac
 	fi
 }

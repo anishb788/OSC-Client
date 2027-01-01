@@ -423,6 +423,52 @@ void testArrow(float sx) {
 	CHECK(Canvas::same(down.at(px(100), 60), theme::text) && down.bg(px(92), 60) && down.bg(px(108), 60));
 }
 
+// M5 H6a: a glyph lands with its face on the box, on either squeeze, moves and fades with `mod`, and its texture is made once.
+void testGlyph(float sx) {
+	constexpr auto kRemote = glyphs::ControllerFamily::WiiRemote;
+	constexpr auto kHome = glyphs::Button::Home;
+	Canvas c(sx);
+	CHECK(!c.g.glyph(kRemote, kHome, 13, 40, 40)); // not loaded: says so and draws nothing
+	CHECK(c.g.glyphTextures() == 0 && c.strays(0, 0, 0, 0) == 0);
+	c.g.loadGlyphs();
+	const glyphs::Extent e = glyphs::extent(kRemote, kHome, 13);
+	for (int i = 0; i < 2; i++) CHECK(c.g.glyph(kRemote, kHome, 13, 40, 40));
+	CHECK(c.g.glyphTextures() == 1);
+	const int x0 = (int)std::lround(40 * sx), w = (int)std::lround((float)e.h * sx); // HOME's face is square
+	CHECK(!c.bg(x0 + w / 2, 40 + e.h / 2) && !c.bg(x0 + w / 2, 41));
+	CHECK(c.strays(x0 - 2, 38, x0 + w + 5, 40 + e.h + 5) == 0);
+
+	// Every solid pixel of the picture is where the face's position puts it.
+	glyphs::Art art;
+	CHECK(art.load());
+	const glyphs::Picture p = art.rasterize(kRemote, kHome, 13, sx);
+	CHECK(p.surface != nullptr);
+	if (!p.surface) return;
+	CHECK(p.faceX > 0 && p.faceY > 0); // or leaving them out of the draw would not show
+	// Pixels that differ from the picture drawn with its face's top left at (fx, fy) at this opacity.
+	auto misplaced = [&](int fx, int fy, float opacity) {
+		int solid = 0, wrong = 0;
+		for (int y = 0; y < p.surface->h; y++)
+			for (int x = 0; x < p.surface->w; x++) {
+				const Uint8* s = (const Uint8*)p.surface->pixels + y * p.surface->pitch + x * 4;
+				if (s[3] != 255) continue;
+				solid++;
+				auto mix = [&](int over, int under) { return (Uint8)std::lround((float)over * opacity + (float)under * (1 - opacity)); };
+				const Color want{mix(s[0], kBg.r), mix(s[1], kBg.g), mix(s[2], kBg.b)};
+				if (!Canvas::same(c.at(fx - p.faceX + x, fy - p.faceY + y), want)) wrong++;
+			}
+		return solid ? wrong : -1;
+	};
+	CHECK(misplaced(x0, 40, 1.0f) == 0);
+
+	c.clear();
+	c.g.mod = {30, 10, 0.5f};
+	CHECK(c.g.glyph(kRemote, kHome, 13, 40, 40));
+	c.g.mod = {};
+	CHECK(misplaced(x0 + (int)std::lround(30 * sx), 50, 0.5f) == 0);
+	SDL_FreeSurface(p.surface);
+}
+
 int main() {
 	setenv("SDL_VIDEODRIVER", "dummy", 0);
 	if (SDL_Init(SDL_INIT_VIDEO) != 0) {
@@ -442,6 +488,7 @@ int main() {
 		testTiltedCursor(sx);
 		testCursorFallback(sx);
 		testArrow(sx);
+		testGlyph(sx);
 	}
 	SDL_Quit();
 	if (failures) {

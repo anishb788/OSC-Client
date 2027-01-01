@@ -83,7 +83,7 @@ $(BUILD)/%.o: %.c $(STAMP)
 	$(CC) $(CFLAGS_C) -c $< -o $@
 
 $(BUILD)/src/assets.o: src/assets.S $(wildcard assets/fonts/*.ttf) assets/fonts/OFL.txt LICENSE THIRD_PARTY_NOTICES.txt \
-	$(wildcard assets/cursors/*.png)
+	$(wildcard assets/cursors/*.png) $(wildcard assets/glyphs/*.png)
 	@mkdir -p $(dir $@)
 	$(CXX) $(ASFLAGS) -c $< -o $@
 
@@ -119,7 +119,7 @@ I18NSRCS := src/core/I18n.cpp src/core/I18nStrings.cpp src/core/Ini.cpp
 
 # name -> sources (tests/<name>.cpp is added automatically) and extra link libraries.
 TESTS := catalog_test core_test topbar_test layout_test http_parse_test http_transfer_test http_posix_test worker_test \
-         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey toasts_test delete_test ui_test refresh_test quit_test perfphase_test widget_test debuglog_test settings_test settings_rows_test help_test credits_test license_test diag_test music_test player_test i18n_test synth_test
+         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey toasts_test delete_test ui_test refresh_test quit_test perfphase_test widget_test debuglog_test settings_test settings_rows_test help_test credits_test license_test diag_test music_test player_test i18n_test synth_test glyph_test
 SRCS_catalog_test        := src/catalog/Catalog.cpp src/core/NameRules.cpp src/install/Rules.cpp src/catalog/ArchiveUrl.cpp src/catalog/MockCatalog.cpp
 SRCS_core_test           := src/core/DevOptions.cpp
 # M3 Increment 16: the pending-quit state machine (header only) and the dev exit options.
@@ -127,7 +127,7 @@ SRCS_quit_test           := src/core/DevOptions.cpp
 # M3 Increment 18 Part 4: perf=1's per-phase frame timing (header only).
 SRCS_perfphase_test      :=
 # Increment 18 Part 4: the real Text cache and the widgets' hover widths on a software renderer (the fonts come from assets.o, built by the app's own rule).
-SRCS_widget_test         := src/screens/CreditsContent.cpp src/screens/HelpContent.cpp src/ui/CreditsLayout.cpp src/screens/LicenseContent.cpp src/ui/LicenseLayout.cpp src/ui/Widgets.cpp src/ui/DetailLayout.cpp src/ui/DialogLayout.cpp src/install/ProgressText.cpp src/ui/SettingsRows.cpp src/ui/PlayerModel.cpp src/ui/Ui.cpp src/ui/Toasts.cpp src/install/JobQueue.cpp src/gfx/Text.cpp src/gfx/Gfx.cpp src/install/Messages.cpp src/install/Rules.cpp src/install/AppsDevice.cpp src/core/FileUtil.cpp $(SETTINGSSRCS) src/core/NameRules.cpp src/catalog/Catalog.cpp $(ICONSRCS)
+SRCS_widget_test         := src/screens/CreditsContent.cpp src/screens/HelpContent.cpp src/ui/CreditsLayout.cpp src/screens/LicenseContent.cpp src/ui/LicenseLayout.cpp src/ui/Widgets.cpp src/ui/DetailLayout.cpp src/ui/DialogLayout.cpp src/install/ProgressText.cpp src/ui/SettingsRows.cpp src/ui/PlayerModel.cpp src/ui/Ui.cpp src/ui/Toasts.cpp src/install/JobQueue.cpp src/gfx/Text.cpp src/gfx/Gfx.cpp src/gfx/Glyphs.cpp src/install/Messages.cpp src/install/Rules.cpp src/install/AppsDevice.cpp src/core/FileUtil.cpp $(SETTINGSSRCS) src/core/NameRules.cpp src/catalog/Catalog.cpp $(ICONSRCS)
 LIBS_widget_test         := $(SDLLIBS) $(shell pkg-config --libs SDL2_image) -lSDL2_ttf -lz -lm
 # The debug log's hold mode (DebugLog.cpp is compiled with -DOPENSHOP_DEBUGTOOLS for this one test only).
 # M4 Increments 2 and 2b: the debug overlay's lines and the frame cap (pure).
@@ -165,13 +165,16 @@ LIBS_netloader_test      := $(SDLLIBS) $(JANSSONLIBS)
 SRCS_cache_test          := src/catalog/CatalogCache.cpp src/core/FileUtil.cpp src/catalog/OscApi.cpp src/catalog/Catalog.cpp src/core/NameRules.cpp src/install/Rules.cpp src/catalog/ArchiveUrl.cpp
 LIBS_cache_test          := $(JANSSONLIBS)
 SRCS_wrap_test           :=
+# M5 H6a: the button glyphs, from the embedded images (surfaces only).
+SRCS_glyph_test          := src/gfx/Glyphs.cpp
+LIBS_glyph_test          := $(SDLLIBS) $(shell pkg-config --libs SDL2_image) -lm
 # M4 Increment 16: lookup, substitution, lang files, the formatters and Search's case folding.
 SRCS_i18n_test           := src/catalog/Catalog.cpp src/core/NameRules.cpp src/install/Rules.cpp src/catalog/ArchiveUrl.cpp
 # Dev tool, built by `make test` but not run (it needs a URL). See the header comment in the file.
 SRCS_httpget             := src/net/Worker.cpp $(NETSRCS)
 LIBS_httpget             := $(SDLLIBS)
 # The one test that draws: the button helpers into a software renderer (no window, no display).
-SRCS_gfx_test            := src/gfx/Gfx.cpp
+SRCS_gfx_test            := src/gfx/Gfx.cpp src/gfx/Glyphs.cpp
 LIBS_gfx_test            := $(SDLLIBS) $(shell pkg-config --libs SDL2_image) -lm
 # Real icons: PNG validation, the SD icon store, the IconCache against a real worker and a loopback server.
 SRCS_icon_test           := $(ICONSRCS)
@@ -224,6 +227,7 @@ $(foreach t,$(TESTS),$(eval $(call TESTRULE,$(t))))
 $(BUILD)/tests/widget_test: $(BUILD)/src/assets.o
 $(BUILD)/tests/license_test: $(BUILD)/src/assets.o
 $(BUILD)/tests/gfx_test: $(BUILD)/src/assets.o
+$(BUILD)/tests/glyph_test: $(BUILD)/src/assets.o
 # DebugLog.cpp and its test see the debug-build switch; every other test object is built without it.
 $(BUILD)/tobj/src/core/DebugLog.o $(BUILD)/tobj/tests/debuglog_test.o: TESTCXX += -DOPENSHOP_DEBUGTOOLS
 # A target-specific variable is inherited by prerequisites: without this the stamp (a prerequisite of those two objects) would be written

@@ -84,6 +84,7 @@ bool Gfx::init(bool widescreen, int pcWindowScale) {
 	SDL_ShowCursor(SDL_DISABLE);
 
 	loadCursors();
+	loadGlyphs();
 
 	// Background: vertical gradient with faint horizontal pinstripes, baked once.
 	SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, W, H, 32, SDL_PIXELFORMAT_RGBA32);
@@ -102,8 +103,11 @@ bool Gfx::init(bool widescreen, int pcWindowScale) {
 void Gfx::shutdown() {
 	for (auto& [k, t] : circles) SDL_DestroyTexture(t);
 	for (auto& [k, t] : icons) SDL_DestroyTexture(t);
+	for (auto& [k, g] : glyphs_) SDL_DestroyTexture(g.tex);
 	circles.clear();
 	icons.clear();
+	glyphs_.clear();
+	glyphArt_.clear();
 	for (auto& shape : cursors)
 		for (Cursor& c : shape) {
 			if (c.tex) SDL_DestroyTexture(c.tex);
@@ -129,6 +133,31 @@ void Gfx::endFrame() {
 		lastPresent_ = SDL_GetPerformanceCounter();
 	}
 	SDL_RenderPresent(r);
+}
+
+void Gfx::loadGlyphs() {
+	if (!glyphArt_.load()) LOG("Glyphs: not every picture loaded");
+}
+
+bool Gfx::glyph(glyphs::ControllerFamily family, glyphs::Button button, int textPt, float x, float y) {
+	const int key = ((int)family * glyphs::kButtons + (int)button) * 1000 + textPt;
+	auto it = glyphs_.find(key);
+	if (it == glyphs_.end()) {
+		const glyphs::Picture p = glyphArt_.rasterize(family, button, textPt, sx);
+		if (!p.surface) return false;
+		SDL_Texture* t = SDL_CreateTextureFromSurface(r, p.surface);
+		const GlyphTex made{t, p.surface->w, p.surface->h, p.faceX, p.faceY};
+		SDL_FreeSurface(p.surface);
+		if (!t) return false;
+		SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+		it = glyphs_.emplace(key, made).first;
+	}
+	const GlyphTex& g = it->second;
+	SDL_SetTextureAlphaMod(g.tex, faded({255, 255, 255}).a);
+	// Already at output size: copied 1:1 on whole pixels.
+	const SDL_Rect dst{(int)std::lround(x * sx) + offX() - g.faceX, (int)std::lround(y) + offY() - g.faceY, g.w, g.h};
+	SDL_RenderCopy(r, g.tex, nullptr, &dst);
+	return true;
 }
 
 void Gfx::background() { drawTexture(bgTex, {0, 0, (float)W, (float)H}); }

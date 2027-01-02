@@ -5,7 +5,7 @@
 //
 // WHAT IT DECIDES
 //   route()      what an exit request does, by where it came from and whether a user job is queued or running:
-//                  HOME            no job: the "Exit OpenShop?" menu (as before). A job: the stop question.
+//                  HOME menu Exit  no job: the "Exit OpenShop?" question. A job: the stop question. (Home's own Exit button too.)
 //                  window close    no job: leave at once (as before). A job: the stop question. (PC: the window's close button.)
 //                  Wii Reset/Power no question: the user pressed a console button, so the graceful path starts now.
 //                While an exit is already pending, HOME and window close are ignored; Reset and Power may raise the kind (below).
@@ -59,12 +59,6 @@ inline Decision route(Source s, bool jobsActive, bool pending, bool questionOpen
 		return jobsActive ? Decision{Route::StopQuestion} : Decision{Route::BeginQuit, Kind::Quit};
 	}
 	return {Route::Ignore};
-}
-
-// An "Exit" button (the HOME menu's, the loading error screen's) asks the way a window close does. True: the press raises the stop
-// question, whose chime is then its only sound (no button Select).
-inline bool exitPressRaisesQuestion(bool jobsActive, bool pending) {
-	return route(Source::WindowClose, jobsActive, pending, false).route == Route::StopQuestion;
 }
 
 // How the app leaves once the wait is over (App::shutdown acts on it; pure so the decision is host-tested).

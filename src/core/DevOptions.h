@@ -212,15 +212,18 @@ struct DevOptions {
 	int deleteAbortAfter = 0;
 	// Exit triggers (M3 Increment 16; env OPENSHOP_QUIT_AFTER, _CLOSE_AFTER, _RESET_AFTER, _POWEROFF_AFTER, _TRIGGER_AT; DEBUGTOOLS only: a release build ignores them with a log
 	// line). Each simulates one way of leaving, so the exit paths can be tried without pressing anything (-1 = off, 0 = at once):
-	//   quitafter=<ms>     the user presses HOME and chooses Exit: the same path as the button (the exit menu, or the "stop them and exit?" question while a job is
-	//                      queued or running; the trigger answers that question with the Exit button one frame later)
+	//   quitafter=<ms>     the user presses HOME and chooses Exit in the HOME menu: the same path as the buttons (the exit question, or the "stop them and exit?"
+	//                      question while a job is queued or running; the trigger answers it with the Exit button one frame later)
 	//   closeafter=<ms>    the window's close button / SDL_QUIT (works while a dialog is open; PC only has a window, but the path is the same on the Wii)
 	//   resetafter=<ms>    the console's Reset button (the callback's flag; no question)
 	//   poweroffafter=<ms> the console's Power button (the callback's flag; no question; ends in SYS_ResetSystem(SYS_POWEROFF) on the Wii, a plain exit on the PC)
 	// The timers count from when the main loop starts, or, with triggerat=<when>, from the first frame the condition holds: job (a user job is running),
 	// download (it is downloading), extract, commit (its commit phase), question (a job question is open), delete (a Delete job is running).
 	int quitAfterMs = -1, closeAfterMs = -1, resetAfterMs = -1, powerOffAfterMs = -1;
-	// exitcancel=<at>,<hold> (DEBUGTOOLS): opens the exit question (as HOME does) at <at> ms and chooses Cancel <hold> ms later; -1 = off.
+	// batteries=<p1>,<p2>,<p3>,<p4> (env OPENSHOP_BATTERIES; M5 H14b, DEBUGTOOLS): made-up bars for the HOME menu's battery strip, each 0..4
+	// or "-" (no Remote); it also shows the strip on the PC. Empty = off.
+	std::string batteries;
+	// exitcancel=<at>,<hold> (DEBUGTOOLS): HOME and Exit at <at> ms, Cancel <hold> ms later, and HOME again a second after that; -1 = off.
 	int exitCancelAtMs = -1, exitCancelHoldMs = 0;
 	std::string triggerAt;
 	// commitdelayms=<ms> (env OPENSHOP_COMMIT_DELAY_MS; DEBUGTOOLS builds only): a real Install / Update pauses this long inside its commit phase (after the commit

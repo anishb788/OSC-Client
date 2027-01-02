@@ -80,7 +80,7 @@ public:
 	void beginFrame(const Input& input, float dt);
 
 	// The next item() call does not play the Select click when activated (for items whose action plays its own
-	// sound, e.g. the Exit button opening the HOME menu with its chime). Applies to exactly one item() call.
+	// sound, e.g. a Back button, whose screen change plays Back). Applies to exactly one item() call.
 	void silenceNextActivation() { silenceNext = true; }
 	// The next item() is for the pointer only: the D-pad never moves to it (the scroll bar, which the D-pad does without, and the Music picker's page
 	// arrows, so that left / right from a name always turns the page).
@@ -148,12 +148,14 @@ public:
 	// with A gets its button focused and the next A answers it (Increment 13 review H1). Safe to call every frame. The pointer anchor
 	// is set to where the pointer is now (round 2, M2), so a resting or jittering Wii Remote pointer stays inside the 8 px dead zone and does not take
 	// the focus straight back; a real move (more than 8 px) does. With no valid pointer the anchor is far away, so its first appearance takes focus.
-	void focusForDpad(Id id) {
+	// `quiet`: no hover tick for this hand-over (the HOME menu and the exit question, whose opening press has its own sound).
+	void focusForDpad(Id id, bool quiet = false) {
 		if (!onTop() || focus != 0 || (in.pointerValid && usePointer)) return;
 		usePointer = false;
 		anchorX = in.pointerValid ? in.px : -1e4f;
 		anchorY = in.pointerValid ? in.py : -1e4f;
 		focus = id;
+		if (quiet) lastFocus = id;
 	}
 	// Focus target when the D-pad is first used on a screen.
 	void setDefaultFocus(Id id) { defaultFocus = id; }

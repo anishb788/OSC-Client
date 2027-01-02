@@ -26,7 +26,7 @@ public:
 	    : opts_(opts), refresh_(opts.mode == LoaderOptions::Mode::Refresh) {}
 
 	// On the error screen HOME exits straight away (no confirmation): there is nothing to lose there. Otherwise
-	// (loading, also during a Refresh) App opens the exit menu and the load keeps running underneath.
+	// (loading, also during a Refresh) App opens the HOME menu and the load keeps running underneath.
 	bool handleHome(App& app) override {
 		if (!failed_) return false;
 		LOG("HOME on the error screen: exiting");
@@ -41,7 +41,7 @@ public:
 
 		// B cancels a Refresh (there is nothing to go back to on the startup load). The loader is destroyed, which
 		// cancels its work; the previous catalog stays installed and Home follows without a dialog. ui.pressed is
-		// false under a dialog (the HOME menu) and during fades.
+		// false under a dialog or the HOME menu and during fades.
 		if (refresh_ && !ready_ && !failed_ && ui.pressed(BTN_BACK)) {
 			LOG("Refresh cancelled with B; the previous catalog (generation %u) stays", app.catalogGeneration());
 			audio::play(audio::Sfx::Back);
@@ -76,9 +76,9 @@ public:
 			}
 		}
 		// Hand over to Home once no other transition is running (checked first, so Home is only built once) and
-		// no dialog is open: the HOME menu stays up until the user answers it instead of vanishing in the reset.
+		// neither a dialog nor the HOME menu is open: they stay up until the user is done with them.
 		// A Refresh never opens the --screen target, so the stack is exactly [Home].
-		if (ready_ && !handedOver_ && !app.dialogOpen() && app.canChangeScreen()) {
+		if (ready_ && !handedOver_ && !app.dialogOpen() && !app.homeMenuOpen() && app.canChangeScreen()) {
 			// notice_ is copied, not moved: if the reset were refused it must survive for the next attempt.
 			handedOver_ = refresh_ ? app.resetTo(makeHomeScreen(notice_), false) : app.resetTo(makeHomeScreen(), true);
 		}
@@ -188,9 +188,8 @@ private:
 		ui.setDefaultFocus(retry);
 		Id exit = makeId("loading:exit");
 		// D-pad / keyboard users can press A straight away. focusForDpad only acts when nothing is focused, no
-		// pointer is aimed and no dialog or fade is on top, so it never fights the user or the HOME dialog.
+		// pointer is aimed and no dialog, menu or fade is on top, so it never fights the user or the HOME menu.
 		ui.focusForDpad(retry);
-		if (app.quitWouldAsk()) ui.silenceNextActivation(); // the question's chime alone
 		if (pillButton(ui, exit, {cx + gap / 2, by, bw, 48}, platform::exitLabel(), {.fontSize = textsize::pt(Role::Prominent)}))
 			app.quitOrAsk();
 	}

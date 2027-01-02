@@ -1227,6 +1227,12 @@ void init(int argc, char** argv) {
 
 bool widescreen() { return CONF_GetAspectRatio() == CONF_ASPECT_16_9; }
 
+bool hasRemoteBatteries() { return true; }
+
+int remoteBatteryRaw(int channel) {
+	return WPAD_Probe(channel, nullptr) == WPAD_ERR_NONE ? (int)WPAD_BatteryLevel(channel) : -1;
+}
+
 const char* exitLabel() { return trc("platform.exit"); }
 
 const char* musicToggleHint() { return trc("platform.music_hint_wii"); }
@@ -1325,6 +1331,9 @@ bool widescreen() {
 	const char* env = SDL_getenv("OPENSHOP_WIDE");
 	return env && env[0] == '1';
 }
+
+bool hasRemoteBatteries() { return false; }
+int remoteBatteryRaw(int) { return -1; }
 
 const char* exitLabel() { return trc("platform.quit"); }
 

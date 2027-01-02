@@ -33,6 +33,7 @@
 #include "install/Rules.h"
 #include "net/HttpWii.h"
 #include "platform/Platform.h"
+#include "screens/HomeMenu.h"
 #ifdef OPENSHOP_DEBUGTOOLS
 #include "platform/ClaimProbe.h"
 #include "platform/CommitProbe.h"
@@ -213,6 +214,13 @@ bool App::init(int argc, char** argv) {
 	if (opts.animDemo) LOG("Dev options: animdemo= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 	if (opts.sfxDemo) LOG("Dev options: sfxdemo= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
 	if (opts.tiltSet) LOG("Dev options: tilt= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
+	if (!opts.batteries.empty()) LOG("Dev options: batteries= only works in the DEBUGTOOLS build (./dev builds it by itself); ignored");
+#endif
+#ifdef OPENSHOP_DEBUGTOOLS
+	if (!opts.batteries.empty()) {
+		forcedBatteries_ = battery::parseForced(opts.batteries);
+		if (!forcedBatteries_) LOG("Dev options: batteries=%s is not four of 0..4 or '-', ignored", opts.batteries.c_str());
+	}
 #endif
 	platform::initConsole(opts.console); // after the dev options: the console= override; logs what was detected
 	// The app stays usable without it, but submit() then returns 0 and nothing network-related can run.
@@ -705,7 +713,7 @@ void App::devInstallRun() {
 	if (!devInstallPending_ || index_.state() == install::InstalledIndex::State::Scanning) return;
 #ifdef OPENSHOP_DEBUGTOOLS
 	// A question raised during the fade to Home is dropped by the screen reset: wait for the transition (DEBUGTOOLS only; a release build queues as it always did).
-	if (fadeDir != 0 || pendingReset) return;
+	if (fadeDir != 0 || pendingReset || menu_.visible()) return; // a question would also wait for the HOME menu to close
 #endif
 	// DEBUGTOOLS builds only (Increment 19 review): "install=a,b" queues a, then b one frame later, so b is queued while a's install is still in line: the index does not know a
 	// yet, so b gets no question before queueing and the JOB finds a's folder at job time (the replace question of the job itself). A release build takes one slug.
@@ -1280,7 +1288,7 @@ void App::runUpdateAll(const std::vector<BatchItem>& items, std::vector<install:
 void App::devUpdateAllRun() {
 	if (devUpdateAllDone_ || !opts.updateAll || !index_.ready() || refsGeneration_ == 0) return;
 #if OPENSHOP_INSTALLER_TESTHOOKS
-	if (dialog || !jobs_.running() || !hasAppsDevice()) return; // tried again next frame
+	if (dialog || menu_.visible() || !jobs_.running() || !hasAppsDevice()) return; // tried again next frame
 	devUpdateAllDone_ = true;
 	const install::CatalogLookup lookup = [this](const std::string& slug, install::CatalogInfo& out) {
 		const AppEntry* a = catalog_.find(slug);
@@ -1338,7 +1346,8 @@ void App::devDeleteRun() {
 void App::pollConfirmation() {
 	// A Refresh's LoadingScreen counts as a transition: the question waits for the rebuilt Home instead of stopping the hand-over.
 	const bool loading = install::refreshLoadingHolds(stack.size(), stack.empty() ? nullptr : stack.front().get(), loads.recordedScreen());
-	const install::ConfirmDecision dec = install::decideConfirmation(jobs_.snapshot(), dialog.has_value(), dialog ? dialog->ownerJob : 0, fadeDir != 0 || loading);
+	// A job's question waits while the HOME menu is up, as it waits behind any dialog.
+	const install::ConfirmDecision dec = install::decideConfirmation(jobs_.snapshot(), menu_.holds(dialog.has_value()), dialog ? dialog->ownerJob : 0, fadeDir != 0 || loading);
 	switch (dec.action) {
 	case install::ConfirmAction::None: return;
 	case install::ConfirmAction::Close:
@@ -1478,6 +1487,60 @@ void App::dropDialog() {
 
 void App::quitPrompt() { exitRequested(quitflow::Source::Home); }
 
+void App::openHomeMenu() {
+	if (quit_.pending() || menu_.isOpen()) return;
+	batteries_.reset(); // what an earlier opening read is not shown
+	loggedBatteries_.fill(-2);
+	homemenu::openMenu(menu_, ui.animate);
+	LOG("HOME menu: opened");
+}
+
+void App::closeHomeMenu() {
+	if (!menu_.isOpen()) return;
+	homemenu::closeMenu(menu_, ui.animate);
+	LOG("HOME menu: closed");
+}
+
+void App::homeButton() {
+	switch (menu_.press(dialog.has_value(), ui.inputEnabled)) {
+	case homemenu::Press::Ignore: break;
+	case homemenu::Press::Close: closeHomeMenu(); break;
+	case homemenu::Press::Open: openHomeMenu(); break;
+	case homemenu::Press::OpenUnlessScreenTakesIt:
+		if (!stack.back()->handleHome(*this)) openHomeMenu();
+		break;
+	}
+}
+
+// The Remotes' levels for the strip: read while the menu is open and at no other time, a few times a second, and logged when they change.
+void App::pollBatteries() {
+	if (!menu_.isOpen() || quit_.pending() || !platform::hasRemoteBatteries()) return;
+	int raw[battery::kSlots] = {-1, -1, -1, -1};
+	const bool read = batteries_.update(SDL_GetTicks(), [&raw](int i) { return raw[i] = platform::remoteBatteryRaw(i); });
+	if (!read || batteries_.slots() == loggedBatteries_) return;
+	loggedBatteries_ = batteries_.slots();
+	LOG("HOME menu: batteries P1-P4 bars %d %d %d %d (raw %d %d %d %d; -1 = no Remote)", loggedBatteries_[0], loggedBatteries_[1], loggedBatteries_[2],
+	    loggedBatteries_[3], raw[0], raw[1], raw[2], raw[3]);
+}
+
+void App::drawHomeMenu() {
+	if (!menu_.visible()) {
+		if (dialog) drawDialog();
+		return;
+	}
+	const battery::Slots* strip = forcedBatteries_ ? &*forcedBatteries_ : platform::hasRemoteBatteries() ? &batteries_.slots() : nullptr;
+	ui.pushLayer(); // the dialog over it goes one layer higher still
+	const bool exit = homemenu::draw(ui, menu_, strip);
+	if (dialog) drawDialog();
+	ui.popLayer();
+	if (exit) homeMenuExit();
+}
+
+void App::homeMenuExit() {
+	LOG("HOME menu: Exit");
+	quitPrompt();
+}
+
 void App::quit() { beginQuit(quitflow::Kind::Quit); }
 void App::quitOrAsk() { exitRequested(quitflow::Source::WindowClose); }
 
@@ -1500,8 +1563,7 @@ void App::openExitMenu() {
 		if (jobsActive()) askStopQuestion();
 		else beginQuit(quitflow::Kind::Quit);
 	};
-	d.ownSound = [this](int i) { return i == 1 && quitWouldAsk(); };
-	audio::play(audio::Sfx::Home);
+	d.quietFocus = true;
 	showDialog(std::move(d));
 }
 
@@ -1526,10 +1588,10 @@ void App::askStopQuestion() {
 	d.focusIndex = 0;
 	d.pausesMusic = true;
 	d.stopQuestion = true;
+	d.quietFocus = true;
 	d.onChoose = [this](int i) {
 		if (i == 1) beginQuit(quitflow::Kind::Quit);
 	};
-	audio::play(audio::Sfx::Home);
 	showDialog(std::move(d));
 }
 
@@ -1692,13 +1754,26 @@ void App::devExitTick() {
 		LOG("Dev exit: the timers start now%s%s", opts.triggerAt.empty() ? " (main loop start)" : " (triggerat=", opts.triggerAt.empty() ? "" : (opts.triggerAt + ")").c_str());
 	}
 	const uint32_t t = now - devExitBaseMs_;
-	// exitcancel=<at>,<hold>: HOME at <at> ms, then Cancel <hold> ms later, with the sound A on the Cancel button makes (M5 H12).
+	// exitcancel=<at>,<hold>: HOME at <at> ms and Exit in the menu, then Cancel <hold> ms later, with the sound A on the Cancel button makes
+	// (M5 H12), and HOME again a second after that to close the menu.
 	if (opts.exitCancelAtMs >= 0 && !devCancelOpened_ && t >= (uint32_t)opts.exitCancelAtMs && !dialog && fadeDir == 0 && !quit_.pending()) {
+		if (!menu_.isOpen()) {
+			LOG("Dev exit cancel: pressing HOME (%u ms)", t);
+			homeButton();
+			if (menu_.isOpen()) return; // Exit on a later frame
+		} else {
+			LOG("Dev exit cancel: pressing Exit in the HOME menu (%u ms)", t);
+			audio::play(audio::Sfx::Select);
+			homeMenuExit();
+		}
 		devCancelOpened_ = true;
 		devCancelOpenedMs_ = now;
-		LOG("Dev exit cancel: pressing HOME (%u ms)", t);
-		if (!stack.back()->handleHome(*this)) exitRequested(quitflow::Source::Home);
 		return;
+	}
+	if (devCancelDone_ && !devCancelClosed_ && menu_.isOpen() && !dialog && now - devCancelOpenedMs_ >= (uint32_t)opts.exitCancelHoldMs + 1000) {
+		devCancelClosed_ = true;
+		LOG("Dev exit cancel: pressing HOME to close the menu (%u ms)", t);
+		homeButton();
 	}
 	if (devCancelOpened_ && !devCancelDone_ && now - devCancelOpenedMs_ >= (uint32_t)opts.exitCancelHoldMs) {
 		devCancelDone_ = true;
@@ -1730,17 +1805,27 @@ void App::devExitTick() {
 		if (dialog && dialog->stopQuestion) devExitAnswer_ = true;
 	}
 	if (opts.quitAfterMs >= 0 && !devExitQuit_ && t >= (uint32_t)opts.quitAfterMs) {
-		// HOME does nothing while a dialog is open or a screen change is fading (the real button is ignored then too): try again next frame.
-		if (quit_.pending()) {
-			devExitQuit_ = true;
-		} else if (dialog || fadeDir != 0) {
+		// HOME, then Exit in the menu a frame later, then the question (answered above, a frame after it opened).
+		switch (homemenu::devQuitStep(quit_.pending(), dialog.has_value(), fadeDir != 0, menu_.isOpen())) {
+		case homemenu::DevStep::Done: devExitQuit_ = true; break;
+		case homemenu::DevStep::Wait: // HOME is ignored now, as the real button is: try again next frame
 			if (!devExitHomeLogged_) LOG("Dev exit: HOME would be ignored now (a dialog is open or the screen is changing); waiting");
 			devExitHomeLogged_ = true;
-		} else {
-			devExitQuit_ = true;
+			break;
+		case homemenu::DevStep::PressHome:
 			LOG("Dev exit: pressing HOME (%u ms)", t);
-			if (!stack.back()->handleHome(*this)) exitRequested(quitflow::Source::Home);
+			homeButton();
+			if (menu_.isOpen()) break;
+			devExitQuit_ = true; // the screen took HOME (the Loading error screen): it left at once, or asked
 			if (dialog && dialog->kind == Dialog::Kind::Message) devExitAnswer_ = true;
+			break;
+		case homemenu::DevStep::PressExit:
+			devExitQuit_ = true;
+			LOG("Dev exit: pressing Exit in the HOME menu (%u ms)", t);
+			audio::play(audio::Sfx::Select);
+			homeMenuExit();
+			if (dialog && dialog->kind == Dialog::Kind::Message) devExitAnswer_ = true;
+			break;
 		}
 	}
 #endif
@@ -1899,7 +1984,8 @@ void App::run() {
 			transition::swapped(fadeDir, fadeType);
 		}
 		ui.inputEnabled = fadeDir == 0 && !quit_.pending(); // H2: while leaving, nothing under the "Finishing up..." dialog (or the frames before it) reacts
-		ui.setModalDepth(dialog ? 1 : 0);
+		// The HOME menu is a layer of its own over the screen, and a dialog over the menu another.
+		ui.setModalDepth(menu_.modalDepth(dialog.has_value()));
 		ui.beginFrame(in, dt);
 		uiScope.end();
 		{
@@ -1908,9 +1994,11 @@ void App::run() {
 			if (!iconsPruned_ && loads.generation() > 0 && !opts.mock) startIconPrune();
 		}
 
-		if (ui.inputEnabled && (in.pressed & BTN_ONE) && audio::hasMusic()) audio::toggleMusic();
-		if (ui.inputEnabled && !dialog && (in.pressed & BTN_HOME) && !stack.back()->handleHome(*this)) quitPrompt();
-		audio::setMusicSuspended(dialog && dialog->pausesMusic);
+		if (menu_.musicKeyAllowed(ui.inputEnabled) && (in.pressed & BTN_ONE) && audio::hasMusic()) audio::toggleMusic();
+		if (in.pressed & BTN_HOME) homeButton();
+		menu_.step(dt);
+		pollBatteries();
+		audio::setMusicSuspended(menu_.pausesMusic(dialog && dialog->pausesMusic));
 #ifdef OPENSHOP_DEBUGTOOLS
 		if (!opts.musicDemo.empty()) musicDemoTick();
 #endif
@@ -1924,8 +2012,9 @@ void App::run() {
 		// Toasts: after the screen, UNDER the dialog (its dim covers the toast) and under the white screen fade (the toast washes out with
 		// the page it belongs to, rather than floating over a blank white frame). The timers stand still while a dialog is open, read
 		// AFTER this frame's input, so a toast cannot start in the very frame a dialog opens.
-		// Toasts wait behind a dialog, and while an exit is pending. After a dialog that pauses the music, their sound waits a moment more (M5 H12).
-		toasts_.update(dt, dialog.has_value() || quit_.pending(), dialog && dialog->pausesMusic);
+		// Toasts wait behind a dialog or the HOME menu, and while an exit is pending. After one of those that pauses the music, their sound waits a
+		// moment more (M5 H12).
+		toasts_.update(dt, menu_.holds(dialog.has_value()) || quit_.pending(), menu_.toastSoundWaits(dialog && dialog->pausesMusic));
 #ifdef OPENSHOP_DEBUGTOOLS
 		if (static uint32_t logged = 0; toasts_.shownCount() != logged) { // when each card appears, to set against its sound's line
 			logged = toasts_.shownCount();
@@ -1942,8 +2031,8 @@ void App::run() {
 #endif
 		}
 		if (toasts_.showing()) drawToast(ui, toasts_.current(), toasts_.presence()); // no item, no layer: never takes focus or input
-		if (dialog) drawDialog();
-		drawFocusRing(ui); // over the screen and the dialog, under the white fade
+		drawHomeMenu(); // the HOME menu when it is up, then the dialog when there is one
+		drawFocusRing(ui); // over the screen, the menu and the dialog, under the white fade
 #ifdef OPENSHOP_DEBUGTOOLS
 		if (!gExitTestLabel.empty()) {
 			// Exit-test mode: which run this is. Top-left, 28 px from the left edge (inside the overscan margin), in the 14 px strip between the top bar's
@@ -2329,13 +2418,12 @@ void App::drawDialog() {
 		Id id = makeId("dialog:button", (uint32_t)i + d.idBase);
 		Pill style = i == d.destructiveIndex ? Pill::Destructive : i == d.primaryIndex ? Pill::Primary : Pill::Normal;
 		const Rect br = stack ? Rect{bx, by + i * 56, bw, 46} : Rect{bx + i * (bw + 16), by, bw, 46};
-		if (d.ownSound && d.ownSound(i)) ui.silenceNextActivation();
 		if (pillButton(ui, id, br, d.buttons[i], {.style = style, .fontSize = at(textsize::pt(Role::Emphasis))})) chosen = i;
 		if (i != start) continue;
 		ui.setDefaultFocus(id);
 		// A non-destructive primary (or the dialog's own focusIndex: Cancel in the confirm dialogs) is focused straight away for D-pad /
 		// keyboard users (A answers at once). Only when no pointer is aimed and nothing is focused yet, so it never fights the Wii Remote.
-		if (d.focusIndex >= 0 || i == d.primaryIndex) ui.focusForDpad(id);
+		if (d.focusIndex >= 0 || i == d.primaryIndex) ui.focusForDpad(id, d.quietFocus);
 	}
 	if (chosen >= 0 && !install::pointerChoiceAllowed(d.needPointerMove, d.pointerMoved, ui.pointerMode(), ui.in.pointerValid)) chosen = -1; // a click with a pointer that has not moved yet (review M1)
 	if (!armed && chosen >= 0) chosen = -1; // a job question ignores Confirm and clicks for its first moments (Dialog::armDelayMs); B still cancels

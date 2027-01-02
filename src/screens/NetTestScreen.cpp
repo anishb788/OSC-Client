@@ -153,7 +153,7 @@ public:
 
 		drawBottomBar(ui);
 		if (backButton(ui, "Home")) app.pop();
-		ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), "+/- scroll the log   ·   HOME: exit menu   ·   logs/ on the SD card",
+		ui.t.drawIn(Font::Medium, textsize::pt(Role::Caption), "+/- scroll the log   ·   HOME: HOME Menu   ·   logs/ on the SD card",
 		            {W - m - 400, H - theme::bottomBarH + 12, 400, 40}, theme::textMuted, Align::Right);
 	}
 

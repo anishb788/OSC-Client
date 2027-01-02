@@ -119,7 +119,7 @@ I18NSRCS := src/core/I18n.cpp src/core/I18nStrings.cpp src/core/Ini.cpp
 
 # name -> sources (tests/<name>.cpp is added automatically) and extra link libraries.
 TESTS := catalog_test core_test topbar_test layout_test http_parse_test http_transfer_test http_posix_test worker_test \
-         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey toasts_test delete_test ui_test refresh_test quit_test perfphase_test widget_test debuglog_test settings_test settings_rows_test help_test credits_test license_test diag_test music_test player_test i18n_test synth_test glyph_test
+         nettest_script_test oscapi_test netloader_test cache_test wrap_test httpget gfx_test icon_test install_test fileutil_test zip_test commit_test jobs_test installer_test archive_survey toasts_test delete_test ui_test refresh_test quit_test perfphase_test widget_test debuglog_test settings_test settings_rows_test help_test credits_test license_test diag_test music_test player_test i18n_test synth_test glyph_test home_menu_test
 SRCS_catalog_test        := src/catalog/Catalog.cpp src/core/NameRules.cpp src/install/Rules.cpp src/catalog/ArchiveUrl.cpp src/catalog/MockCatalog.cpp
 SRCS_core_test           := src/core/DevOptions.cpp
 # M3 Increment 16: the pending-quit state machine (header only) and the dev exit options.
@@ -129,6 +129,9 @@ SRCS_perfphase_test      :=
 # Increment 18 Part 4: the real Text cache and the widgets' hover widths on a software renderer (the fonts come from assets.o, built by the app's own rule).
 SRCS_widget_test         := src/screens/CreditsContent.cpp src/screens/HelpContent.cpp src/ui/CreditsLayout.cpp src/screens/LicenseContent.cpp src/ui/LicenseLayout.cpp src/ui/Widgets.cpp src/ui/DetailLayout.cpp src/ui/DialogLayout.cpp src/ui/HelpLayout.cpp src/install/ProgressText.cpp src/ui/SettingsRows.cpp src/ui/PlayerModel.cpp src/ui/Ui.cpp src/ui/Toasts.cpp src/install/JobQueue.cpp src/gfx/Text.cpp src/gfx/Gfx.cpp src/gfx/Glyphs.cpp src/install/Messages.cpp src/install/MetaXml.cpp src/install/Rules.cpp src/install/AppsDevice.cpp src/core/FileUtil.cpp $(SETTINGSSRCS) src/core/NameRules.cpp src/catalog/Catalog.cpp $(ICONSRCS)
 LIBS_widget_test         := $(SDLLIBS) $(shell pkg-config --libs SDL2_image) -lSDL2_ttf -lz -lm
+# M5 H14a, H14b: the HOME menu's rules and battery strip, and its drawing and sounds through the real Ui and widgets.
+SRCS_home_menu_test      = $(SRCS_widget_test) src/screens/HomeMenu.cpp
+LIBS_home_menu_test      = $(LIBS_widget_test)
 # The debug log's hold mode (DebugLog.cpp is compiled with -DOPENSHOP_DEBUGTOOLS for this one test only).
 # M4 Increments 2 and 2b: the debug overlay's lines and the frame cap (pure).
 SRCS_diag_test           := src/core/Diag.cpp
@@ -216,7 +219,7 @@ LIBS_archive_survey      := $(SDLLIBS) $(shell pkg-config --libs libzip) $(JANSS
 # Tests whose sources call tr() (or one of the formatters).
 I18NTESTS := catalog_test oscapi_test netloader_test cache_test icon_test install_test quit_test widget_test installer_test archive_survey \
              toasts_test delete_test jobs_test refresh_test settings_rows_test player_test help_test credits_test license_test i18n_test core_test \
-             http_parse_test
+             http_parse_test home_menu_test
 $(foreach t,$(I18NTESTS),$(eval SRCS_$(t) := $$(sort $$(SRCS_$(t)) $$(I18NSRCS))))
 define TESTRULE
 $$(BUILD)/tests/$(1): $$(call tobj,tests/$(1).cpp $$(SRCS_$(1)))
@@ -225,6 +228,7 @@ $$(BUILD)/tests/$(1): $$(call tobj,tests/$(1).cpp $$(SRCS_$(1)))
 endef
 $(foreach t,$(TESTS),$(eval $(call TESTRULE,$(t))))
 $(BUILD)/tests/widget_test: $(BUILD)/src/assets.o
+$(BUILD)/tests/home_menu_test: $(BUILD)/src/assets.o
 $(BUILD)/tests/license_test: $(BUILD)/src/assets.o
 $(BUILD)/tests/gfx_test: $(BUILD)/src/assets.o
 $(BUILD)/tests/glyph_test: $(BUILD)/src/assets.o

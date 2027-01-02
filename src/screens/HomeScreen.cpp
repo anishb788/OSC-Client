@@ -23,7 +23,7 @@ public:
 		// A failed Refresh lands here: the dialog can't be shown before the reset (the swap drops dialogs), so
 		// Home shows it once the fade-in has finished. It waits one more input-enabled frame: on the first one the
 		// modal depth was still 0, so a press in that same frame could otherwise reach Home under the new dialog.
-		if (notice_ && ui.inputEnabled && !app.dialogOpen() && settled_++ >= 1) {
+		if (notice_ && ui.inputEnabled && !app.dialogOpen() && !app.homeMenuOpen() && settled_++ >= 1) {
 			Dialog d;
 			d.title = trc("home.refresh_failed.title");
 			d.message = trf("home.refresh_failed.body", {notice_->reason, notice_->fetchedAt});
@@ -99,10 +99,9 @@ public:
 #endif
 		drawBottomBar(ui);
 		float by = H - theme::bottomBarH + 12;
-		ui.silenceNextActivation(); // quitPrompt() plays the HOME chime instead of the click
 		bool exitClicked = pillButton(ui, makeId("home:exit"), {m, by, 120, 40}, platform::exitLabel(),
 		                              {.fontSize = textsize::pt(Role::Control)});
-		// Only this button and HOME (App's loop) ask to leave. B has nothing to go back to here, so Home never reads it: no
+		// This button asks to leave at once; HOME (App's loop) opens the HOME menu first. B has nothing to go back to here, so Home never reads it: no
 		// dialog and no sound (M5 H11).
 		if (exitClicked) app.quitPrompt();
 

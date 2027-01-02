@@ -26,7 +26,7 @@ import sys
 
 CONVERTED = [
     "src/App.cpp", "src/App.h", "src/catalog/Catalog.cpp", "src/core/HelpTypes.h", "src/core/QuitFlow.h",
-    "src/screens/HomeScreen.cpp", "src/screens/ListScreen.cpp", "src/screens/DetailScreen.cpp", "src/screens/SearchScreen.cpp",
+    "src/screens/HomeScreen.cpp", "src/screens/HomeMenu.cpp", "src/screens/HomeMenu.h", "src/core/HomeMenu.h", "src/screens/ListScreen.cpp", "src/screens/DetailScreen.cpp", "src/screens/SearchScreen.cpp",
     "src/screens/SettingsScreen.cpp", "src/screens/HelpScreen.cpp", "src/screens/HelpContent.cpp", "src/screens/HelpContent.h",
     "src/screens/CreditsScreen.cpp", "src/screens/CreditsContent.cpp", "src/screens/CreditsContent.h",
     "src/screens/LicensesScreen.cpp", "src/screens/LicenseContent.cpp", "src/screens/LicenseContent.h",

@@ -26,6 +26,10 @@ inline constexpr Color bar{234, 239, 244};
 inline constexpr Color barLine{206, 214, 222};
 
 inline constexpr Color warn{240, 146, 32};
+// The HOME menu (M5 H14a, H14b): the dim over the screen, a battery's outline and the label of a slot with no Remote.
+inline constexpr Color homeDim{30, 50, 70, 150};
+inline constexpr Color batteryOutline{110, 120, 130};
+inline constexpr Color slotEmpty{176, 184, 192};
 inline constexpr Color ok{34, 148, 84}; // #229454: "Installed" (chips, the status capsule)
 inline constexpr Color muted{150, 158, 166};
 
@@ -96,6 +100,9 @@ inline constexpr bool kAnimations = OPENSHOP_ANIMATIONS != 0;
 // Older than the switch.
 inline constexpr float kScreenFadeRate = 7.0f;  // the white screen fade, levels a second (each way takes 1 / 7 s)
 inline constexpr float kDialogRate = 14.0f;     // a dialog easing in
+// The HOME menu opening, and closing (the same run backwards): the dialog's speed, over the time in which a dialog has all but arrived.
+inline constexpr float kHomeMenuSec = 2.0f / kDialogRate;
+inline constexpr float kHomeMenuRise = 24.0f; // px the top bar and Exit come down by, and the bottom bar up
 inline constexpr float kHoverRate = 16.0f;      // the hover / focus growth and ring of a widget
 inline constexpr float kSwitchRate = 14.0f;     // a switch's knob
 inline constexpr float kScrollRate = 18.0f;     // Settings', Help's and the other scrolled pages

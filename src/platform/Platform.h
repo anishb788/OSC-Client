@@ -131,6 +131,9 @@ void exitProbeParked();
 // Pumps SDL events and fills `in` for this frame. layoutW is the logical width.
 void poll(Input& in, float dt, int layoutW);
 bool widescreen();
+// The Wii Remotes' batteries, for the HOME menu's strip (M5 H14b). Both only read what libogc already holds: no Bluetooth traffic.
+bool hasRemoteBatteries();          // false on the PC: no strip
+int remoteBatteryRaw(int channel);  // WPAD_BatteryLevel of channel 0..3, or -1 with no Remote connected on it
 // Directory holding user files (bgm.mp3, cache, settings).
 // Wii: the app's folder on SD/USB, e.g. sd:/apps/OpenShop. PC: <sd root>/apps/OpenShop by default (OPENSHOP_DATA overrides; its default is the relative sdcard/apps/OpenShop).
 const std::string& dataDir();

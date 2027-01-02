@@ -48,11 +48,6 @@ static void testRoute() {
 			const Route r = route(s, jobs, true, false).route;
 			CHECK(r != Route::StopQuestion && r != Route::ExitMenu);
 		}
-	// An Exit button's press is silent (the question chimes) only with a job in line and no exit under way.
-	CHECK(exitPressRaisesQuestion(true, false));
-	CHECK(!exitPressRaisesQuestion(false, false));
-	CHECK(!exitPressRaisesQuestion(true, true));
-	CHECK(!exitPressRaisesQuestion(false, true));
 }
 
 static void testStates() {
@@ -376,14 +371,24 @@ static void testHomeIgnoresBack() {
 	// Home never reads Back (backButton() would, for it) and plays no Back sound.
 	CHECK(home.find("BTN_BACK") == std::string::npos && home.find("backButton(") == std::string::npos);
 	CHECK(home.find("Sfx::Back") == std::string::npos);
-	// The Exit button is Home's one way to the question, its press silent when the question's own sound plays.
+	// The Exit button is Home's one way to the question, its press the ordinary Select (M5 H14a: the question has no chime).
 	const size_t ask = home.find("if (exitClicked) app.quitPrompt();");
 	CHECK(ask != std::string::npos && home.find("quitPrompt(") == home.rfind("quitPrompt("));
-	const size_t silence = home.find("ui.silenceNextActivation();"), pill = home.find("bool exitClicked = pillButton(");
-	CHECK(silence != std::string::npos && pill != std::string::npos && silence < pill);
-	// HOME still asks, from the app's loop.
+	CHECK(home.find("silenceNextActivation") == std::string::npos);
+	// The app's loop hands HOME to App::homeButton (M5 H14a), which asks nothing itself: it opens or closes the HOME menu, or lets the top
+	// screen take the press.
 	const std::string app = codeOf("src/App.cpp");
-	CHECK(app.find("(in.pressed & BTN_HOME) && !stack.back()->handleHome(*this)) quitPrompt();") != std::string::npos);
+	CHECK(app.find("if (in.pressed & BTN_HOME) homeButton();") != std::string::npos);
+	const size_t from = app.find("void App::homeButton() {"), to = app.find("\n}\n", from);
+	CHECK(from != std::string::npos && to != std::string::npos);
+	if (from != std::string::npos && to != std::string::npos) {
+		const std::string body = app.substr(from, to - from);
+		CHECK(body.find("openHomeMenu()") != std::string::npos);
+		CHECK(body.find("quitPrompt") == std::string::npos && body.find("exitRequested") == std::string::npos);
+	}
+	// Neither question plays the HOME sound: it is the menu's alone.
+	CHECK(app.find("Sfx::Home") == std::string::npos);
+	CHECK(codeOf("src/screens/LoadingScreen.cpp").find("silenceNextActivation") == std::string::npos);
 }
 
 int main() {

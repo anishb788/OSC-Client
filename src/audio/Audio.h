@@ -55,7 +55,7 @@ bool hasMusic();      // at least one track
 bool musicEnabled();  // the user's Music on/off choice (unaffected by suspension)
 void toggleMusic();
 void setMusicEnabled(bool on); // the same choice, set outright; kept even with no music file
-// Temporarily silences the music (e.g. while the HOME exit menu is open) without changing the user's
+// Temporarily silences the music (e.g. while the HOME menu or the exit question is open) without changing the user's
 // on/off choice. Cheap to call every frame; only acts when the value changes.
 void setMusicSuspended(bool suspended);
 

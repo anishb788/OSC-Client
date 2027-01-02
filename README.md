@@ -64,8 +64,9 @@ MD5 the catalog gives; the MD5 detects a damaged or truncated download, it does 
   *Not in the Open Shop Channel catalog* section for folders OpenShop does not know (they can be deleted too).
 - **Toasts**: a small pill above the bottom bar says when an install, update or delete finished or failed. It never takes
   input and waits behind dialogs.
-- **Leaving during downloads**: HOME (or closing the window) asks "Downloads are in progress. Stop them and exit?"; a commit
-  that is already moving files is allowed to finish first. The console's Reset and Power buttons do the same without a question.
+- **Leaving during downloads**: choosing Exit (in the HOME Menu or on Home) or closing the window asks "Downloads are in
+  progress. Stop them and exit?"; a commit that is already moving files is allowed to finish first. The console's Reset and
+  Power buttons do the same without a question.
 
 ## Controls
 
@@ -75,7 +76,7 @@ MD5 the catalog gives; the MD5 detects a damaged or truncated download, it does 
 | D-pad | Arrow keys | Move focus |
 | B | Esc / right click | Back |
 | + / − | PageDown / PageUp | Next / previous page, scroll the description |
-| HOME | F1 | Exit menu |
+| HOME | F1 | Open or close the HOME Menu (its Exit button asks first) |
 | 1 | F2 | Play or stop music |
 
 ### Where apps are installed ("Show apps on")

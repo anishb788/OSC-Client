@@ -50,6 +50,8 @@ static void testTable() {
 static void testNoButtonWords() {
 	const std::map<std::string, const char*> allowed = {
 	    {"help.music.sliders", "\"- or +\" are the on-screen buttons of the Music screen's sliders"},
+	    {"help.ctrl.exit", "\"HOME Menu\" is the name of the screen it opens; the row's button cell is the glyph"},
+	    {"homemenu.title", "\"HOME Menu\" is the name of the screen"},
 	};
 	const std::regex placeholder("\\{btn:[A-Z0-9]+\\}");
 	const std::regex named(

@@ -13,6 +13,7 @@
 #include "catalog/LoadTracker.h"
 #include "core/DevOptions.h"
 #include "core/Diag.h"
+#include "core/HomeMenu.h"
 #include "core/I18n.h"
 #include "core/QuitFlow.h"
 #include "core/Settings.h"
@@ -44,8 +45,8 @@ class Screen {
 public:
 	virtual ~Screen() = default;
 	virtual void draw(App& app, Ui& ui) = 0;
-	// HOME was pressed while this screen is on top and no dialog is open. Return true if the screen handled it;
-	// otherwise App opens the exit menu.
+	// HOME was pressed while this screen is on top and no dialog or HOME menu is up. Return true if the screen handled it;
+	// otherwise App opens the HOME menu.
 	virtual bool handleHome(App&) { return false; }
 	// The Downloads screen (Increment 13): openDownloads() does nothing while it is already the top screen.
 	virtual bool isDownloads() const { return false; }
@@ -90,9 +91,8 @@ struct Dialog {
 	bool armPointerValid = false, pointerMoved = false;
 	// Called with the chosen button's index when a Message dialog closes. Never called for a cancel; see onCancel.
 	std::function<void(int)> onChoose;
-	// True for a button whose choice plays its own sound (the HOME menu's Exit when it raises the stop question, which
-	// chimes): that press then makes no Select sound.
-	std::function<bool(int)> ownSound;
+	// The focus handed to a button for the D-pad makes no hover tick (the exit questions: the press that raised them has its sound).
+	bool quietFocus = false;
 	// Progress dialogs: the bar's fill (0..1), set by whoever owns the work (nothing advances it by itself). Nothing opens one today;
 	// Increment 16's "Finishing up..." wait at exit is the planned user. Installs show their progress inline on Detail instead.
 	float progress = 0;
@@ -177,6 +177,8 @@ public:
 	// False while a transition is fading out, when push/pop/resetTo would be ignored or refused.
 	bool canChangeScreen() const { return fadeDir != 1; }
 	bool dialogOpen() const { return dialog.has_value(); }
+	// The HOME menu (M5 H14a) is drawn over the current screen (open, or still closing).
+	bool homeMenuOpen() const { return menu_.visible(); }
 	// Fades to white, drops every screen (and any open dialog, calling a Progress dialog's onCancel), shows `s`
 	// as the only screen and fades in. With openDevStart the --screen target is pushed on top of it while the
 	// screen is still white. Returns false (nothing happens, `s` is discarded) while another transition is
@@ -274,17 +276,15 @@ public:
 	// What the exit turns into once everything is torn down: return to the loader, or SYS_ResetSystem(SYS_POWEROFF) (main() acts on it after shutdown()).
 	quitflow::Kind exitKind() const { return quit_.kind(); }
 	bool exitPending() const { return quit_.pending(); }
-	// A dialog opened while the LoadingScreen is on top (App's HOME menu) must never capture `AppEntry` pointers or
-	// references: the catalog may be replaced underneath it, and the handover to Home waits for the dialog.
+	// A dialog opened while the LoadingScreen is on top (App's exit question) must never capture `AppEntry` pointers or
+	// references: the catalog may be replaced underneath it, and the handover to Home waits for the dialog and the HOME menu.
 	void showDialog(Dialog d);
-	// HOME / Home's Exit button: "Exit OpenShop?" with nothing to stop, "Downloads are in progress. Stop them and exit?" while a user job is queued or running
+	// The HOME menu's Exit / Home's Exit button: "Exit OpenShop?" with nothing to stop, "Downloads are in progress. Stop them and exit?" while a user job is queued or running
 	// (Increment 16); ignored while an exit is already pending.
 	void quitPrompt();
 	// "Leave now, no menu": nothing in line -> the exit starts at once; a user job queued or running -> the stop question first (same route as the window's close
 	// button). For screens that exit without an "Exit OpenShop?" menu (the loading error screen).
 	void quitOrAsk();
-	// quitOrAsk() would raise the stop question (which has its own chime).
-	bool quitWouldAsk() const { return quitflow::exitPressRaisesQuestion(jobsActive(), quit_.pending()); }
 
 	// The top bar every browsing screen draws instead of calling drawTopBar directly: fills in which action
 	// buttons are visible (none by default; `topbar=all` previews all three), draws, and dispatches a click.
@@ -333,6 +333,17 @@ private:
 #endif
 	// ---- leaving (Increment 16) ----
 	bool jobsActive() const { return jobs_.snapshot().active > 0; } // a user job is queued or running
+	void homeButton();     // HOME with no dialog up: closes the menu, or lets the top screen take it, or opens the menu
+	// The HOME menu (M5 H14a), over whatever screen is up. Only HOME closes it; its Exit button is homeMenuExit(), which asks with quitPrompt().
+	void openHomeMenu();
+	void closeHomeMenu();
+	void homeMenuExit();
+	void drawHomeMenu();   // the overlay and, over it, the dialog
+	homemenu::State menu_;
+	battery::Poller batteries_;
+	std::optional<battery::Slots> forcedBatteries_; // batteries= (DEBUGTOOLS)
+	battery::Slots loggedBatteries_{};
+	void pollBatteries();  // only while the menu is open
 	void openExitMenu();
 	void askStopQuestion();
 	void exitRequested(quitflow::Source src); // the one door: HOME, window close, Reset, Power all come through the routing table in core/QuitFlow.h
@@ -349,7 +360,7 @@ private:
 	bool devExitStarted_ = false, devExitQuit_ = false, devExitClose_ = false, devExitReset_ = false, devExitPower_ = false, devExitHomeLogged_ = false;
 	quitflow::ExitPlan exitPlan_; // set by shutdown(); main() acts on it (destroy the App or not, then handOver(plan.end))
 	bool devExitAnswer_ = false; // quitafter: answer the question / menu with its Exit button one frame after it opened
-	bool devCancelOpened_ = false, devCancelDone_ = false; // exitcancel=: the question was opened / cancelled,
+	bool devCancelOpened_ = false, devCancelDone_ = false, devCancelClosed_ = false; // exitcancel=: the question was opened / cancelled / the menu closed,
 	uint32_t devCancelOpenedMs_ = 0;                       // and when it was opened
 	uint32_t devExitBaseMs_ = 0; // 0 = the trigger condition has not held yet
 	// Closes the dialog without a button choice: a Progress dialog's onCancel is called; a Message dialog is dropped without

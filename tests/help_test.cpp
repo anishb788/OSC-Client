@@ -113,12 +113,12 @@ void testWording() {
 void testControlsTable() {
 	CHECK(tr(kControlHeaderKeys[0]) == "Button" && tr(kControlHeaderKeys[1]) == "Action");
 	const auto& r = controlRows();
-	// What platform::poll maps on the Wii (Platform.cpp): A confirms, B backs, the D-pad moves, + / - page, 1 = music, HOME = the exit menu.
+	// What platform::poll maps on the Wii (Platform.cpp): A confirms, B backs, the D-pad moves, + / - page, 1 = music, HOME = the HOME Menu.
 	// M5 H6c: the cells are glyphs, compared by their names.
 	CHECK(r.size() == 8);
 	const char* const buttons[8] = {"[Point] + [A]", "[D-pad]", "[B]", "Hold [B] and drag [Point]", "[+]", "[-]", "[1]", "[HOME]"};
 	const char* const actions[8] = {"Select", "Move between items", "Back", "Scroll", "Next page, or scroll down", "Previous page, or scroll up",
-	                                "Play or stop music", "Exit (it asks first)"};
+	                                "Play or stop music", "Open the HOME Menu"};
 	for (size_t i = 0; i < 8; i++) {
 		CHECK(r[i].buttons.size() == 1 && glyphtext::plain(r[i].buttons[0]) == buttons[i] && r[i].action == actions[i]);
 		if (i != 0 && i != 3) CHECK(r[i].buttons[0].size() == glyphtext::kMarkBytes); // the glyph alone, no key cap round it

@@ -11,7 +11,7 @@ enum Btn : uint32_t {
 	BTN_RIGHT   = 1 << 5,
 	BTN_PLUS    = 1 << 6, // next page    / PageDown
 	BTN_MINUS   = 1 << 7, // prev page    / PageUp
-	BTN_HOME    = 1 << 8, // exit menu    / F1
+	BTN_HOME    = 1 << 8, // HOME menu    / F1
 	BTN_ONE     = 1 << 9, // music toggle / F2
 	BTN_DIRS    = BTN_UP | BTN_DOWN | BTN_LEFT | BTN_RIGHT,
 };

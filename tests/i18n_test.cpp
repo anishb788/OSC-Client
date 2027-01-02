@@ -7,6 +7,11 @@
 #include <ctime>
 #include <map>
 #include <new>
+// GCC 14 with -O1 and the sanitizers (SAN=1) warns "may be used uninitialized" inside std::regex's own std::function
+// (a known false positive in libstdc++'s regex compiler); WERROR=1 would turn it into an error. Test code only.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
 #include <regex>
 #include <set>
 #include <string>

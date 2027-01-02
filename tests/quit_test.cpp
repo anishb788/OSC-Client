@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // M3 Increment 16: the pending-quit state machine (core/QuitFlow.h, pure) and the dev exit options (core/DevOptions).
+#include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
 #include <string>
@@ -351,7 +353,41 @@ static void testAudioInfo() {
 	CHECK(parse("logmem=1\n").active().find("logmem=1") != std::string::npos && parse("").active().find("logmem") == std::string::npos);
 }
 
+// M5 H11: B on Home does nothing. HomeScreen is not linkable here, so the sources are read (comment lines left out).
+static std::string codeOf(const char* path) {
+	std::string src;
+	if (std::FILE* f = std::fopen(path, "rb")) {
+		char buf[4096];
+		for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) src.append(buf, n);
+		std::fclose(f);
+	}
+	std::string code;
+	for (size_t at = 0, end; at < src.size(); at = end + 1) {
+		end = std::min(src.find('\n', at), src.size());
+		const std::string line = src.substr(at, end - at);
+		code += line.substr(0, line.find("//")) + "\n";
+	}
+	return code;
+}
+
+static void testHomeIgnoresBack() {
+	const std::string home = codeOf("src/screens/HomeScreen.cpp");
+	CHECK(!home.empty());
+	// Home never reads Back (backButton() would, for it) and plays no Back sound.
+	CHECK(home.find("BTN_BACK") == std::string::npos && home.find("backButton(") == std::string::npos);
+	CHECK(home.find("Sfx::Back") == std::string::npos);
+	// The Exit button is Home's one way to the question, its press silent when the question's own sound plays.
+	const size_t ask = home.find("if (exitClicked) app.quitPrompt();");
+	CHECK(ask != std::string::npos && home.find("quitPrompt(") == home.rfind("quitPrompt("));
+	const size_t silence = home.find("ui.silenceNextActivation();"), pill = home.find("bool exitClicked = pillButton(");
+	CHECK(silence != std::string::npos && pill != std::string::npos && silence < pill);
+	// HOME still asks, from the app's loop.
+	const std::string app = codeOf("src/App.cpp");
+	CHECK(app.find("(in.pressed & BTN_HOME) && !stack.back()->handleHome(*this)) quitPrompt();") != std::string::npos);
+}
+
 int main() {
+	testHomeIgnoresBack();
 	testAudioInfo();
 	testExitTest();
 	testExitPlan();

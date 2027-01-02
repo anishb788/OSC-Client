@@ -102,7 +102,9 @@ public:
 		ui.silenceNextActivation(); // quitPrompt() plays the HOME chime instead of the click
 		bool exitClicked = pillButton(ui, makeId("home:exit"), {m, by, 120, 40}, platform::exitLabel(),
 		                              {.fontSize = textsize::pt(Role::Control)});
-		if (exitClicked || ui.pressed(BTN_BACK)) app.quitPrompt();
+		// Only this button and HOME (App's loop) ask to leave. B has nothing to go back to here, so Home never reads it: no
+		// dialog and no sound (M5 H11).
+		if (exitClicked) app.quitPrompt();
 
 		// Bottom bar text: the credit, centred between Exit and the margin (or the music hint), and the hint
 		// itself, right-aligned, only when background music exists.

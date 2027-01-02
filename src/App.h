@@ -277,7 +277,7 @@ public:
 	// A dialog opened while the LoadingScreen is on top (App's HOME menu) must never capture `AppEntry` pointers or
 	// references: the catalog may be replaced underneath it, and the handover to Home waits for the dialog.
 	void showDialog(Dialog d);
-	// HOME / Exit / Back on Home: "Exit OpenShop?" with nothing to stop, "Downloads are in progress. Stop them and exit?" while a user job is queued or running
+	// HOME / Home's Exit button: "Exit OpenShop?" with nothing to stop, "Downloads are in progress. Stop them and exit?" while a user job is queued or running
 	// (Increment 16); ignored while an exit is already pending.
 	void quitPrompt();
 	// "Leave now, no menu": nothing in line -> the exit starts at once; a user job queued or running -> the stop question first (same route as the window's close
